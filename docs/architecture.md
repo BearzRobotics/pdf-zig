@@ -80,6 +80,19 @@ content is wrapped in enough `q` and `Q` to make up for any it leaves unmatched;
 that cannot be decoded stops it (`error.UnreadableContent`). Signatures, hidden widgets
 and widgets in optional content stay. The earlier values remain in the file.
 
+**No text is traded for `?`.** Appearances made here use WinAnsi Helvetica, so before
+making one, or trusting one, flattening works out what it would lose
+(`appearance.textLoss`): a character of the text that would show, a value or caption cut
+for its length. Such a widget stays (`Result.unencodable`) unless its stored appearance is
+current and not provably Latin only, or `widgetsWith` has a font that covers it. "Latin
+only" means every font is a simple one in `WinAnsiEncoding`, or a standard Latin font
+without `/Encoding`: what `setText` and many fillers leave. **A stored appearance in any
+other font is taken at its word**; whether it shows the value is not read from it. The
+same check keeps `NeedAppearances` handling (when filling with an embedded font) from
+replacing drawings with `?`: such a widget is left, and then the flag stays on. Rendering
+still draws `?`, which changes nothing in the file. Everything judged or made from a
+widget uses its inherited values as the update holds them.
+
 `DisplayList.omissions` says what the page uses that the list leaves out or only
 approximates. `incomplete` is set when content is missing: a stream that cannot be decoded,
 a function that cannot be read, a shading of type 1 or 4 to 7, or nesting past

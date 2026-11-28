@@ -10,6 +10,13 @@
 //! page content), hidden and not-to-be-viewed widgets (their values would be
 //! lost), widgets in an optional content group, and widgets for which there is
 //! nothing to draw with.
+//!
+//! **Text is not traded for question marks.** What is drawn here uses WinAnsi
+//! Helvetica. A widget whose text that would lose stays, counted as
+//! `unencodable`, unless its stored appearance is current and in a font that may
+//! show the text, or `widgetsWith` is given a font that has it. A stored
+//! appearance is otherwise taken at its word: whether it shows the field's value
+//! cannot be told.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -32,12 +39,16 @@ const Update = write.Update;
 
 /// `error.TooLarge` also covers more annotations than flattening handles.
 pub const Error = page_edit.Error || error{DirectPage};
+/// What `widgetsWith` can also fail with.
+pub const WithError = Error || error{ FontNotForForms, TooManyObjects };
 
 pub const Result = struct {
     /// Widgets that are now page content (or, with nothing to show, are gone).
     flattened: usize = 0,
     /// Widgets that stay, for the reasons at the top of this file.
     kept: usize = 0,
+    /// How many of `kept` stay because flattening them would have lost text.
+    unencodable: usize = 0,
 };
 
 /// Most annotations of one page that are looked at.
@@ -47,6 +58,24 @@ const max_annotations = 1 << 16;
 /// one update or several. Fill fields first: what is flattened is what `upd`
 /// holds.
 pub fn widgets(upd: *Update, page: pages.Page) Error!Result {
+    return flattenPage(upd, page, null) catch |err| switch (err) {
+        // Only a typeface can fail so.
+        error.FontNotForForms => unreachable,
+        error.TooManyObjects => error.TooLarge,
+        else => |other| other,
+    };
+}
+
+/// `widgets`, drawing with `typeface` the text and choice widgets whose text
+/// WinAnsi lacks, read-only ones included. Other widgets are drawn as
+/// `widgets` draws them. **Call the embedder's `finish` before the update is
+/// written.**
+pub fn widgetsWith(upd: *Update, page: pages.Page, typeface: form.Typeface) WithError!Result {
+    try typeface.check();
+    return flattenPage(upd, page, typeface);
+}
+
+fn flattenPage(upd: *Update, page: pages.Page, typeface: ?form.Typeface) WithError!Result {
     if (page.num == 0) return error.DirectPage;
     const a = upd.allocator();
     var page_dict = upd.get(page.num).asDict() orelse return error.DirectPage;
@@ -80,10 +109,16 @@ pub fn widgets(upd: *Update, page: pages.Page) Error!Result {
         const rect = rectOf(upd, d, "Rect");
         const visible = if (rect) |r| r.x1 > r.x0 and r.y1 > r.y0 else false;
         if (visible) {
-            switch (try appearanceOf(upd, page, item, d, rect.?, need_appearances)) {
+            switch (try appearanceOf(upd, page, item, d, rect.?, need_appearances, typeface)) {
                 .none => {
                     try kept.append(a, item);
                     result.kept += 1;
+                    continue;
+                },
+                .unencodable => {
+                    try kept.append(a, item);
+                    result.kept += 1;
+                    result.unencodable += 1;
                     continue;
                 },
                 .empty => {},
@@ -140,13 +175,15 @@ fn needAppearances(upd: *Update) bool {
 const Appearance = union(enum) {
     /// Nothing can be drawn for the widget.
     none,
+    /// Drawing it would lose text.
+    unencodable,
     /// The widget shows nothing.
     empty,
     form: struct { ref: Ref, matrix: display.Matrix },
 };
 
 /// What the widget `d` shows: its stored appearance, or one made as for display.
-fn appearanceOf(upd: *Update, page: pages.Page, item: Object, d: Dict, rect: pages.Rect, need_appearances: bool) Error!Appearance {
+fn appearanceOf(upd: *Update, page: pages.Page, item: Object, d: Dict, rect: pages.Rect, need_appearances: bool, typeface: ?form.Typeface) WithError!Appearance {
     const a = upd.allocator();
     var stored: ?Ref = null;
     var states = false;
@@ -162,10 +199,20 @@ fn appearanceOf(upd: *Update, page: pages.Page, item: Object, d: Dict, rect: pag
     // A form that asks for new appearances may hold stale ones, but not for
     // what this update has just written.
     const written = item == .ref and upd.changed.contains(item.ref.num);
-    const stale = need_appearances and !written and appearance.isStale(upd.doc, d);
+    // The field's value and the rest as this update has them.
+    const now = try appearance.effective(upd, d);
+    const stale = need_appearances and !written and appearance.isStale(upd.doc, now);
     if (stored == null and states and !stale) return .empty;
-    if (stored == null or stale) {
-        if (try appearance.make(a, upd.doc, d, "Widget", rect, page.rotate)) |made| {
+    const loss = try appearance.textLoss(a, upd.doc, now, rect);
+    // A current drawing that may well show what WinAnsi cannot is used.
+    const trusted = stored != null and !stale and (loss == .none or !onlyLatin(upd, stored.?));
+    if (!trusted and loss != .none) {
+        const t = typeface orelse return .unencodable;
+        if (loss != .font) return .unencodable;
+        const made = try appearance.makeEmbedded(a, upd.doc, now, rect, t) orelse return .unencodable;
+        stored = try upd.add(.{ .stream = made });
+    } else if (stored == null or stale) {
+        if (try appearance.make(a, upd.doc, now, "Widget", rect, page.rotate)) |made| {
             stored = try upd.add(.{ .stream = made });
         } else if (stored == null) return .none;
     }
@@ -183,6 +230,34 @@ fn appearanceOf(upd: *Update, page: pages.Page, item: Object, d: Dict, rect: pag
         .ref = stored.?,
         .matrix = interp.appearanceMatrix(.{ bbox.x0, bbox.y0, bbox.x1, bbox.y1 }, m, .{ rect.x0, rect.y0, rect.x1, rect.y1 }),
     } };
+}
+
+/// Whether every font of the appearance `ref` can only show Latin text, so that
+/// it cannot be showing characters that WinAnsi lacks: simple fonts in WinAnsi,
+/// or standard Latin fonts without an encoding of their own. Programs that fill
+/// forms without the right font leave such drawings, pdf-zig among them. False
+/// when there is anything else to draw with, or nothing to tell by.
+fn onlyLatin(upd: *Update, ref: Ref) bool {
+    const stream = upd.get(ref.num);
+    if (stream != .stream) return false;
+    const resources = resolve(upd, stream.stream.dict.get("Resources") orelse return false).asDict() orelse return false;
+    // A nested form could hold any font.
+    if (resources.has("XObject")) return false;
+    const fonts = resolve(upd, resources.get("Font") orelse return false).asDict() orelse return false;
+    for (fonts.entries) |entry| {
+        const font = resolve(upd, entry.value).asDict() orelse return false;
+        const subtype = nameOf(upd, font, "Subtype");
+        if (!std.mem.eql(u8, subtype, "Type1") and !std.mem.eql(u8, subtype, "TrueType")) return false;
+        if (font.get("Encoding")) |encoding| {
+            if (!std.mem.eql(u8, resolve(upd, encoding).asName() orelse "", "WinAnsiEncoding")) return false;
+        } else {
+            const base = nameOf(upd, font, "BaseFont");
+            for ([_][]const u8{ "Helvetica", "Times", "Courier", "Arial" }) |family| {
+                if (std.mem.startsWith(u8, base, family)) break;
+            } else return false;
+        }
+    }
+    return fonts.entries.len > 0;
 }
 
 /// Takes the widgets `removed` out of the form: each from its field's kids, and

@@ -91,6 +91,22 @@ The viewer needs to add these. None needs new drawing code.
 | Clickable links | `link.list(arena, &doc, list, page)`: rectangle in user space, and a page, a URI, a named action or `unsupported` | Hit-test with the inverse of `baseMatrix`, as annotations are. **A URI is untrusted:** open only schemes you choose (`http`, `https`, `mailto`), show the address, and ask first. Never run `file:` or anything else |
 | Extract, delete, reorder, merge, split, rotate pages | `compose.Builder` | See below |
 
+### Flattening could destroy text (fixed after 0.7.0, not yet released)
+
+Up to 0.7.0, `flatten.widgets` could turn Greek and other non-WinAnsi field text into `?`
+and remove the field. With the fix:
+
+- Such widgets stay. **If `Result.unencodable` is not zero, tell the user** that those
+  fields were not flattened.
+- To flatten them, use `flatten.widgetsWith(&upd, page, .{ .embedder = &fonts, .font =
+  &face })` with a TrueType font that has the characters (read-only fields too), and call
+  `fonts.finish()` before writing. Handle `FontNotForForms` and `TooManyObjects`. Push
+  button captions and over-long values stay even then.
+- `setText` still draws `?` on screen for such text: use `setTextWith`.
+- **Files already flattened by an older version** keep the `?`. The earlier text is in the
+  file's earlier revision, if the file was saved as an incremental update and not
+  rewritten.
+
 ### Signatures (0.7.0)
 
 `signature.list` (see `README.md`) tells the viewer who is *claimed* to have signed, which

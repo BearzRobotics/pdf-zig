@@ -429,7 +429,7 @@ fn storeText(upd: *Update, field: Field, value: []const u8, shown: []const u8, t
         da.font = try t.prepare(a, &.{drawn});
         da.font_name = embedded_name;
         face = .{ .embedded = t.font };
-        try settleAppearances(upd);
+        try settleAppearances(upd, t);
     }
     for (field.widgets) |w| {
         if (w.rect.width() <= 0 or w.rect.height() <= 0) continue;
@@ -583,7 +583,7 @@ fn selectChoices(upd: *Update, field: Field, choices: []const []const u8, typefa
         da.font = try t.prepare(a, texts.items);
         da.font_name = embedded_name;
         face = .{ .embedded = t.font };
-        try settleAppearances(upd);
+        try settleAppearances(upd, t);
     }
     for (field.widgets) |w| {
         if (w.rect.width() <= 0 or w.rect.height() <= 0) continue;
@@ -678,7 +678,11 @@ fn restoreDefault(upd: *Update, field: Field, typeface: ?Typeface) Error!void {
 /// for. Before that is turned off, the other widgets that relied on it are
 /// given appearances as they would be shown: text and choice fields with a
 /// value, and every widget without a drawing of its own.
-fn settleAppearances(upd: *Update) Error!void {
+///
+/// A widget whose text WinAnsi lacks is drawn with `typeface` if that has it.
+/// If not, the widget is left as it is and **the flag stays on**, rather than
+/// replace what a reader can show with question marks.
+fn settleAppearances(upd: *Update, typeface: Typeface) Error!void {
     const a = upd.allocator();
     const root = upd.doc.trailer.get("Root") orelse return;
     if (root != .ref) return;
@@ -689,6 +693,7 @@ fn settleAppearances(upd: *Update) Error!void {
     const flag = if (need == .ref) upd.get(need.ref.num) else need;
     if (flag != .boolean or !flag.boolean) return;
 
+    var left_to_reader = false;
     const list = try pages.PageList.build(upd.doc);
     for (try fields(a, upd.doc, list)) |field| {
         const writes = field.kind == .text or field.kind == .combo or field.kind == .list;
@@ -697,19 +702,32 @@ fn settleAppearances(upd: *Update) Error!void {
             if (w.num == 0 or upd.changed.contains(w.num)) continue;
             if (w.rect.width() <= 0 or w.rect.height() <= 0) continue;
             const wd = upd.get(w.num).asDict() orelse continue;
+            const now = try appearance.effective(upd, wd);
             const drawn = hasDrawing(upd.doc, wd);
             if (writes) {
-                if (drawn and !appearance.isStale(upd.doc, wd)) continue;
+                if (drawn and !appearance.isStale(upd.doc, now)) continue;
             } else if (drawn) continue;
             if (field.kind == .checkbox or field.kind == .radio) {
                 try storeButtonStates(upd, field, w, wd);
                 continue;
             }
-            const made = try appearance.make(a, upd.doc, wd, "Widget", w.rect, 0) orelse continue;
+            const loss = try appearance.textLoss(a, upd.doc, now, w.rect);
+            const made = switch (loss) {
+                .none => try appearance.make(a, upd.doc, now, "Widget", w.rect, 0) orelse continue,
+                .font => try appearance.makeEmbedded(a, upd.doc, now, w.rect, typeface) orelse {
+                    left_to_reader = true;
+                    continue;
+                },
+                .other => {
+                    left_to_reader = true;
+                    continue;
+                },
+            };
             const ap = try upd.add(.{ .stream = try ownFonts(upd, made) });
             try upd.set(w.num, .{ .dict = try withNormalAppearance(upd, wd, ap) });
         }
     }
+    if (left_to_reader) return;
     const off = try write.dictWith(a, acro, "NeedAppearances", .{ .boolean = false });
     if (acro_value == .ref) {
         try upd.set(acro_value.ref.num, .{ .dict = off });
@@ -936,6 +954,18 @@ fn winAnsiByte(u: u21) u8 {
         if (encoding.unicodeOf(.win_ansi, @intCast(c)) == u) return @intCast(c);
     }
     return '?';
+}
+
+/// Whether `toWinAnsi` keeps every character of `utf8`, so that nothing becomes
+/// `?`.
+pub fn winAnsiCovers(utf8: []const u8) bool {
+    var view = std.unicode.Utf8View.init(utf8) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |c| switch (c) {
+        '\r', '\n', '\t', '?' => {},
+        else => if (winAnsiByte(c) == '?') return false,
+    };
+    return true;
 }
 
 /// UTF-8 text as WinAnsi bytes. Line breaks are kept as `\n` (CR LF and a
@@ -1301,7 +1331,7 @@ fn listSize(h: f64, da_size: f64) f64 {
 
 /// How many entries show whole in a list box of height `h`, with the size its
 /// `/DA` gives (0 for an automatic one).
-fn listCapacity(h: f64, da_size: f64) usize {
+pub fn listCapacity(h: f64, da_size: f64) usize {
     const rows = @floor(@max(h - 2, 0) / (listSize(h, da_size) * 1.25));
     return if (rows >= 1 and rows < 1e6) @intFromFloat(rows) else 1;
 }

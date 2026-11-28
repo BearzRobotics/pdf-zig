@@ -79,7 +79,9 @@ value. The value of a password field is not stored in the file. A choice field s
 option's export value, and only an editable combo box takes other text. `setChoices`
 selects several entries where the list allows it, and `reset` gives a field its default
 value. `flatten.widgets` turns a page's fields into page content; it keeps hidden fields
-and signatures, and the old values stay inside the file. Signature fields are listed, not
+and signatures, and the old values stay inside the file. It also keeps, and counts in
+`unencodable`, widgets whose text WinAnsi Helvetica would turn into `?`;
+`flatten.widgetsWith` flattens those with an embedded font. Signature fields are listed, not
 filled; XFA forms are not read; no scripts run.
 
 ## Signatures

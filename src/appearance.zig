@@ -22,6 +22,8 @@ const Stream = object.Stream;
 const Document = document.Document;
 const Content = std.ArrayList(u8);
 
+const Update = serial.Update;
+
 /// Most states of one appearance dictionary that are looked at.
 const max_states = 64;
 /// Most numbers read from the arrays of one annotation.
@@ -97,7 +99,13 @@ pub fn isStale(doc: *Document, widget: Dict) bool {
 /// page displayed turned by `rotate`, or null when none can be made. Allocated
 /// from `a`. Its `/BBox` and `/Matrix` are used like those of a stored one.
 pub fn make(a: Allocator, doc: *Document, d: Dict, subtype: []const u8, rect: pages.Rect, rotate: u16) Allocator.Error!?Stream {
-    if (std.mem.eql(u8, subtype, "Widget")) return try widgetAppearance(a, doc, d, rect);
+    if (std.mem.eql(u8, subtype, "Widget")) {
+        return widgetAppearance(a, doc, d, rect, null) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            // Only an embedded font can fail in another way.
+            error.MissingGlyph, error.TooManyObjects => unreachable,
+        };
+    }
     if (std.mem.eql(u8, subtype, "FreeText")) return try freeText(a, doc, d, rect, rotate);
     if (std.mem.eql(u8, subtype, "Text")) return try note(a, doc, d);
 
@@ -168,6 +176,89 @@ pub fn make(a: Allocator, doc: *Document, d: Dict, subtype: []const u8, rect: pa
         }
     } else return null;
     return .{ .dict = try plainDict(a, box), .data = out.items };
+}
+
+/// What a widget would lose if it were drawn here.
+pub const Loss = enum {
+    none,
+    /// WinAnsi lacks a character of a text or choice field, which another font
+    /// may have.
+    font,
+    /// Text that is cut for its length, or a button caption WinAnsi lacks.
+    other,
+};
+
+/// Widget `d` with what it inherits from its field as `upd` now holds it, so
+/// that what is made or judged from it is not what the file held before.
+pub fn effective(upd: *Update, d: Dict) Allocator.Error!Dict {
+    var out = d;
+    for ([_][]const u8{ "FT", "Ff", "V", "MaxLen", "Opt", "TI", "DA", "Q" }) |key| {
+        const found = form.inheritedIn(upd, d, key) orelse continue;
+        out = try serial.dictWith(upd.allocator(), out, key, found);
+    }
+    return out;
+}
+
+/// Whether the text string `v` is longer than what is drawn of one.
+fn tooLong(doc: *Document, v: Object) bool {
+    const o = doc.resolve(v);
+    return o == .string and o.string.len > max_text;
+}
+
+/// What `make` would lose of widget `d`'s text. Only text that would show in
+/// `rect` counts: a list entry scrolled out of sight is not lost by this.
+pub fn textLoss(a: Allocator, doc: *Document, d: Dict, rect: pages.Rect) Allocator.Error!Loss {
+    const field = Field.read(doc, d);
+    if (std.mem.eql(u8, field.type, "Tx") or (std.mem.eql(u8, field.type, "Ch") and field.flags & ff_combo != 0)) {
+        // A password is drawn as one mark for each character.
+        if (field.flags & ff_password != 0) return .none;
+        if (tooLong(doc, field.value)) return .other;
+        var value = try textOf(a, doc, field.value);
+        if (field.type[0] == 'C') {
+            if (try shownOption(a, doc, field.options, value)) |shown| value = shown;
+        }
+        return if (form.winAnsiCovers(value)) .none else .font;
+    }
+    if (std.mem.eql(u8, field.type, "Ch")) {
+        const style = try form.widgetStyle(doc, a, d);
+        const sideways = style.rotate == 90 or style.rotate == 270;
+        const da = try form.findDefaultAppearance(a, doc, d, "");
+        // One more than show whole: part of the next one shows too.
+        const visible = form.listCapacity(if (sideways) rect.width() else rect.height(), da.size) +| 1;
+        var loss: Loss = .none;
+        var total: usize = 0;
+        const top = @min(field.top, field.options.len);
+        for (field.options[top..], 0..) |option, row| {
+            if (row >= visible) break;
+            // What `listBox` leaves out.
+            if (row >= form.max_list_rows or total >= max_text) return .other;
+            const o = doc.resolve(option);
+            if (o == .array and o.array.len == 2) {
+                if (tooLong(doc, o.array[1])) return .other;
+            } else if (tooLong(doc, o)) return .other;
+            const shown = (try optionStrings(a, doc, option))[1];
+            total += shown.len;
+            if (!form.winAnsiCovers(shown)) loss = .font;
+        }
+        return loss;
+    }
+    if (std.mem.eql(u8, field.type, "Btn") and field.flags & ff_push_button != 0) {
+        const mk = doc.getDict(d, "MK") orelse return .none;
+        const caption = mk.get("CA") orelse return .none;
+        if (tooLong(doc, caption) or !form.winAnsiCovers(try textOf(a, doc, caption))) return .other;
+    }
+    return .none;
+}
+
+/// The appearance of a text or choice widget drawn with `typeface`, or null if
+/// the font lacks a character. Finish the typeface's embedder before the update
+/// is written.
+pub fn makeEmbedded(a: Allocator, doc: *Document, d: Dict, rect: pages.Rect, typeface: form.Typeface) (Allocator.Error || error{TooManyObjects})!?Stream {
+    return widgetAppearance(a, doc, d, rect, typeface) catch |err| switch (err) {
+        error.MissingGlyph => null,
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooManyObjects => error.TooManyObjects,
+    };
 }
 
 fn plainDict(a: Allocator, bbox: [4]f64) Allocator.Error!Dict {
@@ -279,7 +370,7 @@ fn note(a: Allocator, doc: *Document, d: Dict) Allocator.Error!Stream {
     };
 }
 
-fn widgetAppearance(a: Allocator, doc: *Document, d: Dict, rect: pages.Rect) Allocator.Error!?Stream {
+fn widgetAppearance(a: Allocator, doc: *Document, d: Dict, rect: pages.Rect, typeface: ?form.Typeface) (Allocator.Error || error{ MissingGlyph, TooManyObjects })!?Stream {
     const field = Field.read(doc, d);
     const style = try form.widgetStyle(doc, a, d);
     const sideways = style.rotate == 90 or style.rotate == 270;
@@ -295,20 +386,25 @@ fn widgetAppearance(a: Allocator, doc: *Document, d: Dict, rect: pages.Rect) All
         const password = field.flags & ff_password != 0;
         const comb = field.type[0] == 'T' and field.max_len != null and field.flags & ff_comb != 0 and
             field.flags & (ff_multiline | ff_password | ff_file_select) == 0;
-        const da = try form.findDefaultAppearance(a, doc, d, try form.toWinAnsi(a, value));
-        return form.textForm(a, rect, style, value, .{
+        var da = try form.findDefaultAppearance(a, doc, d, try form.toWinAnsi(a, value));
+        var face: form.Face = .win_ansi;
+        if (typeface) |t| {
+            const drawn: []const []const u8 = &.{if (password) "*" else value};
+            da.font = try t.prepare(a, drawn);
+            da.font_name = form.embedded_name;
+            face = .{ .embedded = t.font };
+        }
+        return try form.textForm(a, rect, style, value, .{
             .multiline = field.type[0] == 'T' and field.flags & ff_multiline != 0,
             .password = password,
             .cells = if (comb) field.max_len else null,
-        }, da, .win_ansi) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            // WinAnsi lacks nothing: it draws `?`.
-            error.MissingGlyph => unreachable,
-        };
+        }, da, face);
     }
 
     // Not a combo box: a list box.
-    if (std.mem.eql(u8, field.type, "Ch")) return try listBox(a, doc, d, rect, style, field);
+    if (std.mem.eql(u8, field.type, "Ch")) return try listBox(a, doc, d, rect, style, field, typeface);
+    // Nothing else has text that an embedded font would draw.
+    if (typeface != null) return null;
 
     var out: Content = .empty;
     if (style.background) |paint| try out.print(a, "q {s} 0 0 {d:.2} {d:.2} re f Q\n", .{ paint, w, h });
@@ -403,7 +499,7 @@ fn shownOption(a: Allocator, doc: *Document, options: []const Object, value: []c
 }
 
 /// A list box from its top index, the selected entries marked.
-fn listBox(a: Allocator, doc: *Document, d: Dict, rect: pages.Rect, style: form.WidgetStyle, field: Field) Allocator.Error!Stream {
+fn listBox(a: Allocator, doc: *Document, d: Dict, rect: pages.Rect, style: form.WidgetStyle, field: Field, typeface: ?form.Typeface) (Allocator.Error || error{ MissingGlyph, TooManyObjects })!Stream {
     var chosen: std.ArrayList([]const u8) = .empty;
     if (field.value == .array) {
         for (field.value.array[0..@min(field.value.array.len, form.max_list_rows)]) |v| try chosen.append(a, try textOf(a, doc, v));
@@ -422,8 +518,14 @@ fn listBox(a: Allocator, doc: *Document, d: Dict, rect: pages.Rect, style: form.
         try all.appendSlice(a, try form.toWinAnsi(a, pair[1]));
         try rows.append(a, .{ .text = pair[1], .selected = selected });
     }
-    return form.listForm(a, rect, style, rows.items, try form.findDefaultAppearance(a, doc, d, all.items), .win_ansi) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.MissingGlyph => unreachable,
-    };
+    var da = try form.findDefaultAppearance(a, doc, d, all.items);
+    var face: form.Face = .win_ansi;
+    if (typeface) |t| {
+        const texts = try a.alloc([]const u8, rows.items.len);
+        for (rows.items, texts) |row, *text| text.* = row.text;
+        da.font = try t.prepare(a, texts);
+        da.font_name = form.embedded_name;
+        face = .{ .embedded = t.font };
+    }
+    return form.listForm(a, rect, style, rows.items, da, face);
 }

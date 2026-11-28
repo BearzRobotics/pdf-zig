@@ -82,8 +82,10 @@ pub fn main(init: std.process.Init) !u8 {
             const result = try pdf.flatten.widgets(&upd, pdf.pages.page(&doc, list, i).?);
             total.flattened += result.flattened;
             total.kept += result.kept;
+            total.unencodable += result.unencodable;
         }
         std.debug.print("pdffill: flattened {d} widget(s), left {d}\n", .{ total.flattened, total.kept });
+        if (total.unencodable > 0) std.debug.print("pdffill: {d} of those left hold text that Helvetica cannot show\n", .{total.unencodable});
     }
     // Written beside the target and then renamed over it, so that a failure
     // leaves what was there, the input included if it is the target.

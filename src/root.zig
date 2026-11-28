@@ -69,6 +69,7 @@ test {
     _ = @import("link.zig");
     _ = @import("flatten.zig");
     _ = @import("flatten_tests.zig");
+    _ = @import("flatten_text_tests.zig");
     _ = @import("appearance.zig");
     _ = @import("appearance_tests.zig");
     _ = @import("compose.zig");

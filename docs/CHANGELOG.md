@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`flatten.widgets` could turn a field's text into `?` for good and remove the field**
+  (text that WinAnsi lacks, such as Greek). It happened when the appearance was made here,
+  when a form with `NeedAppearances` had another program's drawing replaced, and after
+  `setText`, whose stored drawing has the `?`. Such widgets now stay and are counted in the
+  new `flatten.Result.unencodable` (also part of `kept`). Long values, which were cut, and
+  push button captions are covered too. New `flatten.widgetsWith` draws them with an
+  embedded font. All released versions with flattening (0.5.0 to 0.7.0) have the fault.
+- Filling a field with an embedded font could likewise redraw *other* fields of a form
+  with `NeedAppearances` as `?`. They are now drawn with that font, or left alone, and
+  then the flag stays on.
+- A value inherited from a parent field that an update had changed was judged by its old
+  value when appearances were made during that update.
+
+### New
+
 - New module `verify` (**experimental**): `verify.check` asks a `verify.Verifier` that the
   program supplies whether a signature's signed bytes are unaltered. **It does not say who
   signed.**
