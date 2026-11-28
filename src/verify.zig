@@ -34,9 +34,10 @@ pub const Format = enum {
     cades_detached,
     /// `ETSI.RFC3161`: a time-stamp token over the signed bytes.
     rfc3161,
-
-    // `adbe.x509.rsa_sha1` is left out: its certificate is in the dictionary's
-    // `/Cert`, which is not read yet.
+    /// `adbe.x509.rsa_sha1`: the value is a DER octet string holding an RSA
+    /// PKCS #1 v1.5 signature of the signed bytes, with the certificate in
+    /// `Request.certificates`. The digest need not be SHA-1.
+    x509_rsa_sha1,
 
     pub fn fromSubFilter(name: []const u8) ?Format {
         for ([_]struct { []const u8, Format }{
@@ -44,6 +45,7 @@ pub const Format = enum {
             .{ "adbe.pkcs7.sha1", .pkcs7_sha1 },
             .{ "ETSI.CAdES.detached", .cades_detached },
             .{ "ETSI.RFC3161", .rfc3161 },
+            .{ "adbe.x509.rsa_sha1", .x509_rsa_sha1 },
         }) |known| {
             if (std.mem.eql(u8, name, known[0])) return known[1];
         }
@@ -51,7 +53,7 @@ pub const Format = enum {
     }
 };
 
-/// What a verifier is handed. Both borrow from the document and the signature,
+/// What a verifier is handed. All of it borrows from the document and the signature,
 /// and last only for the call. **All of it comes from an untrusted file.**
 pub const Request = struct {
     format: Format,
@@ -62,6 +64,8 @@ pub const Request = struct {
     value: []const u8,
     /// The signed bytes: these two pieces, one after the other.
     signed: [2][]const u8,
+    /// `Signature.certificates`: only for `x509_rsa_sha1`.
+    certificates: []const []const u8 = &.{},
 };
 
 pub const Digest = enum { md5, ripemd160, sha1, sha224, sha256, sha384, sha512, sha3_256, sha3_384, sha3_512, other };
@@ -78,12 +82,23 @@ pub const Evidence = struct {
     /// The signer's certificate, DER: the one whose key was used. **Nothing
     /// says it is genuine**, so the names in it are claims.
     certificate: []const u8,
-    /// The weakest digest that the result depends on.
+    /// The weakest digest that the result depends on: of the signed bytes, the
+    /// signed attributes, a time stamp's imprint or inside RSA-PSS.
     digest: Digest,
     key: Key,
     /// The signing time among the signed attributes, in seconds since 1970 UTC.
     /// **The signer wrote it**; no time stamp is checked.
     claimed_time: ?i64 = null,
+    /// Whether what is signed says which certificate this is: an ESS signing
+    /// certificate attribute that matched it (CAdES and time stamps must have
+    /// one), or a certificate inside the signed bytes. Without it, another
+    /// certificate with the same key could have been put in its place. **It does
+    /// not make the certificate genuine.**
+    certificate_bound: bool = false,
+    /// For `rfc3161`: the time the token states, in seconds since 1970 UTC.
+    /// **It is only as good as the certificate that signed it, which is not
+    /// checked.**
+    stamped_time: ?i64 = null,
 };
 
 /// Why integrity was not checked. This says nothing against the signature, and
@@ -115,9 +130,9 @@ pub const Outcome = union(enum) {
     /// certificate. It must be the answer only if both the digest of the signed
     /// bytes and the signature itself were checked.
     intact: Evidence,
-    /// The check was made and failed: the bytes are not the ones signed, or the
-    /// signature is not that key's. **Never the answer when something could not
-    /// be checked.**
+    /// The check was made and failed: the bytes are not the ones signed, the
+    /// signature is not that key's, or what is signed names another certificate.
+    /// **Never the answer when something could not be checked.**
     altered,
     not_checked: CannotCheck,
 };
@@ -227,7 +242,12 @@ pub fn check(a: Allocator, doc: *const Document, s: Signature, verifier: Verifie
         report.integrity = .{ .not_checked = .unsupported_format };
         return report;
     };
-    var answer = try verifier.vtable.verify(verifier.ptr, a, .{ .format = known, .value = s.value, .signed = pieces });
+    var answer = try verifier.vtable.verify(verifier.ptr, a, .{
+        .format = known,
+        .value = s.value,
+        .signed = pieces,
+        .certificates = s.certificates,
+    });
     switch (answer) {
         .intact => |evidence| {
             if (evidence.certificate.len == 0 or evidence.key.bits == 0) {

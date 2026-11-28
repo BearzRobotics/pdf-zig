@@ -220,6 +220,47 @@ did not exclude, are left as "not checked".
 **Not done:** review by someone other than the author, which this record requires before
 S2 is called ready. Nothing 32-bit is tested with this module. No MuPDF comparison.
 
+### Review and releases (the maintainer's decision, 2026-11-28)
+
+**This replaces the requirement under "Testing" that someone else review S2 and S3 before
+they are called ready, as a condition for releasing.** Releases continue, with a notice in
+the README that pdf-zig's security has not been vetted or reviewed; each release's notes
+say so too. The maintainer will find a reviewer without holding up development, which goes
+on through stage 5. The review is still wanted, and until it happens nothing is to be
+described as reviewed.
+
+Also decided: continue with S3, and finish what is left of S2 where it makes sense.
+**Creating signatures is wanted too**, and belongs to the same release, 0.8.0. It still
+needs its own design before code; it comes after S3. The DKDE viewer will build against
+0.8.0.
+
+### The rest of S2
+
+Added afterwards: CAdES, RFC 3161 time stamps, `adbe.x509.rsa_sha1` (for which S1 now
+reads `/Cert`), the digests inside RSA-PSS, and the ESS signing certificate attribute.
+**This replaces the statements above that CAdES, time stamps and `rsa_sha1` are not
+checked.** `OSSL_ESS_check_signing_certs` compares the named certificate without any
+chain validation; an earlier remark that OpenSSL ties the two together holds only for
+`CMS_verify`'s own flag.
+
+**Checked (2026-11-28), OpenSSL 3.5.5:**
+
+- 31 signed files in `test/backend/`. Eight more safeguards than before were removed one
+  at a time. At first no test failed without the time stamp content type check, so a file
+  was added: an ordinary signature over content that reads as a time stamp.
+- Real files: the two `adbe.x509.rsa_sha1` signatures in this machine's system files are
+  intact (SHA-1, RSA 512 bits). No real time stamp or CAdES signature has been checked.
+- Poppler agrees on the CAdES, named certificate and RSA-PSS test files. It reported a
+  failure for any value that names its signer by key identifier, with nothing swapped,
+  so `unnamed_swapped` (intact here) cannot be compared. It did not verify the time stamp
+  or `rsa_sha1` files. Of 23 signatures in the
+  real and script-signed files, the ranges all agree, as do the 21 integrity answers it
+  gave; for the 2 `rsa_sha1` ones it gave none.
+- Valgrind: as before, no error or definite or indirect leak, on all the files and the
+  backend tests.
+- Fuzzing: 4,500 runs damaging only signature values (18 real and test files) and 280
+  damaging whole files, no crash or hang.
+
 ## S1 as built
 
 Implemented in `src/signature.zig`; how it works is in `docs/architecture.md`,

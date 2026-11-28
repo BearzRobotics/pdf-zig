@@ -23,7 +23,11 @@
   program supplies whether a signature's signed bytes are unaltered. **It does not say who
   signed.**
 - New optional module `pdf_openssl`, built with `-Dopenssl=true`: such a verifier on
-  OpenSSL 3.5 or later, for `adbe.pkcs7.detached` and `adbe.pkcs7.sha1`. Built that way,
+  OpenSSL 3.5 or later, for `adbe.pkcs7.detached`, `adbe.pkcs7.sha1`,
+  `ETSI.CAdES.detached`, `ETSI.RFC3161` time stamps and `adbe.x509.rsa_sha1`. It reports
+  whether the signed data names the certificate (`Evidence.certificate_bound`) and a time
+  stamp's time. `signature.Signature` has the new `certificates` (from `/Cert`). Built
+  that way,
   `pdfsigs` shows each signature's integrity. Without the option nothing changes.
 
 ## 0.7.0 (2026-11-28)

@@ -677,6 +677,26 @@ test "a signature value or a lock too large to keep says so" {
     try testing.expect(!lock.complete);
 }
 
+test "the certificates of the format that keeps them outside the value" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const head = "<< /Type /Sig /SubFilter /adbe.x509.rsa_sha1 /ByteRange " ++ holder ++ " /Contents " ++ value_hex;
+    const one = try only(a, try simple(a, head ++ " /Cert <308201> >>"));
+    try testing.expectEqual(@as(usize, 1), one.certificates.len);
+    try testing.expectEqualSlices(u8, &.{ 0x30, 0x82, 1 }, one.certificates[0]);
+    const two = try only(a, try simple(a, head ++ " /Cert [(first) (second)] >>"));
+    try testing.expectEqualStrings("second", two.certificates[1]);
+    // All or none: not a string among them, or too many.
+    try testing.expectEqual(@as(usize, 0), (try only(a, try simple(a, head ++ " /Cert [(first) 7] >>"))).certificates.len);
+    var many: std.ArrayList(u8) = .empty;
+    for (0..signature.max_certificates + 1) |_| try many.appendSlice(a, "(c)");
+    const crowd = try std.fmt.allocPrint(a, "{s} /Cert [{s}] >>", .{ head, many.items });
+    try testing.expectEqual(@as(usize, 0), (try only(a, try simple(a, crowd))).certificates.len);
+    // Other formats carry theirs in the value.
+    try testing.expectEqual(@as(usize, 0), (try only(a, try simple(a, comptime dictText(" /Cert (c)")))).certificates.len);
+}
+
 test "a long list of changed objects is cut off and counted" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

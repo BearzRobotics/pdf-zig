@@ -13,7 +13,10 @@
 #include <openssl/cms.h>
 #include <openssl/cmserr.h>
 #include <openssl/err.h>
+#include <openssl/ess.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
+#include <openssl/rsa.h>
 #include <openssl/stack.h>
+#include <openssl/ts.h>
 #include <openssl/x509.h>

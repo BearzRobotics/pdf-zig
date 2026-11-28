@@ -7,6 +7,11 @@ bookmarks, links and form fields, and writes annotations, bookmarks and form val
 incremental update. It can also make new documents from blank pages and from pages of
 others, with new pages you draw yourself. Zig 0.17.1, no dependencies.
 
+> **Security notice:** pdf-zig's security has **not been vetted or reviewed** by anyone
+> independent of its author, an AI model (Claude). This includes the parsing of hostile
+> files, decryption and signature verification. Its tests and fuzzing are no substitute.
+> Do not rely on it where a wrong answer or a crash matters.
+
 Written from ISO 32000-1:2008 (see `docs/decisions/0001-architecture.md`).
 
 ```zig
@@ -124,7 +129,10 @@ const report = try pdf.verify.check(arena, &doc, s, @import("pdf_openssl").verif
 ```
 
 It needs the OpenSSL development files to build (`libssl-dev` on Debian and Ubuntu). It
-checks `adbe.pkcs7.detached` and `adbe.pkcs7.sha1`; others are "not checked". A program
+checks `adbe.pkcs7.detached`, `adbe.pkcs7.sha1`, `ETSI.CAdES.detached`, `ETSI.RFC3161`
+time stamps and `adbe.x509.rsa_sha1`. A time stamp's `stamped_time` is only as good as the
+certificate that signed it, which is not checked. For CAdES, integrity and the named
+certificate are checked, not what its profiles further require. A program
 that includes OpenSSL should be distributed under LGPL version 3 or later (see
 `docs/decisions/0006-signatures.md`).
 

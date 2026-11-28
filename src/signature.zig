@@ -160,6 +160,10 @@ pub const Signature = struct {
     /// The signature value, decoded from the bytes the byte range leaves out,
     /// including any padding. Empty unless the coverage is sound.
     value: []const u8 = "",
+    /// For `adbe.x509.rsa_sha1` only, whose value holds no certificate: those in
+    /// `/Cert`, DER, the signer's first (table 252). Empty if they are too many
+    /// or too large to keep. Nothing says they are genuine.
+    certificates: []const []const u8 = &.{},
     coverage: Coverage,
     after: After = .unknown,
 };
@@ -184,6 +188,9 @@ pub const max_all_values_bytes = 64 << 20;
 pub const max_listed_bytes = 1 << 20;
 /// Names kept of one lock.
 pub const max_lock_fields = 4096;
+/// Certificates kept of one `/Cert`. Their bytes count against
+/// `max_all_values_bytes`.
+pub const max_certificates = 16;
 /// Changed objects listed for one signature, lowest numbers first.
 pub const max_changes = 10_000;
 
@@ -391,6 +398,24 @@ fn name(a: Allocator, doc: *Document, d: Dict, key: []const u8, budget: *Budget)
     return try a.dupe(u8, n);
 }
 
+/// `/Cert`: one byte string or an array of them. All or none.
+fn certificates(a: Allocator, doc: *Document, d: Dict, budget: *Budget) Allocator.Error![]const []const u8 {
+    const v = doc.get(d, "Cert") orelse return &.{};
+    const one = [1]Object{v};
+    const items: []const Object = if (v == .array) v.array else &one;
+    if (items.len > max_certificates) return &.{};
+    const out = try a.alloc([]const u8, items.len);
+    var left = budget.values;
+    for (items, out) |item, *slot| {
+        const s = doc.resolve(item);
+        if (s != .string or s.string.len > left) return &.{};
+        left -= s.string.len;
+        slot.* = try a.dupe(u8, s.string);
+    }
+    budget.values = left;
+    return out;
+}
+
 /// Reads `Reference` (table 253) and the type, which settle the kind.
 fn describe(a: Allocator, doc: *Document, d: Dict, s: *Signature, budget: *Budget) Allocator.Error!void {
     s.claims = .{
@@ -406,6 +431,7 @@ fn describe(a: Allocator, doc: *Document, d: Dict, s: *Signature, budget: *Budge
         const doc_type = std.mem.eql(u8, doc.getName(d, "Type") orelse "", "DocTimeStamp");
         if (doc_type or std.mem.eql(u8, s.sub_filter orelse "", "ETSI.RFC3161")) s.kind = .timestamp;
     }
+    if (std.mem.eql(u8, s.sub_filter orelse "", "adbe.x509.rsa_sha1")) s.certificates = try certificates(a, doc, d, budget);
     const references = doc.getArray(d, "Reference") orelse return;
     for (references[0..@min(references.len, 16)]) |item| {
         const reference = doc.resolve(item).asDict() orelse continue;

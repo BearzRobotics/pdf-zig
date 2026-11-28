@@ -20,6 +20,10 @@ const Expected = union(enum) {
         weak_digest: bool = false,
         weak_key: bool = false,
         timed: bool = true,
+        /// Whether what is signed names the certificate.
+        bound: bool = false,
+        /// Whether it is a time stamp, with a time of its own.
+        stamped: bool = false,
     },
     altered,
     not_checked: verify.CannotCheck,
@@ -47,6 +51,26 @@ const cases = [_]Case{
     case("no_certificate", .{ .not_checked = .no_signer_certificate }),
     case("attached", .{ .not_checked = .malformed_value }),
     case("attached_same", .{ .not_checked = .malformed_value }),
+    case("rsa_pss_sha1_mask", .{ .intact = .{ .digest = .sha1, .weak_digest = true } }),
+    case("cades", .{ .intact = .{ .bound = true } }),
+    case("cades_unnamed", .{ .not_checked = .malformed_value }),
+    case("named", .{ .intact = .{ .bound = true } }),
+    // Another certificate for the same key, put in the signer's place: caught
+    // only where what is signed names the certificate.
+    case("named_swapped", .altered),
+    case("unnamed_swapped", .{ .intact = .{} }),
+    // A time-stamp token has no signing time attribute of the signer's.
+    case("stamp", .{ .intact = .{ .bound = true, .stamped = true } }),
+    case("stamp_sha1", .{ .intact = .{ .digest = .sha1, .weak_digest = true, .bound = true, .stamped = true } }),
+    case("stamp_other", .altered),
+    case("stamp_not_token", .{ .not_checked = .malformed_value }),
+    case("stamp_content_as_data", .{ .not_checked = .malformed_value }),
+    case("x509_sha1", .{ .intact = .{ .digest = .sha1, .weak_digest = true, .bound = true, .timed = false } }),
+    case("x509_sha256", .{ .intact = .{ .bound = true, .timed = false } }),
+    case("x509_other", .altered),
+    case("x509_wrong_key", .altered),
+    case("x509_no_certificate", .{ .not_checked = .no_signer_certificate }),
+    case("x509_md5", .{ .not_checked = .unsupported_algorithm }),
 };
 
 fn check(a: Allocator, bytes: []const u8, verifier: verify.Verifier) !verify.Report {
@@ -88,6 +112,9 @@ pub fn run(verifier: verify.Verifier) !void {
                 // The files were made in 2020 or later.
                 try testing.expectEqual(want.timed, got.claimed_time != null);
                 if (got.claimed_time) |time| try testing.expect(time > 1_577_836_800 and time < 4_102_444_800);
+                try testing.expectEqual(want.bound, got.certificate_bound);
+                try testing.expectEqual(want.stamped, got.stamped_time != null);
+                if (got.stamped_time) |time| try testing.expect(time > 1_577_836_800 and time < 4_102_444_800);
             },
         }
     }
@@ -151,7 +178,11 @@ pub fn hostile(verifier: verify.Verifier) !void {
     // certificate, for one), so it may still be intact: the signed bytes are.
     var prng = std.Random.DefaultPrng.init(0x52);
     const random = prng.random();
-    for ([_][]const u8{ good, cases[5].bytes, cases[7].bytes }) |source| {
+    var sources: std.ArrayList([]const u8) = .empty;
+    for (cases) |item| for ([_][]const u8{ "rsa", "ber", "pkcs7_sha1", "rsa_pss", "named", "stamp", "x509_sha1" }) |name| {
+        if (std.mem.eql(u8, item.name, name)) try sources.append(a, item.bytes);
+    };
+    for (sources.items) |source| {
         const length = valueDigits(source).len;
         const from = @intFromPtr(valueDigits(source).ptr) - @intFromPtr(source.ptr);
         var end = length;

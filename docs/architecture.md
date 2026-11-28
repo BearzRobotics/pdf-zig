@@ -205,9 +205,9 @@ bytes are unaltered (decision 0006, step S2). **Experimental.** The core does no
 `src/openssl/`, built only with `-Dopenssl=true`; the build translates the installed
 headers (`c.h`, which refuses releases before 3.5) and links `libcrypto`.
 
-- The value is read with `d2i_CMS_ContentInfo` (BER), and only zeros may follow it. It
-  must be signed data with one signer, detached exactly when the format is
-  `adbe.pkcs7.detached`.
+- Except for `adbe.x509.rsa_sha1`, the value is read with `d2i_CMS_ContentInfo` (BER),
+  and only zeros may follow it. It must be signed data with one signer, detached for
+  `adbe.pkcs7.detached` and `ETSI.CAdES.detached` and not for the others.
 - `CMS_verify` runs with `CMS_BINARY` and `CMS_NO_SIGNER_CERT_VERIFY`. Detached content is
   read from the two signed pieces through a source `BIO`, without joining them. For
   `adbe.pkcs7.sha1` the content in the value is verified, then compared with the SHA-1 of
@@ -215,10 +215,19 @@ headers (`c.h`, which refuses releases before 3.5) and links `libcrypto`.
 - `altered` is answered only for OpenSSL's "verification failure", or that SHA-1
   mismatch. A missing certificate and an unknown digest have their own reasons; every
   other failure is `verifier_failed`.
-- CAdES and time stamps are `unsupported_format`: CAdES needs the certificate checked
-  against a signed attribute, which `CMS_verify` does only together with the chain.
-- The certificate in the evidence is the one whose key verified. Nothing binds its names
-  to the signature.
+- **Time stamps** (RFC 3161): the content must be labelled `TSTInfo`; its signature is
+  verified, then its imprint compared with the digest of the signed bytes.
+- **The named certificate:** an ESS `signingCertificate` or `signingCertificateV2` signed
+  attribute is compared with the verifying certificate by
+  `OSSL_ESS_check_signing_certs`, which needs no chain validation. CAdES and time stamps
+  must have one; in other formats it is checked when present. A mismatch is `altered`.
+- **`adbe.x509.rsa_sha1`:** the first certificate of `/Cert`, an RSA key, and a PKCS #1
+  v1.5 signature. The digest is read from the recovered block only to know what to
+  compute (SHA-1, SHA-2, RIPEMD-160); `EVP_PKEY_verify` makes the comparison.
+- The digest reported is the weakest of the signer's, both of RSA-PSS and a time stamp
+  imprint's.
+- The certificate in the evidence is the one whose key verified. Unless
+  `certificate_bound`, another certificate with the same key could have taken its place.
 - OpenSSL allocates for itself; its failures are `verifier_failed`, not
   `error.OutOfMemory`. Calls clear the thread's OpenSSL error queue, and use the default
   library context.
@@ -323,7 +332,7 @@ smaller raised or lowered pieces join the nearest one within half a font size.
 ## Not supported
 
 - Verifying signatures: only integrity, through `pdf_openssl` or a program's own backend
-  (decision 0006, step S2). CAdES, time stamps and `adbe.x509.rsa_sha1` are not checked.
+  (decision 0006, step S2). CAdES is not checked for conformance to its profiles.
   Chains, revocation and verified time stamps (S3), and creating signatures, are not
   supported. Whether changes after
   signing are permitted is not judged.

@@ -203,9 +203,12 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "pdf", .module = mod }},
         });
         for ([_][]const u8{
-            "rsa",           "ecdsa",               "rsa_pss",          "sha1",        "short_key",      "ber",
-            "no_attributes", "pkcs7_sha1",          "pkcs7_sha1_other", "two_signers", "no_certificate", "attached",
-            "attached_same", "pkcs7_sha1_detached",
+            "rsa",                   "ecdsa",               "rsa_pss",           "sha1",        "short_key",      "ber",
+            "no_attributes",         "pkcs7_sha1",          "pkcs7_sha1_other",  "two_signers", "no_certificate", "attached",
+            "attached_same",         "pkcs7_sha1_detached", "rsa_pss_sha1_mask", "cades",       "cades_unnamed",  "named",
+            "named_swapped",         "unnamed_swapped",     "stamp",             "stamp_sha1",  "stamp_other",    "stamp_not_token",
+            "stamp_content_as_data", "x509_sha1",           "x509_sha256",       "x509_other",  "x509_wrong_key", "x509_no_certificate",
+            "x509_md5",
         }) |name| {
             conformance.addAnonymousImport(b.fmt("{s}.pdf", .{name}), .{ .root_source_file = b.path(b.fmt("test/backend/{s}.pdf", .{name})) });
         }

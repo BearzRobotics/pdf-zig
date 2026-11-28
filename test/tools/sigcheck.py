@@ -18,7 +18,8 @@ RANGE = b"[0 AAAAAAAAAA BBBBBBBBBB CCCCCCCCCC]"
 ROOM = 8192  # hexadecimal digits kept for the value
 
 def run(*command, **options):
-    return subprocess.run(command, capture_output=True, timeout=120, **options)
+    # Large files take poppler minutes.
+    return subprocess.run(command, capture_output=True, timeout=600, **options)
 
 def build(objects):
     out = bytearray(b"%PDF-1.7\n")
@@ -133,6 +134,8 @@ def poppler(path, password):
             continue  # a field without a signature
         whole = re.search(r"^\s*- Total document signed", block, flags=re.M) is not None
         valid = "Signature is Valid" in block
+        if "has not yet been verified" in block:
+            valid = None  # no verdict to compare with
         # For a value it cannot read, poppler reports no file as wholly signed.
         if "Signature Type: unknown" in block:
             whole = None
@@ -175,7 +178,11 @@ def main():
         if len(sys.argv) > 1:
             files += [(f"listed file {i}", path, "") for i, path in enumerate(file_list(sys.argv[1]), 1)]
         for index, (name, path, password) in enumerate(files):
-            theirs, ours = poppler(path, password), pdfsigs(exe, path, password)
+            try:
+                theirs, ours = poppler(path, password), pdfsigs(exe, path, password)
+            except subprocess.TimeoutExpired:
+                bad.append((name, "timed out"))
+                continue
             if ours is None:
                 bad.append((name, "pdfsigs failed"))
                 continue
@@ -189,7 +196,7 @@ def main():
                 continue
             for (their_range, their_whole, valid), (our_range, our_whole, verdict) in zip(theirs, ours):
                 compared += 1
-                if verdict:
+                if verdict and valid is not None:
                     verdicts += 1
                     if (verdict == "intact") != valid:
                         bad.append((name, f"poppler valid: {valid}, pdf-zig: {verdict}"))
