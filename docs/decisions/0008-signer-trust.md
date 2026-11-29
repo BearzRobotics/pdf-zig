@@ -49,7 +49,8 @@ the user has checked.
 Requiring `smimesign` would refuse certificates made for signing documents. Proposed for
 signers: if the certificate limits its key usage, it must allow `digitalSignature` or
 `nonRepudiation`; if it has an extended key usage, that must include e-mail protection,
-document signing or "any". A certificate only for something else, such as a web server, is
+document signing or "any" (two vendors' document-signing usages were added later; see "As built
+so far"). A certificate only for something else, such as a web server, is
 refused. Certificates above it must be valid CA certificates. Time stamp certificates must
 be for time stamping.
 
@@ -180,15 +181,30 @@ trusted chain has to name the caller's anchor it ends at, so that a judge cannot
   certificates, in the unsigned parts of a signature or the file, can so make a good
   chain fail ("no anchor" or "bad signature"). They cannot make a bad one trusted.
 
+**Vendors' usages**, accepted by the maintainer on 2026-11-29: signers may also have
+`1.2.840.113583.1.1.5` (Adobe) or `1.3.6.1.4.1.311.10.3.12` (Microsoft). They do not
+count for time stamps. No other vendor's usage is accepted.
+
+- Adobe's list of its identifiers (`adobe.com/devnet-docs/acrobatetk/tools/DigSigDC/oids.html`)
+  calls `Security.5` "authenticdocumentstrust": used in the extended key usage, and its
+  presence says the credential can be used for Certified Document Services. The full
+  number is **derived** from Adobe's arc, and a secondary registry (oid-base.com) agrees.
+- Microsoft's documentation of `IX509ExtensionEnhancedKeyUsage` lists
+  `XCN_OID_KP_DOCUMENT_SIGNING`, with that number: "can be used for signing documents".
+- RFC 9336 calls a vendor's usage "not favorable" for a document that vendor does not
+  govern. We accept these two because real signers' certificates have them **in place of**
+  the standard one. A chain to an anchor the caller chose is still required.
+- `2.16.840.1.114027.40.11`, seen on one signer next to Microsoft's, is not accepted: no
+  source for its meaning was found.
+
 **On real files** (counts only): 15 signatures of the maintainer's samples carried
 certificates. Each was judged with the top certificates of its own value as anchors, which
-proves nothing about trust and only exercises the rules. Today: 12 too weak (a certificate
-issued with SHA-1) and 3 expired; at the claimed signing date those 3 are
-**wrong purpose**. 14 of the 15 signer certificates have the extended key usage
-`1.2.840.113583.1.1.5` and no other, and the fifteenth `1.3.6.1.4.1.311.10.3.12` with
-`2.16.840.1.114027.40.11`. **So the purpose rule above would refuse every one of these
-signers.** Whether to accept such usages is **open**; until it is settled the rule is as
-accepted.
+**proves nothing about trust** and only exercises the rules. 14 of the 15 signer
+certificates have Adobe's usage and no other, and the fifteenth Microsoft's with the one
+not accepted, so the first rule refused them all. Today: 12 are too weak (a certificate
+issued with SHA-1) and 3 expired. With the present taken to be the claimed signing date,
+those 3 reach a trusted chain, and revocation from the data they carry is **not revoked**
+for all 3. No other tool's answer was compared.
 
 **Revocation** is judged by `pdf_openssl` (`src/openssl/revocation.zig`) by the rules
 above, after the chain is trusted, with shared cases in `test/backend/judges.zig`. The
@@ -200,8 +216,6 @@ not; those commands were used to check its genuine and forged signatures.
   after the time checked as that. OpenSSL parses the data and verifies its signatures;
   what each signer may say is decided here.
 - At most eight certificates carried in an OCSP response are looked at.
-- None of the real signers above has a trusted chain under the present rules, so **no
-  revocation data from a real file has been judged.**
 
 **Trusted time stamps are still to come.**
 

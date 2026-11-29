@@ -23,6 +23,8 @@
   whether a signer's certificate is trusted and not revoked. `pdf_openssl.judge` is such a
   judge for certificate chains and revocation (CRLs and OCSP responses at hand; nothing is
   fetched). Nothing is trusted but what the program passes.
+  A signer's certificate that limits its use must allow e-mail protection, document signing
+  (RFC 9336, or Adobe's or Microsoft's usage for it) or any use.
 - New module `dss`: reads the validation data a file carries (`/DSS`), unchecked.
 - New module `verify` (**experimental**): `verify.check` asks a `verify.Verifier` that the
   program supplies whether a signature's signed bytes are unaltered. **It does not say who

@@ -154,6 +154,11 @@ def certificates(authority):
     issue("usage_server", usage("keyUsage=critical,digitalSignature", "extendedKeyUsage=serverAuth"), "inter")
     issue("usage_document", usage("extendedKeyUsage=1.3.6.1.5.5.7.3.36"), "inter")
     issue("usage_any", usage("extendedKeyUsage=anyExtendedKeyUsage"), "inter")
+    issue("usage_adobe", usage("extendedKeyUsage=1.2.840.113583.1.1.5"), "inter")
+    issue("usage_microsoft", usage("extendedKeyUsage=1.3.6.1.4.1.311.10.3.12"), "inter")
+    # Other vendors' usages, which are not accepted.
+    issue("usage_adobe_neighbour", usage("extendedKeyUsage=1.2.840.113583.1.1.7"), "inter")
+    issue("usage_entrust", usage("extendedKeyUsage=2.16.840.1.114027.40.11"), "inter")
     issue("usage_server_and_email", usage("extendedKeyUsage=serverAuth,emailProtection"), "inter")
     issue("unknown_critical", SIGNER + ["1.2.3.4=critical,ASN1:UTF8String:x"], "inter")
     issue("self_server", usage("extendedKeyUsage=serverAuth"))

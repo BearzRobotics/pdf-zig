@@ -203,6 +203,10 @@ fn refusal(code: c_int) trust.Chain {
 /// Extended key usages by number, as OpenSSL does not name them all.
 const email_protection = "1.3.6.1.5.5.7.3.4";
 const document_signing = "1.3.6.1.5.5.7.3.36";
+// Two vendors' usages for signing documents, which real signers' certificates
+// have in place of the standard one (decision 0008).
+const adobe_documents = "1.2.840.113583.1.1.5";
+const microsoft_documents = "1.3.6.1.4.1.311.10.3.12";
 const any_usage = "2.5.29.37.0";
 const time_stamping = "1.3.6.1.5.5.7.3.8";
 
@@ -226,8 +230,9 @@ fn allowedFor(certificate: *c.X509, purpose: trust.Purpose) bool {
         .signer => {
             var i: c_int = 0;
             while (i < count) : (i += 1) {
-                if (isUsage(usages, i, email_protection) or isUsage(usages, i, document_signing) or
-                    isUsage(usages, i, any_usage)) return true;
+                for ([_][]const u8{ email_protection, document_signing, adobe_documents, microsoft_documents, any_usage }) |accepted| {
+                    if (isUsage(usages, i, accepted)) return true;
+                }
             }
             return false;
         },
