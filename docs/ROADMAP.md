@@ -134,11 +134,12 @@ JPEG, JPX and CCITT scans work today (the viewer's codec decodes the first two).
 
 ### JBIG2
 
-**Decided (the maintainer, 2026-11-29): pdf-zig gets its own JBIG2 decoder.** Still to
-do when stage 4 starts: see that the current text of ITU-T T.88, test files and another
-decoder to compare output with can be had, and count what the real samples use. The input
+**Decided (the maintainer, 2026-11-29): pdf-zig gets its own JBIG2 decoder.** The input
 is hostile and the format's decoders have a record of serious flaws, so it needs limits
-on size and work, bounds checks that stay in every build mode, and fuzzing.
+on size and work, bounds checks that stay in every build mode, and fuzzing. The design is
+`docs/decisions/0009-jbig2-decoder.md` (**proposed**), which also records that the
+current T.88 and ITU's conformance data can be had, and what the sampled books use: in
+255 with JBIG2, only arithmetic coding, mostly symbol dictionaries with text regions.
 
 The options that were weighed:
 
@@ -146,10 +147,7 @@ The options that were weighed:
   ([AlmaLinux](https://git.almalinux.org/rpms/jbig2dec/raw/branch/c10s/jbig2dec.spec)),
   which would put stricter terms on what ships with it. Its own license file has to be
   read before any decision, and this is not legal advice.
-- **Write a decoder** from ITU-T T.88 (chosen): fits the project. Search results show free
-  downloads for the superseded
-  [2000 edition](https://www.itu.int/rec/T-REC-T.88-200002-S). Access to the current text
-  and a source of test files are unchecked.
+- **Write a decoder** from ITU-T T.88 (chosen): fits the project.
 - **Leave it to the viewer**, as with JPEG and JPX today.
 
 ## Stage 5: Asian text
