@@ -85,8 +85,13 @@ no key, so a signer for them can be added without changing the core.
 | B-T | B-B with a signature time stamp | opt-in, first version, with the time stamp framework |
 | B-LT, B-LTA | revocation data and document time stamps | later: they build on S3 |
 
-**ETSI EN 319 142-1 has not been read.** It must be before any profile carries a PAdES
-name. Writing `ETSI.CAdES.detached` is not by itself conformance, and pdf-zig will not
+**ETSI EN 319 142-1 V1.1.1:** clauses 5.1 to 5.5 and the first part of table 1 (6.3) were
+read on 2026-11-28; **the rest of the table and its requirements a to m, and ETSI EN 319
+122-1, which it builds on, must be read before building these profiles.** Already seen for
+B-B: `content-type`, `message-digest` and one signing certificate attribute are required;
+the CMS `signing-time` attribute **shall not be present** and `/M` shall; `/Cert` shall
+not; attributes of ETSI EN 319 122-1 that table 1 does not list shall not be present; MD5
+is not allowed. So the signer must control which attributes OpenSSL adds. Writing `ETSI.CAdES.detached` is not by itself conformance, and pdf-zig will not
 claim conformance without a check by an independent validator. Sending any file to an
 online validator needs the maintainer's permission, and only test files with throwaway
 keys would be sent.

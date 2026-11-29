@@ -236,6 +236,31 @@ headers (`c.h`, which refuses releases before 3.5) and links `libcrypto`.
 
 `test/backend/` holds the signed files and answers that every backend is tested with.
 
+### Validation data
+
+`dss.read` returns the certificates, CRLs and OCSP responses of a file's Document Security
+Store (ETSI EN 319 142-1, 5.4.2), as bytes that nothing has checked. A stream is taken
+once however often it is named; entries per array, bytes per item and all the decoding for
+one store are limited, and `Store.complete` says if anything was left out. `VRI` is not
+read.
+
+### The judge interface
+
+`trust.check` asks a judge that the program supplies whether the certificate of an intact
+signature leads to something the caller trusts, and whether it was revoked (decision
+0008). **Experimental; pdf-zig has no judge yet.**
+
+- **Held to by `check`:** the judge is asked only for an intact signature whose integrity
+  report fits this document, and only with anchors for its purpose (signers and time
+  stamps have separate lists; directly trusted certificates are for signers). "Trusted"
+  must name one of the anchors given, or a directly trusted certificate equal to the
+  signer's. Revocation is taken only with a trusted chain, and its times must fit the
+  time checked.
+- **Not held to:** whether the chain really leads there, and what revocation data says.
+- The judge gets the caller's certificates, CRLs and OCSP responses, those of
+  `dss.read`, and the signature value, which may carry more. All are untrusted.
+- The time is `Options.now`, which the caller provides. Time stamps are not used yet.
+
 ## Drawing
 
 `draw.Canvas` records content for a page of a given size. Its coordinates are the page as

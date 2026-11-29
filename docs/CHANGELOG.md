@@ -19,6 +19,9 @@
 
 ### New
 
+- New module `trust` (**experimental**): `trust.check` asks a judge the program supplies
+  whether a signer's certificate is trusted and not revoked. **No judge is included yet.**
+- New module `dss`: reads the validation data a file carries (`/DSS`), unchecked.
 - New module `verify` (**experimental**): `verify.check` asks a `verify.Verifier` that the
   program supplies whether a signature's signed bytes are unaltered. **It does not say who
   signed.**

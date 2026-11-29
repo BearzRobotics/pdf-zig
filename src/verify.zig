@@ -197,7 +197,7 @@ fn weakKey(key: Key) bool {
 
 /// The signed pieces of `s` in the bytes of `doc`, if `s` can be one of its
 /// signatures: a `Signature` is plain data that could come from another file.
-fn signedPieces(doc: *const Document, s: Signature) ?[2][]const u8 {
+pub fn signedPieces(doc: *const Document, s: Signature) ?[2][]const u8 {
     const sound = switch (s.coverage) {
         .sound => |c| c,
         .unsound => return null,
