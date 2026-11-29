@@ -16,6 +16,7 @@ const c = @import("c");
 const openssl = @import("openssl.zig");
 
 const trust = pdf.trust;
+const element = openssl.element;
 
 /// CRLs, and OCSP responses, read; any further ones are left out.
 const max_each = 1024;
@@ -122,42 +123,22 @@ pub const Data = struct {
     }
 };
 
-const Element = struct { tag: u8, whole: []const u8, contents: []const u8, rest: []const u8 };
-
-/// The DER element at the start of `bytes`, with a one-byte tag and a definite
-/// length, or null.
-fn element(bytes: []const u8) ?Element {
-    if (bytes.len < 2 or bytes[0] & 0x1f == 0x1f) return null;
-    var header: usize = 2;
-    var length: usize = bytes[1];
-    if (length >= 0x80) {
-        const count = length & 0x7f;
-        if (count == 0 or count > 4 or bytes.len < 2 + count) return null;
-        header += count;
-        length = 0;
-        for (bytes[2..header]) |byte| length = length << 8 | byte;
-    }
-    if (length > bytes.len - header) return null;
-    const end = header + length;
-    return .{ .tag = bytes[0], .whole = bytes[0..end], .contents = bytes[header..end], .rest = bytes[end..] };
-}
-
 /// What the data says about one certificate.
 const Status = struct {
     /// The earliest revocation that counts at the time checked.
-    revoked: ?struct { at: i64, key_compromise: bool } = null,
-    /// The earliest that came after it.
+    revoked: ?struct { at: i64, any_date: bool } = null,
+    /// The earliest that came after the time that matters.
     later: ?i64 = null,
     /// The newest `thisUpdate` of the data that can say "not revoked".
     good: ?i64 = null,
 
-    fn addRevocation(self: *Status, at: i64, compromise: bool, time: i64) void {
-        if (compromise or at <= time) {
+    fn addRevocation(self: *Status, at: i64, any_date: bool, matters: i64) void {
+        if (any_date or at <= matters) {
             const was = self.revoked orelse {
-                self.revoked = .{ .at = at, .key_compromise = compromise };
+                self.revoked = .{ .at = at, .any_date = any_date };
                 return;
             };
-            self.revoked = .{ .at = @min(was.at, at), .key_compromise = was.key_compromise or compromise };
+            self.revoked = .{ .at = @min(was.at, at), .any_date = was.any_date or any_date };
         } else self.later = @min(at, self.later orelse at);
     }
 
@@ -166,21 +147,52 @@ const Status = struct {
     }
 };
 
+/// One certificate asked about, and who issued it.
+const Subject = struct {
+    certificate: *c.X509,
+    issuer: *c.X509,
+    /// It is the certificate that signed a time stamp.
+    time_stamp_authority: bool,
+
+    /// Whether a revocation for `reason` (-1 for none given) voids what the
+    /// certificate did whenever it is dated.
+    fn anyDate(self: Subject, reason: c_long) bool {
+        // RFC 3161 4: earlier time stamps survive only these.
+        if (self.time_stamp_authority) return reason != c.OCSP_REVOKED_STATUS_UNSPECIFIED and
+            reason != c.OCSP_REVOKED_STATUS_AFFILIATIONCHANGED and
+            reason != c.OCSP_REVOKED_STATUS_SUPERSEDED and
+            reason != c.OCSP_REVOKED_STATUS_CESSATIONOFOPERATION;
+        return compromised(reason);
+    }
+};
+
+/// The time that a revocation's date is held against.
+fn mattersAt(request: trust.Request) i64 {
+    return request.stamped orelse request.time;
+}
+
 /// The answer for a chain, from the signer to the anchor.
 pub fn check(data: *Data, chain: []const *c.X509, request: trust.Request) trust.Revocation {
     // The anchor is the caller's word. With nothing below it, nothing was asked.
     if (chain.len < 2) return .not_checked;
-    var revoked: ?Status = null;
+    var revoked: ?i64 = null;
+    var any_date = false;
     var later: ?i64 = null;
     var as_of: ?i64 = null;
     var unanswered = false;
-    for (chain[0 .. chain.len - 1], chain[1..]) |certificate, issuer| {
+    for (chain[0 .. chain.len - 1], chain[1..], 0..) |certificate, issuer, i| {
         var status: Status = .{};
+        const about_whom: Subject = .{
+            .certificate = certificate,
+            .issuer = issuer,
+            .time_stamp_authority = i == 0 and request.purpose == .time_stamp,
+        };
         const expires = openssl.secondsSince1970(c.X509_get0_notAfter(certificate)) orelse return .not_checked;
-        for (data.crls.items) |crl| readCrl(&status, crl, certificate, issuer, expires, request);
-        for (data.responses.items) |response| readResponse(&status, response, certificate, issuer, expires, request);
+        for (data.crls.items) |crl| readCrl(&status, crl, about_whom, expires, request);
+        for (data.responses.items) |response| readResponse(&status, response, about_whom, expires, request);
         if (status.revoked) |found| {
-            if (revoked == null or found.at < revoked.?.revoked.?.at) revoked = status;
+            revoked = @min(found.at, revoked orelse found.at);
+            any_date = any_date or found.any_date;
             continue;
         }
         if (status.later) |at| {
@@ -189,7 +201,7 @@ pub fn check(data: *Data, chain: []const *c.X509, request: trust.Request) trust.
             as_of = @min(this_update, as_of orelse this_update);
         } else unanswered = true;
     }
-    if (revoked) |status| return .{ .revoked = .{ .at = status.revoked.?.at, .key_compromise = status.revoked.?.key_compromise } };
+    if (revoked) |at| return .{ .revoked = .{ .at = at, .any_date = any_date } };
     if (unanswered) return .not_checked;
     if (later) |at| return .{ .revoked_later = .{ .at = at } };
     return .{ .not_revoked = .{ .as_of = as_of orelse return .not_checked } };
@@ -205,7 +217,9 @@ fn current(this_update: i64, next_update: ?i64, expires: i64, request: trust.Req
     return this_update >= request.time;
 }
 
-fn readCrl(status: *Status, crl: *c.X509_CRL, certificate: *c.X509, issuer: *c.X509, expires: i64, request: trust.Request) void {
+fn readCrl(status: *Status, crl: *c.X509_CRL, subject: Subject, expires: i64, request: trust.Request) void {
+    const certificate = subject.certificate;
+    const issuer = subject.issuer;
     if (c.X509_NAME_cmp(c.X509_CRL_get_issuer(crl), c.X509_get_subject_name(issuer)) != 0) return;
     if (c.X509_get_extension_flags(issuer) & c.EXFLAG_KUSAGE != 0 and c.X509_get_key_usage(issuer) & c.KU_CRL_SIGN == 0) return;
     const key = c.X509_get0_pubkey(issuer) orelse return;
@@ -216,9 +230,9 @@ fn readCrl(status: *Status, crl: *c.X509_CRL, certificate: *c.X509, issuer: *c.X
     switch (c.X509_CRL_get0_by_cert(crl, @ptrCast(&entry), certificate)) {
         1 => {
             const found = entry orelse return;
-            var at = openssl.secondsSince1970(c.X509_REVOKED_get0_revocationDate(found)) orelse request.time;
+            var at = openssl.secondsSince1970(c.X509_REVOKED_get0_revocationDate(found)) orelse mattersAt(request);
             if (invalidityDate(found)) |since| at = @min(at, since);
-            return status.addRevocation(at, compromised(reasonOf(found)), request.time);
+            return status.addRevocation(at, subject.anyDate(reasonOf(found)), mattersAt(request));
         },
         0 => {},
         else => return,
@@ -259,7 +273,9 @@ fn compromised(reason: c_long) bool {
         reason == 10;
 }
 
-fn readResponse(status: *Status, response: *c.OCSP_BASICRESP, certificate: *c.X509, issuer: *c.X509, expires: i64, request: trust.Request) void {
+fn readResponse(status: *Status, response: *c.OCSP_BASICRESP, subject: Subject, expires: i64, request: trust.Request) void {
+    const certificate = subject.certificate;
+    const issuer = subject.issuer;
     // Who signed is looked into only for a response about this certificate.
     var signed: ?bool = null;
     var i: c_int = 0;
@@ -275,8 +291,8 @@ fn readResponse(status: *Status, response: *c.OCSP_BASICRESP, certificate: *c.X5
         var next_time: ?*c.ASN1_GENERALIZEDTIME = null;
         const answer = c.OCSP_single_get0_status(single, &reason, @ptrCast(&revoked_at), @ptrCast(&this_time), @ptrCast(&next_time));
         if (answer == c.V_OCSP_CERTSTATUS_REVOKED) {
-            const at = openssl.secondsSince1970(@ptrCast(revoked_at)) orelse request.time;
-            status.addRevocation(at, compromised(reason), request.time);
+            const at = openssl.secondsSince1970(@ptrCast(revoked_at)) orelse mattersAt(request);
+            status.addRevocation(at, subject.anyDate(reason), mattersAt(request));
             continue;
         }
         if (answer != c.V_OCSP_CERTSTATUS_GOOD or !strongly) continue;

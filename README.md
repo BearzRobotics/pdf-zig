@@ -132,8 +132,10 @@ A second, separate step asks whether the signer's certificate leads to someone *
 trust. pdf-zig has no list of its own and does not read the system's:
 
 ```zig
-const trusted = try pdf.trust.check(arena, &doc, s, report, @import("pdf_openssl").judge(), .{
+const backend = @import("pdf_openssl");
+const trusted = try pdf.trust.check(arena, &doc, signatures, s, report, backend.verifier(), backend.judge(), .{
     .anchors = &.{my_authority_der},
+    .time_stamp_anchors = &.{my_time_stamp_authority_der},
     .now = now_in_seconds_since_1970,
 });
 ```
@@ -142,8 +144,15 @@ const trusted = try pdf.trust.check(arena, &doc, s, report, @import("pdf_openssl
 what is at hand (what you pass, what the file and the signature carry); **pdf-zig fetches
 nothing, and `not_checked` does not mean "not revoked".** `not_revoked.as_of` says how old
 the data is. The rules err towards `not_checked`: for example, CRLs that cover only part
-of an authority's certificates cannot show that one is not revoked. **Experimental:** time
-stamps do not change the time used yet.
+of an authority's certificates cannot show that one is not revoked.
+
+`trusted.time` is the time the answers are for: the present, or an earlier one proved by a
+time stamp, which is how a signature can still be trusted after its certificate expires.
+`signatures` is the list from `signature.list`, since a later signature over the document
+may be such a time stamp. A time stamp is used only if its authority reaches one of
+`time_stamp_anchors` and **data at hand shows it was not revoked in a way that voids it**;
+`accept_unchecked_time_stamps` relaxes that last part. `trusted.stamps` says what became
+of each. The time a signer claims is never used. **Experimental.**
 
 It needs the OpenSSL development files to build (`libssl-dev` on Debian and Ubuntu). It
 checks `adbe.pkcs7.detached`, `adbe.pkcs7.sha1`, `ETSI.CAdES.detached`, `ETSI.RFC3161`

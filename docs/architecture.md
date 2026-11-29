@@ -221,6 +221,10 @@ headers (`c.h`, which refuses releases before 3.5) and links `libcrypto`.
   attribute is compared with the verifying certificate by
   `OSSL_ESS_check_signing_certs`, which needs no chain validation. CAdES and time stamps
   must have one; in other formats it is checked when present. A mismatch is `altered`.
+  Only the first certificate an attribute names is compared: further ones limit which
+  certificates a chain may use (RFC 5035), and **that limit is not enforced.** OpenSSL
+  has no way to ask for the first alone, so the attribute is written again as DER with
+  only that entry.
 - **`adbe.x509.rsa_sha1`:** the first certificate of `/Cert`, an RSA key, and a PKCS #1
   v1.5 signature. The digest is read from the recovered block only to know what to
   compute (SHA-1, SHA-2, RIPEMD-160); `EVP_PKEY_verify` makes the comparison.
@@ -260,7 +264,8 @@ signature leads to something the caller trusts, and whether it was revoked (deci
 - The judge gets the caller's certificates, CRLs and OCSP responses, those of the
   signature dictionary's `/Cert` and of `dss.read`, and the signature value, which may
   carry more. All are untrusted.
-- The time is `Options.now`, which the caller provides. Time stamps are not used yet.
+- The time is `Options.now`, which the caller provides, unless a time stamp proves an
+  earlier one (below).
 - **`pdf_openssl`'s judge** checks chains. OpenSSL builds them with the caller's anchors
   as its only trusted certificates (no store; partial chains allowed) at security level 2,
   and checks signatures, dates, authorities, constraints and extensions. The purpose of
@@ -272,7 +277,21 @@ signature leads to something the caller trusts, and whether it was revoked (deci
   counts; "not revoked" needs current, complete, strongly signed data for every one of
   them. Data comes from the request and from the signature value (its CRLs and its
   `adbe-revocationInfoArchival` attribute, read by a small bounded DER walk).
-- A judge is told both the time to check at and the present (`Request.time`, `.now`).
+- A judge is told both the time to check at and the present (`Request.time`, `.now`),
+  and for a time stamp authority when the token was made (`.stamped`), since what a
+  revocation does to a token depends on it.
+
+### Time stamps
+
+The rules are in 0008, and `trust.check` applies them, so that they do not differ between
+backends. It looks at the document time stamps whose first signed piece holds all that the
+signature signed, newest first, each judged at the earliest time that the used ones after
+it prove; then at the signature time stamps. The verifier finds those, in the CMS, and
+says what bytes each must be over (`verify.Evidence.time_stamps`); they are then checked
+by the same verifier as any `ETSI.RFC3161` value. An authority is asked about twice: at
+the time it is judged at, which gives its revocation, and at its token's own time. At most
+32 document and 8 signature time stamps are looked at, and each document one means
+hashing the bytes it covers.
 
 ## Drawing
 

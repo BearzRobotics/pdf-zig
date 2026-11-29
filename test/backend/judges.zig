@@ -269,6 +269,8 @@ const january_2028 = 1830297600;
 const june_2029 = 1874966400;
 const december_2029 = 1890777600;
 const day_before = 1893369600;
+const january_2024 = 1704067200;
+const june_2024 = 1717200000;
 
 const Revoked = struct {
     name: []const u8,
@@ -279,14 +281,33 @@ const Revoked = struct {
     crls: []const []const u8,
     ocsps: []const []const u8,
     time: i64 = now,
+    purpose: trust.Purpose = .signer,
+    /// When the token of a time stamp authority was made.
+    stamped: ?i64 = null,
     expected: trust.Revocation,
 };
+
+/// About the authority that signed a token in 2022, with a sound list about the
+/// one above it.
+fn byStampList(comptime list: []const u8, expected: trust.Revocation) Revoked {
+    return .{ .name = list, .certificate = der("stamper"), .purpose = .time_stamp, .stamped = june_2022, .crls = ders(&.{ "crl_root", list }), .ocsps = &.{}, .expected = expected };
+}
+
+fn byStampResponse(comptime response: []const u8, expected: trust.Revocation) Revoked {
+    return .{ .name = response, .certificate = der("stamper"), .purpose = .time_stamp, .stamped = june_2022, .crls = ders(&.{"crl_root"}), .ocsps = ders(&.{response}), .expected = expected };
+}
+
+fn ofStamper(comptime name: []const u8, comptime crls: []const []const u8, stamped: i64, expected: trust.Revocation) Revoked {
+    return .{ .name = name, .certificate = der("stamper"), .purpose = .time_stamp, .stamped = stamped, .crls = ders(crls), .ocsps = &.{}, .expected = expected };
+}
+
+const later: trust.Revocation = .{ .revoked_later = .{ .at = june_2029 } };
 
 const clean: trust.Revocation = .{ .not_revoked = .{ .as_of = december_2029 } };
 const unknown: trust.Revocation = .not_checked;
 
-fn revokedAt(at: i64, key_compromise: bool) trust.Revocation {
-    return .{ .revoked = .{ .at = at, .key_compromise = key_compromise } };
+fn revokedAt(at: i64, any_date: bool) trust.Revocation {
+    return .{ .revoked = .{ .at = at, .any_date = any_date } };
 }
 
 /// A list about the signer, with a sound one about the authority above it.
@@ -395,6 +416,35 @@ const revocations = [_]Revoked{
     // Nothing below the anchor: never "not revoked".
     .{ .name = "the signer as anchor", .anchors = ders(&.{"leaf"}), .help = &.{}, .crls = ders(&.{ "crl_root", "crl_inter" }), .ocsps = &.{}, .expected = unknown },
     .{ .name = "trusted directly", .anchors = &.{}, .trusted = ders(&.{"leaf"}), .crls = ders(&.{"crl_inter_revoked"}), .ocsps = &.{}, .expected = unknown },
+    // A time stamp authority (RFC 3161 4): revoked after it stamped, only some
+    // reasons leave the token standing, and no reason is not one of them.
+    byStampList("crl_inter", clean),
+    byStampList("crl_stamper_revoked", revokedAt(june_2029, true)),
+    byStampList("crl_stamper_reason_0", later),
+    byStampList("crl_stamper_reason_1", revokedAt(june_2029, true)),
+    byStampList("crl_stamper_reason_3", later),
+    byStampList("crl_stamper_reason_4", later),
+    byStampList("crl_stamper_reason_5", later),
+    byStampList("crl_stamper_reason_6", revokedAt(june_2029, true)),
+    byStampList("crl_stamper_reason_9", revokedAt(june_2029, true)),
+    byStampList("crl_stamper_superseded_before", revokedAt(january_2022, false)),
+    byStampList("crl_stamper_superseded_invalid_since", revokedAt(january_2022, false)),
+    byStampResponse("ocsp_stamper", heard),
+    byStampResponse("ocsp_stamper_revoked", revokedAt(june_2029, true)),
+    byStampResponse("ocsp_stamper_superseded", later),
+    // Dated as the revocation is, the token falls.
+    ofStamper("superseded when it stamped", &.{ "crl_root", "crl_stamper_reason_4" }, june_2029, revokedAt(june_2029, false)),
+    // A later revocation does not hide a certificate that nothing answers for.
+    ofStamper("superseded since, and nothing about the authority above", &.{"crl_stamper_reason_4"}, june_2022, unknown),
+    // Those above are judged as any certificate is.
+    ofStamper("the authority above revoked since", &.{ "crl_root_revokes_inter", "crl_inter" }, june_2022, later),
+    ofStamper("the authority above revoked before", &.{ "crl_root_revokes_inter", "crl_inter" }, day_before, revokedAt(june_2029, false)),
+    ofStamper("the authority above compromised since", &.{ "crl_root_compromises_inter", "crl_inter" }, june_2022, revokedAt(june_2029, true)),
+    // The same list says less of a signer than of a time stamp authority.
+    .{ .name = "a signer revoked since, for no reason", .crls = ders(&.{ "crl_root", "crl_inter_revoked" }), .ocsps = &.{}, .time = june_2022, .expected = later },
+    // The earliest date, and a compromise from any certificate.
+    both("one revoked first, another compromised", &.{ "crl_inter_stale_revoked", "crl_root_compromises_inter" }, &.{}, revokedAt(june_2027, true)),
+
     // An anchor's own revocation is not asked about.
     .{ .name = "the authority as anchor", .anchors = ders(&.{"inter"}), .help = &.{}, .crls = ders(&.{ "crl_root_revokes_inter", "crl_inter" }), .ocsps = &.{}, .expected = clean },
 };
@@ -411,6 +461,8 @@ pub fn revocation(judge: trust.Judge) !void {
         request.crls = .{ c.crls, &.{} };
         request.ocsps = .{ c.ocsps, &.{} };
         request.time = c.time;
+        request.purpose = c.purpose;
+        request.stamped = c.stamped;
         const outcome = try judge.vtable.judge(judge.ptr, a, request);
         try testing.expect(outcome.chain == .trusted);
         if (std.meta.eql(c.expected, outcome.revocation)) continue;
@@ -531,6 +583,52 @@ pub fn hostileRevocation(judge: trust.Judge) !void {
     }
 }
 
+/// No change to a signature time stamp, which nothing else protects, makes the
+/// answers rest on another time, or trusts the expired signer today.
+pub fn hostileStamps(judge: trust.Judge, verifier: verify.Verifier) !void {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const original = file("stamped");
+    const changed = try testing.allocator.dupe(u8, original);
+    defer testing.allocator.free(changed);
+    const open = std.mem.indexOf(u8, original, "/Contents <").? + "/Contents <".len;
+    // From the attribute's identifier, 1.2.840.113549.1.9.16.2.14, to the end
+    // of the value, which the zeros that pad it follow.
+    const from = std.mem.indexOf(u8, original[open..], "060b2a864886f70d010910020e").? / 2;
+    const outer = header(&.{ 0x30, 0x82, try byteAt(original, open + 4), try byteAt(original, open + 6) });
+    const to = outer.header + outer.length;
+    try testing.expect(from < to);
+    var used: usize = 0;
+    for (from..to) |i| {
+        _ = arena.reset(.retain_capacity);
+        const a = arena.allocator();
+        const digits = changed[open + 2 * i ..][0..2];
+        _ = try std.fmt.bufPrint(digits, "{x:0>2}", .{try byteAt(original, open + 2 * i) ^ 1});
+        defer @memcpy(digits, original[open + 2 * i ..][0..2]);
+        var doc = try pdf.Document.open(a, changed, .{});
+        const found = try signature.list(a, &doc, try pdf.pages.PageList.build(&doc), .{});
+        const integrity = try verify.check(a, &doc, found[0], verifier);
+        const report = try trust.check(a, &doc, found, found[0], integrity, verifier, judge, .{
+            .now = now,
+            .anchors = root_only,
+            .time_stamp_anchors = root_only,
+        });
+        const dated = report.time == june_2022 and report.time_from == .signature_time_stamp;
+        if (dated) used += 1;
+        const sound = dated or (report.time == now and report.chain != .trusted);
+        if (!sound) {
+            std.debug.print("byte {d} changed: {any} at {d}\n", .{ i, report.chain, report.time });
+            return error.AnswerTurnedRound;
+        }
+    }
+    // Most changes must have spoilt the stamp.
+    try testing.expect(used < (to - from) / 4);
+}
+
+fn byteAt(bytes: []const u8, at: usize) !u8 {
+    return std.fmt.parseInt(u8, bytes[at..][0..2], 16);
+}
+
 /// Where the `tbsCertificate` of a DER certificate lies.
 fn signedPart(certificate: []const u8) struct { from: usize, to: usize } {
     const outer = header(certificate);
@@ -552,9 +650,27 @@ const Signed = struct {
     time_stamp_anchors: []const []const u8 = &.{},
     certificates: []const []const u8 = &.{},
     use_file_data: bool = true,
+    accept_unchecked: bool = false,
     expected: Expected,
     revocation: trust.Revocation = .not_checked,
+    /// The time the answers are for, and what proved it.
+    time: i64 = now,
+    time_from: trust.TimeSource = .now,
+    /// The time stamps looked at, in any order.
+    stamps: []const trust.StampStatus = &.{},
 };
+
+/// A signature by a certificate that expired in 2025, with time stamps. Its
+/// revocation is answered by what was listed in 2022.
+fn old(comptime name: []const u8, status: trust.StampStatus) Signed {
+    return .{ .bytes = file(name), .anchors = root_only, .time_stamp_anchors = root_only, .expected = refused(.expired), .stamps = &.{status} };
+}
+
+fn proven(comptime name: []const u8, time: i64) Signed {
+    return .{ .bytes = file(name), .anchors = root_only, .time_stamp_anchors = root_only, .expected = at_root, .revocation = then, .time = time, .time_from = .signature_time_stamp, .stamps = &.{.used} };
+}
+
+const then: trust.Revocation = .{ .not_revoked = .{ .as_of = january_2022 } };
 
 fn file(comptime name: []const u8) []const u8 {
     return @embedFile("trust/" ++ name ++ ".pdf");
@@ -586,7 +702,46 @@ const signed_cases = [_]Signed{
     // A time stamp is judged by the anchors for time stamps only.
     .{ .bytes = file("signed_stamp"), .anchors = root_only, .expected = .{ .unchecked = .no_anchors } },
     .{ .bytes = file("signed_stamp"), .anchors = &.{}, .time_stamp_anchors = root_only, .certificates = ders(&.{"inter"}), .expected = at_root },
+
+    // A time stamp dates an old signature to when its certificate held ...
+    proven("stamped", june_2022),
+    proven("stamped_accuracy", june_2022 + 6),
+    proven("stamped_superseded", june_2022),
+    // ... which takes anchors for time stamps ...
+    .{ .bytes = file("stamped"), .anchors = root_only, .expected = refused(.expired) },
+    // ... and a stamp that can be relied on.
+    old("stamped_unproven", .revocation_unknown),
+    // What follows the signer in the attribute that names it is not part of
+    // whether the token is intact; before it, nothing may be named.
+    proven("stamped_names_more", june_2022),
+    proven("stamped_names_more_older", june_2022),
+    old("stamped_named_second", .not_intact),
+    old("stamped_revoked", .revoked),
+    old("stamped_other_bytes", .not_intact),
+    old("stamped_sha1", .weak),
+    old("stamped_by_email", .untrusted),
+    // The caller may accept that nothing is known of its authority.
+    .{ .bytes = file("stamped_unproven"), .anchors = root_only, .time_stamp_anchors = root_only, .accept_unchecked = true, .expected = at_root, .revocation = then, .time = june_2022, .time_from = .signature_time_stamp, .stamps = &.{.used} },
+    // A second stamp serves where the first does not; nothing at hand tells of
+    // the signer at its time.
+    .{ .bytes = file("stamped_twice"), .anchors = root_only, .time_stamp_anchors = root_only, .expected = at_root, .time = june_2024, .time_from = .signature_time_stamp, .stamps = &.{ .untrusted, .used } },
+    // A time stamp over the document.
+    .{ .bytes = file("stamped_document"), .anchors = root_only, .time_stamp_anchors = root_only, .expected = at_root, .revocation = then, .time = june_2022, .time_from = .document_time_stamp, .stamps = &.{.used} },
+    // The first authority has expired; the second proves that its stamp is
+    // older than that.
+    .{ .bytes = file("stamped_long"), .anchors = root_only, .time_stamp_anchors = root_only, .expected = at_root, .revocation = .{ .not_revoked = .{ .as_of = january_2024 } }, .time = june_2022, .time_from = .signature_time_stamp, .stamps = &.{ .used, .used } },
 };
+
+fn sameStatuses(expected: []const trust.StampStatus, found: []const trust.Stamp) bool {
+    if (expected.len != found.len) return false;
+    for (std.enums.values(trust.StampStatus)) |status| {
+        var difference: isize = 0;
+        for (expected) |one| difference += @intFromBool(one == status);
+        for (found) |one| difference -= @intFromBool(one.status == status);
+        if (difference != 0) return false;
+    }
+    return true;
+}
 
 /// Signed files, from the bytes to the answer through `trust.check`.
 pub fn signed(judge: trust.Judge, verifier: verify.Verifier) !void {
@@ -597,18 +752,25 @@ pub fn signed(judge: trust.Judge, verifier: verify.Verifier) !void {
     for (signed_cases, 0..) |c, number| {
         var doc = try pdf.Document.open(a, c.bytes, .{});
         const found = try signature.list(a, &doc, try pdf.pages.PageList.build(&doc), .{});
-        try testing.expectEqual(@as(usize, 1), found.len);
-        const integrity = try verify.check(a, &doc, found[0], verifier);
+        // The first signed: any other is a time stamp over it.
+        var s = found[0];
+        for (found[1..]) |other| {
+            if (other.coverage.sound.end < s.coverage.sound.end) s = other;
+        }
+        const integrity = try verify.check(a, &doc, s, verifier);
         try testing.expect(integrity.integrity == .intact);
-        const report = try trust.check(a, &doc, found[0], integrity, judge, .{
+        const report = try trust.check(a, &doc, found, s, integrity, verifier, judge, .{
             .now = now,
             .anchors = c.anchors,
             .time_stamp_anchors = c.time_stamp_anchors,
             .certificates = c.certificates,
             .use_file_data = c.use_file_data,
+            .accept_unchecked_time_stamps = c.accept_unchecked,
         });
-        if (matches(c.expected, report.chain) and std.meta.eql(c.revocation, report.revocation)) continue;
-        std.debug.print("signed case {d}: expected {any} {any}, got {any} {any}\n", .{ number, c.expected, c.revocation, report.chain, report.revocation });
+        if (matches(c.expected, report.chain) and std.meta.eql(c.revocation, report.revocation) and
+            report.time == c.time and report.time_from == c.time_from and sameStatuses(c.stamps, report.stamps)) continue;
+        std.debug.print("signed case {d}: expected {any} {any} at {d}, got {any} {any} at {d} ({t})\n", .{ number, c.expected, c.revocation, c.time, report.chain, report.revocation, report.time, report.time_from });
+        for (report.stamps) |one| std.debug.print("  stamp {t}: {any} {any}\n", .{ one.status, one.chain, one.revocation });
         wrong += 1;
     }
     try testing.expectEqual(@as(usize, 0), wrong);

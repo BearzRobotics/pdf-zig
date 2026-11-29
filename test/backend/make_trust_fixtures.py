@@ -12,6 +12,7 @@ import os, sys, tempfile
 sys.dont_write_bytecode = True
 import make_fixtures
 import make_revocation_fixtures
+import make_stamp_fixtures
 from make_fixtures import make, openssl, pkcs1, time_stamp
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trust")
@@ -173,6 +174,7 @@ def certificates(authority):
     issue("stamper_and_email", ENTITY + ["extendedKeyUsage=critical,timeStamping,emailProtection"], "inter")
     issue("stamper_no_purpose", ENTITY, "inter")
     issue("stamper_for_email", ENTITY + ["extendedKeyUsage=critical,emailProtection"], "inter")
+    issue("stamper_expired", STAMPER, "inter", dates=PAST)
     issue("stamper_encipher", ENTITY + ["keyUsage=critical,digitalSignature,keyEncipherment", STAMPER[2]], "inter")
 
 
@@ -203,6 +205,42 @@ def with_dss(name, source, certificates=(), crls=(), ocsps=()):
         f.write(data)
 
 
+def with_stamp(name, source, stamper):
+    """`source` with an update that adds a document time stamp. `stamper(bytes)`
+    makes the token over what it covers."""
+    with open(os.path.join(OUT, source + ".pdf"), "rb") as f:
+        data = bytearray(f.read())
+    previous = int(data[data.rindex(b"startxref") + 9:].split()[0])
+    size = int(data[data.rindex(b"/Size") + 5:].split()[0])
+    field, value = size, size + 1
+    dss = data[data.rindex(b"\n1 0 obj") + 1:]
+    catalog = dss[:dss.index(b"endobj")].split(b"\n", 1)[1].strip()
+    catalog = catalog.replace(b"/Fields [4 0 R]", b"/Fields [4 0 R %d 0 R]" % field)
+    room, hole = make_fixtures.ROOM, make_fixtures.RANGE
+    bodies = {1: catalog,
+              field: b"<< /FT /Sig /T (stamp) /V %d 0 R >>" % value,
+              value: b"<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /ByteRange " + hole +
+              b" /Contents <" + b"0" * room + b"> >>"}
+    offsets = {}
+    for n, body in bodies.items():
+        offsets[n] = len(data)
+        data += b"%d 0 obj\n%s\nendobj\n" % (n, body)
+    table = len(data)
+    data += b"xref\n1 1\n%010d 00000 n \n%d 2\n" % (offsets[1], field)
+    data += b"".join(b"%010d 00000 n \n" % offsets[n] for n in (field, value))
+    data += b"trailer\n<< /Size %d /Root 1 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n" % (size + 2, previous, table)
+    at = data.index(hole, offsets[value])
+    start = data.index(b"/Contents <", at) + len(b"/Contents ")
+    stop = start + room + 2
+    data[at:at + len(hole)] = (b"[0 %d %d %d]" % (start, stop, len(data) - stop)).ljust(len(hole))
+    digits = stamper(bytes(data[:start] + data[stop:])).hex().encode()
+    if len(digits) > room:
+        sys.exit(f"{name}: the token does not fit")
+    data[start + 1:stop - 1] = digits.ljust(room, b"0")
+    with open(os.path.join(OUT, name + ".pdf"), "wb") as f:
+        f.write(data)
+
+
 def signed_files(authority):
     work = authority.work
     make_fixtures.HERE = OUT
@@ -217,6 +255,7 @@ def signed_files(authority):
     with_dss("signed_dss_revocation", "signed_leaf_only", [inter], [made["crl_root"]], [made["ocsp_leaf"]])
     with_dss("signed_dss_revoked", "signed_leaf_only", [inter], [made["crl_root"], made["crl_inter_revoked"]])
     make_revocation_fixtures.signed_files(authority, make, made)
+    make_stamp_fixtures.signed_files(authority, make, with_dss, with_stamp, made)
     chain = b""
     for name in ("leaf", "inter"):
         with open(os.path.join(OUT, name + ".der"), "rb") as f:

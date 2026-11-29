@@ -243,6 +243,12 @@ checked.** `OSSL_ESS_check_signing_certs` compares the named certificate without
 chain validation; an earlier remark that OpenSSL ties the two together holds only for
 `CMS_verify`'s own flag.
 
+**Corrected (2026-11-29), before any release had it:** the whole list in the attribute was
+passed to that function, which wants every certificate in it. So a signature or time
+stamp whose attribute also named a certificate that it did not carry was reported
+**`altered`**. One real time stamp was. Only the first entry is the signer's (RFC 2634,
+RFC 5035 3 and 4); the rest limit chains, which is not enforced.
+
 **Checked (2026-11-28), OpenSSL 3.5.5:**
 
 - 31 signed files in `test/backend/`. Eight more safeguards than before were removed one

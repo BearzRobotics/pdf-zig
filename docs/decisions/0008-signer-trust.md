@@ -160,6 +160,61 @@ answer, even when another was revoked later; otherwise "revoked later" if any wa
 otherwise "not revoked", dated by the oldest of the sources relied on (for each
 certificate its newest).
 
+## Time stamp rules in detail
+
+Written before building them. Sources, read 2026-11-29: RFC 3161 2.4.2, 4 and appendix A,
+and ETSI EN 319 142-1 V1.1.1 5.4.3 and 6.3. **What the sources do not settle is this
+project's choice, made to err towards the present time.**
+
+**Two kinds of proof that something existed by a time:**
+
+- a **signature time stamp**: the unsigned attribute `id-aa-timeStampToken`
+  (1.2.840.113549.1.9.16.2.14) of a signature, whose imprint is of that signature's
+  `signature` field (RFC 3161 appendix A). It proves that signature;
+- a **document time stamp** (`ETSI.RFC3161`) with sound coverage, whose **first** signed
+  piece holds the whole signed revision of the other signature, value included. It proves
+  everything in it, signature time stamps among it.
+
+**A time stamp is used only if all of these hold:**
+
+- it is intact, with the signing certificate named in it, over the bytes just said;
+- neither its digests nor its key are weak (`verify.Weaknesses`);
+- the time it proves, `genTime` plus its stated accuracy, is not after now;
+- its certificate reaches a **time stamp anchor** and passes the time stamp purpose, both
+  at the time it is judged at (below) and at its own time;
+- data shows that no certificate of its chain below the anchor was revoked in a way that
+  voids it. **Where that cannot be told, the time stamp is not used**, unless the caller
+  asks for unchecked ones to be accepted (the maintainer's choice, 2026-11-29). So a time
+  stamp whose authority is itself the anchor is only used that way;
+- if a later time stamp that is used proves it existed, its own time is not later than
+  that one's.
+
+**When a time stamp is itself judged:** at the earliest time proven for it by a later
+document time stamp that is used, otherwise now. So they are judged newest first, and a
+chain of them carries trust past the expiry of the older authorities.
+
+**An authority's revocation** (RFC 3161 4): its earlier time stamps survive only if the
+revocation gives one of the reasons `unspecified`, `affiliationChanged`, `superseded` or
+`cessationOfOperation`, and is dated after the time stamp. With **no reason**, or any
+other, all its time stamps are void. This is applied to the authority's own certificate.
+For those above it, a compromise voids whatever its date, and any other revocation only
+if dated at or before the time stamp. A judge is told the time stamp's time, so that it
+can answer "revoked later" and still say when some other certificate has no answer.
+
+**Which time the signature is checked at:** the earliest proven by a used time stamp,
+otherwise now. The signer's chain must be valid, and revocation is judged, at that time.
+The claimed signing time is never used.
+
+**Reported:** the time, which kind of proof gave it, and for each time stamp considered
+whether it was used, and its chain and revocation answers.
+
+**Bounds:** at most 32 document time stamps and 8 signature time stamps for a signature.
+
+**Interface:** the verifier's evidence gains the signature time stamps, each with the
+bytes it must be over, and the accuracy of a token's time. `pdf-zig` has them checked
+like any time stamp, with the same verifier. `trust.check` therefore also takes the
+verifier and the document's signatures.
+
 ## As built so far
 
 The `DSS` reader (`src/dss.zig`) and the judge interface (`src/trust.zig`), with a
@@ -217,7 +272,24 @@ not; those commands were used to check its genuine and forged signatures.
   what each signer may say is decided here.
 - At most eight certificates carried in an OCSP response are looked at.
 
-**Trusted time stamps are still to come.**
+**Trusted time stamps** are applied by `trust.check` itself, by the rules above, with
+stand-in tests in `src/trust_tests.zig` and real tokens in `test/backend/judges.zig`.
+`pdf_openssl` finds signature time stamps and applies the authority's revocation rule.
+The tokens are written by the tests' own encoder
+(`test/backend/make_stamp_fixtures.py`); `openssl ts -verify` accepted the one tried.
+
+- `trust.check` now takes the document's signatures and the verifier.
+- `Revocation.revoked.key_compromise` is renamed `any_date`, since for a time stamp
+  authority a revocation without a reason counts the same way.
+- Where several certificates of a chain are revoked, the earliest date is given and
+  `any_date` if any of them counts whenever dated. Before, the second was lost when the
+  other certificate's revocation was earlier.
+
+**On real files** (counts only): 5 of the 19 signatures looked at carry a signature time
+stamp, and none of the files has a document time stamp. 4 stamps are weak (SHA-1, RSA
+1024 bits). The fifth showed the fault in the integrity step noted in 0006; with that
+corrected it is intact and, with the top certificate of its own token as the anchor, is
+**not used for want of revocation data**, and used when unchecked ones are accepted.
 
 ## Alternatives
 

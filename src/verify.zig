@@ -77,6 +77,16 @@ pub const Key = struct {
     bits: u32,
 };
 
+/// A signature time stamp that a signature carries (RFC 3161, appendix A): an
+/// unsigned attribute, so **anyone could have added or removed it**.
+pub const SignatureTimeStamp = struct {
+    /// The time-stamp token, as the signature value holds it.
+    token: []const u8,
+    /// The bytes it must be a time stamp of: the signature itself, from the
+    /// signer's `SignerInfo`.
+    covers: []const u8,
+};
+
 /// What a verifier must show to say that a signature is intact.
 pub const Evidence = struct {
     /// The signer's certificate, DER: the one whose key was used. **Nothing
@@ -99,6 +109,12 @@ pub const Evidence = struct {
     /// **It is only as good as the certificate that signed it, which is not
     /// checked.**
     stamped_time: ?i64 = null,
+    /// How far from `stamped_time` the token says the true time may be, in whole
+    /// seconds, rounded up. Zero where it says nothing.
+    stamped_accuracy: u32 = 0,
+    /// For the other formats: the signature time stamps carried, **none of them
+    /// checked**. `trust.check` has them checked like any other.
+    time_stamps: []const SignatureTimeStamp = &.{},
 };
 
 /// Why integrity was not checked. This says nothing against the signature, and
@@ -242,28 +258,36 @@ pub fn check(a: Allocator, doc: *const Document, s: Signature, verifier: Verifie
         report.integrity = .{ .not_checked = .unsupported_format };
         return report;
     };
-    var answer = try verifier.vtable.verify(verifier.ptr, a, .{
+    const answer = try ask(a, verifier, .{
         .format = known,
         .value = s.value,
         .signed = pieces,
         .certificates = s.certificates,
     });
-    switch (answer) {
+    report.integrity = answer.integrity;
+    if (answer.weak.digest) report.weak.digest = true;
+    report.weak.key = answer.weak.key;
+    return report;
+}
+
+pub const Answer = struct { integrity: Outcome, weak: Weaknesses = .{} };
+
+/// Asks `verifier` and takes only an answer that can be right. **For use inside
+/// pdf-zig:** nothing here ties `request` to a document.
+pub fn ask(a: Allocator, verifier: Verifier, request: Request) Allocator.Error!Answer {
+    var answer: Answer = .{ .integrity = try verifier.vtable.verify(verifier.ptr, a, request) };
+    switch (answer.integrity) {
         .intact => |evidence| {
             if (evidence.certificate.len == 0 or evidence.key.bits == 0) {
-                answer = .{ .not_checked = .verifier_failed };
-            } else {
-                if (weakDigest(evidence.digest)) report.weak.digest = true;
-                report.weak.key = weakKey(evidence.key);
-            }
+                answer.integrity = .{ .not_checked = .verifier_failed };
+            } else answer.weak = .{ .digest = weakDigest(evidence.digest), .key = weakKey(evidence.key) };
         },
         .altered => {},
         .not_checked => |why| switch (why) {
             // Only `check` can know these.
-            .unsound_coverage, .not_from_this_document => answer = .{ .not_checked = .verifier_failed },
+            .unsound_coverage, .not_from_this_document => answer.integrity = .{ .not_checked = .verifier_failed },
             else => {},
         },
     }
-    report.integrity = answer;
-    return report;
+    return answer;
 }

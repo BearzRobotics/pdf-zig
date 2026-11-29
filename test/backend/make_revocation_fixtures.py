@@ -136,10 +136,11 @@ def ocsp(signer, answers, produced, named=None, carries=(), digest="sha256", ext
                     explicit(0, sequence(oid("1.3.6.1.5.5.7.48.1.1"), octets(basic))))
 
 
-def signature_value(signer, carried, signed, crls=(), archive=None):
+def signature_value(signer, carried, signed, crls=(), archive=None, stamps=()):
     """A detached CMS signature over `signed`, with CRLs in the value and, if
     `archive` is (CRLs, OCSP responses), the signed attribute that holds
-    revocation data (ISO 32000-1 12.8.3.3.2)."""
+    revocation data (ISO 32000-1 12.8.3.3.2). Each of `stamps` makes a signature
+    time stamp from the signature (RFC 3161, appendix A)."""
     sha256 = sequence(oid(DIGESTS["sha256"]), NULL)
     attribute = lambda name, value: sequence(oid(name), tlv(0x31, value))
     attributes = [attribute("1.2.840.113549.1.9.3", oid("1.2.840.113549.1.7.1")),
@@ -148,8 +149,11 @@ def signature_value(signer, carried, signed, crls=(), archive=None):
         fields = [explicit(number, sequence(*items)) for number, items in enumerate(archive) if items]
         attributes.append(attribute("1.2.840.113583.1.1.8", sequence(*fields)))
     inside = b"".join(sorted(attributes))
+    made = signer.sign(tlv(0x31, inside))
+    unsigned = [attribute("1.2.840.113549.1.9.16.2.14", stamp(made)) for stamp in stamps]
     info = sequence(integer(1), sequence(signer.issuer, signer.serial), sha256, tlv(0xa0, inside),
-                    sequence(oid("1.2.840.113549.1.1.1"), NULL), octets(signer.sign(tlv(0x31, inside))))
+                    sequence(oid("1.2.840.113549.1.1.1"), NULL), octets(made),
+                    *([tlv(0xa1, b"".join(sorted(unsigned)))] if unsigned else []))
     data = sequence(integer(1), tlv(0x31, sha256), sequence(oid("1.2.840.113549.1.7.1")),
                     tlv(0xa0, signer.der + b"".join(c.der for c in carried)),
                     *([tlv(0xa1, b"".join(crls))] if crls else []), tlv(0x31, info))
@@ -164,6 +168,7 @@ AT = "20290601000000Z"
 
 def make_all(authority, out):
     """Writes the revocation data into `out`; returns it by name."""
+    import make_stamp_fixtures  # which uses this module
     certificate = lambda name: Certificate(authority, name)
     root, inter, leaf, other = [certificate(n) for n in ("root", "inter", "leaf", "other_root")]
     made = {}
@@ -249,6 +254,7 @@ def make_all(authority, out):
     delegate = certificate("responder")
     response("ocsp_by_responder_unsent", delegate)
     response("ocsp_by_responder_revoked", delegate, answers=[answer(revoked(AT))], carries=[delegate])
+    make_stamp_fixtures.make_data(authority, keep)
     return made
 
 

@@ -26,6 +26,10 @@ test "pdf_openssl judges the signers of the shared signed files" {
     try conformance.judges.signed(openssl.judge(), openssl.verifier());
 }
 
+test "pdf_openssl is not turned round by a changed time stamp" {
+    try conformance.judges.hostileStamps(openssl.judge(), openssl.verifier());
+}
+
 test "pdf_openssl never trusts a changed certificate" {
     try conformance.judges.hostile(openssl.judge());
 }

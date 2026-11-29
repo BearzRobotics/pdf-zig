@@ -4,17 +4,19 @@
 //! are unaltered and, given certificates to trust (DER files), whether the
 //! signer's chain reaches one and what the revocation data at hand says about it.
 //! It fetches nothing. **Without certificates to trust it says nothing about trust
-//! or revocation.**
+//! or revocation.** The time checked is the present, or an earlier one that a time
+//! stamp proves, which takes -A.
 //!     pdfsigs [OPTIONS] IN.pdf
 //!     pdfsigs [OPTIONS] IN.pdf N OUT.pdf    save what signature N covers
 //! Options: -p PASSWORD; -a CERT.der, trust it for signers; -A CERT.der, trust
-//! it for time stamps. -a and -A may be given more than once.
+//! it for time stamps. -a and -A may be given more than once. -u, rely on time
+//! stamps even where nothing says whether their authority was revoked.
 
 const std = @import("std");
 const pdf = @import("pdf");
 const with_openssl = @import("build_options").openssl;
 
-fn verification(a: std.mem.Allocator, doc: *pdf.Document, s: pdf.signature.Signature, options: pdf.trust.Options, w: *std.Io.Writer) !void {
+fn verification(a: std.mem.Allocator, doc: *pdf.Document, found: []const pdf.signature.Signature, s: pdf.signature.Signature, options: pdf.trust.Options, w: *std.Io.Writer) !void {
     if (!with_openssl) return;
     const report = try pdf.verify.check(a, doc, s, @import("pdf_openssl").verifier());
     const asked = options.anchors.len > 0 or options.time_stamp_anchors.len > 0;
@@ -27,13 +29,34 @@ fn verification(a: std.mem.Allocator, doc: *pdf.Document, s: pdf.signature.Signa
         .not_checked => |why| try w.print("   integrity: not checked ({t})\n", .{why}),
     }
     if (!asked) return;
-    const trusted = try pdf.trust.check(a, doc, s, report, @import("pdf_openssl").judge(), options);
+    const backend = @import("pdf_openssl");
+    const trusted = try pdf.trust.check(a, doc, found, s, report, backend.verifier(), backend.judge(), options);
+    for (trusted.stamps) |stamp| {
+        switch (stamp.from) {
+            .signature => try w.writeAll("   time stamp carried by the signature"),
+            .document => |i| try w.print("   time stamp over the document (signature {d})", .{i + 1}),
+        }
+        if (stamp.time) |t| try w.print(" of {f}", .{Day{ .seconds = t }});
+        switch (stamp.status) {
+            .used => try w.print(": used{s}\n", .{if (stamp.revocation == .not_checked) ", THOUGH ITS AUTHORITY'S REVOCATION IS NOT CHECKED" else ""}),
+            .untrusted => switch (stamp.chain) {
+                .untrusted => |why| try w.print(": not used, its authority is not trusted ({t})\n", .{why}),
+                else => try w.writeAll(": not used, its authority could not be checked\n"),
+            },
+            else => try w.print(": not used ({t})\n", .{stamp.status}),
+        }
+    }
+    if (!trusted.stamps_complete) try w.writeAll("   more time stamps were not looked at\n");
+    if (trusted.chain != .not_checked) switch (trusted.time_from) {
+        .now => try w.writeAll("   checked at: the present\n"),
+        .signature_time_stamp, .document_time_stamp => try w.print("   checked at: {f}, which a time stamp proves\n", .{Day{ .seconds = trusted.time }}),
+    };
     switch (trusted.chain) {
         .trusted => {
             try w.writeAll("   chain: reaches a certificate you trust\n");
             switch (trusted.revocation) {
                 .not_revoked => |r| try w.print("   revocation: not revoked, by data from {f}, which says nothing of later\n", .{Day{ .seconds = r.as_of }}),
-                .revoked => |r| try w.print("   revocation: REVOKED on {f}{s}\n", .{ Day{ .seconds = r.at }, if (r.key_compromise) ", A KEY WAS COMPROMISED" else "" }),
+                .revoked => |r| try w.print("   revocation: REVOKED on {f}{s}\n", .{ Day{ .seconds = r.at }, if (r.any_date) ", in a way that also voids what came before" else "" }),
                 .revoked_later => |r| try w.print("   revocation: revoked on {f}, after the time checked\n", .{Day{ .seconds = r.at }}),
                 .not_checked => try w.writeAll("   revocation: NOT CHECKED, for want of usable data\n"),
             }
@@ -80,7 +103,13 @@ pub fn main(init: std.process.Init) !u8 {
     var password: []const u8 = "";
     var anchors: std.ArrayList([]const u8) = .empty;
     var stamp_anchors: std.ArrayList([]const u8) = .empty;
+    var unchecked = false;
     while (args.len > 2) : (args = args[2..]) {
+        if (std.mem.eql(u8, args[1], "-u")) {
+            unchecked = true;
+            args = args[1..];
+            if (args.len <= 2) break;
+        }
         if (std.mem.eql(u8, args[1], "-p")) {
             password = args[2];
         } else if (std.mem.eql(u8, args[1], "-a") or std.mem.eql(u8, args[1], "-A")) {
@@ -89,7 +118,7 @@ pub fn main(init: std.process.Init) !u8 {
         } else break;
     }
     if ((args.len != 2 and args.len != 4) or (!with_openssl and anchors.items.len + stamp_anchors.items.len > 0)) {
-        std.debug.print("usage: pdfsigs [-p PASSWORD] [-a CERT.der] [-A CERT.der] IN.pdf [N OUT.pdf]\n" ++
+        std.debug.print("usage: pdfsigs [-p PASSWORD] [-a CERT.der] [-A CERT.der] [-u] IN.pdf [N OUT.pdf]\n" ++
             "-a and -A need a build with -Dopenssl=true\n", .{});
         return 2;
     }
@@ -124,6 +153,7 @@ pub fn main(init: std.process.Init) !u8 {
     const options: pdf.trust.Options = .{
         .anchors = anchors.items,
         .time_stamp_anchors = stamp_anchors.items,
+        .accept_unchecked_time_stamps = unchecked,
         .now = std.Io.Clock.now(.real, io).toSeconds(),
     };
     const caveat = if (anchors.items.len + stamp_anchors.items.len > 0)
@@ -149,7 +179,7 @@ pub fn main(init: std.process.Init) !u8 {
             },
             .unsound => |defect| try w.print("   COVERAGE NOT SOUND: {t}\n", .{defect}),
         }
-        try verification(a, &doc, s, options, w);
+        try verification(a, &doc, found, s, options, w);
         switch (s.after) {
             .unknown => {},
             .nothing => try w.writeAll("   nothing follows the signed bytes\n"),

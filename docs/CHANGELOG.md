@@ -25,6 +25,9 @@
   fetched). Nothing is trusted but what the program passes.
   A signer's certificate that limits its use must allow e-mail protection, document signing
   (RFC 9336, or Adobe's or Microsoft's usage for it) or any use.
+  The time checked is the present, unless a signature or document time stamp that can be
+  relied on proves an earlier one. By default that takes data showing that the time stamp
+  authority was not revoked in a way that voids it (`accept_unchecked_time_stamps`).
 - New module `dss`: reads the validation data a file carries (`/DSS`), unchecked.
 - New module `verify` (**experimental**): `verify.check` asks a `verify.Verifier` that the
   program supplies whether a signature's signed bytes are unaltered. **It does not say who
@@ -33,7 +36,8 @@
   OpenSSL 3.5 or later, for `adbe.pkcs7.detached`, `adbe.pkcs7.sha1`,
   `ETSI.CAdES.detached`, `ETSI.RFC3161` time stamps and `adbe.x509.rsa_sha1`. It reports
   whether the signed data names the certificate (`Evidence.certificate_bound`) and a time
-  stamp's time. `signature.Signature` has the new `certificates` (from `/Cert`). Built
+  stamp's time and accuracy, and the signature time stamps a signature carries.
+  `signature.Signature` has the new `certificates` (from `/Cert`). Built
   that way,
   `pdfsigs` shows each signature's integrity. Without the option nothing changes.
 

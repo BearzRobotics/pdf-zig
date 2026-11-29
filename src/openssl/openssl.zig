@@ -19,6 +19,9 @@
 //! must have the attribute). CAdES is not checked for anything else that its
 //! profiles require.
 //!
+//! The signature time stamps of the other formats are only taken out, with what
+//! each must be over; `pdf.trust.check` has them checked.
+//!
 //! The signature value is hostile input to OpenSSL's parser. Calls clear the
 //! calling thread's OpenSSL error queue. The verifier has no state, so threads
 //! may share it as far as OpenSSL itself allows.
@@ -77,6 +80,7 @@ fn run(_: *anyopaque, a: Allocator, request: verify.Request) Allocator.Error!Out
     // The digest of a time stamp's imprint, which the answer also rests on.
     var imprint: ?verify.Digest = null;
     var stamped_time: ?i64 = null;
+    var accuracy: u32 = 0;
     if (wants_detached) {
         var pieces: Pieces = .{ .left = request.signed };
         const method = Pieces.method() orelse return cannot(.verifier_failed);
@@ -99,6 +103,7 @@ fn run(_: *anyopaque, a: Allocator, request: verify.Request) Allocator.Error!Out
                 .matches => |stamp| {
                     imprint = stamp.digest;
                     stamped_time = stamp.time;
+                    accuracy = stamp.accuracy;
                 },
                 .answer => |answer| return answer,
             }
@@ -120,7 +125,7 @@ fn run(_: *anyopaque, a: Allocator, request: verify.Request) Allocator.Error!Out
     c.CMS_SignerInfo_get0_algs(info, @ptrCast(&public_key), @ptrCast(&certificate), @ptrCast(&digest_algorithm), @ptrCast(&signature_algorithm));
     if (certificate == null or digest_algorithm == null or signature_algorithm == null) return cannot(.verifier_failed);
 
-    const bound = switch (namedCertificate(cms, info, certificate.?)) {
+    const bound = switch (try namedCertificate(a, info, certificate.?)) {
         .matches => true,
         .absent => if (request.format == .cades_detached or request.format == .rfc3161) return cannot(.malformed_value) else false,
         .differs => return .altered,
@@ -141,7 +146,40 @@ fn run(_: *anyopaque, a: Allocator, request: verify.Request) Allocator.Error!Out
         .claimed_time = signingTime(info),
         .certificate_bound = bound,
         .stamped_time = stamped_time,
+        .stamped_accuracy = accuracy,
+        .time_stamps = if (request.format == .rfc3161) &.{} else try signatureTimeStamps(a, info),
     });
+}
+
+/// The signature time stamps among the unsigned attributes (RFC 3161, appendix
+/// A), with what each must be over. One more than are looked at is kept, to show
+/// that there are more.
+fn signatureTimeStamps(a: Allocator, info: *c.CMS_SignerInfo) Allocator.Error![]const verify.SignatureTimeStamp {
+    var found: std.ArrayList(verify.SignatureTimeStamp) = .empty;
+    const signature: ?*const c.ASN1_STRING = @ptrCast(c.CMS_SignerInfo_get0_signature(info));
+    var covers: []const u8 = "";
+    var at: c_int = -1;
+    attributes: while (true) {
+        at = c.CMS_unsigned_get_attr_by_NID(info, c.NID_id_smime_aa_timeStampToken, at);
+        if (at < 0) break;
+        const attribute = c.CMS_unsigned_get_attr(info, at) orelse break;
+        var i: c_int = 0;
+        while (i < c.X509_ATTRIBUTE_count(attribute)) : (i += 1) {
+            if (found.items.len > pdf.trust.max_signature_time_stamps) break :attributes;
+            const value = c.X509_ATTRIBUTE_get0_type(attribute, i) orelse continue;
+            if (c.ASN1_TYPE_get(value) != c.V_ASN1_SEQUENCE) continue;
+            if (covers.len == 0) covers = try a.dupe(u8, bytesOf(signature orelse return &.{}));
+            // The whole encoding of the token, as the value holds it.
+            const token = bytesOf(@ptrCast(value.*.value.asn1_string));
+            try found.append(a, .{ .token = try a.dupe(u8, token), .covers = covers });
+        }
+    }
+    return found.items;
+}
+
+fn bytesOf(string: *const c.ASN1_STRING) []const u8 {
+    const size: usize = @intCast(@max(c.ASN1_STRING_length(string), 0));
+    return c.ASN1_STRING_get0_data(string)[0..size];
 }
 
 /// `found`, completed with the certificate and its key.
@@ -172,7 +210,7 @@ fn evidence(a: Allocator, certificate: *c.X509, found: verify.Evidence) Allocato
 }
 
 const Stamp = union(enum) {
-    matches: struct { digest: verify.Digest, time: i64 },
+    matches: struct { digest: verify.Digest, time: i64, accuracy: u32 },
     answer: Outcome,
 };
 
@@ -193,7 +231,21 @@ fn checkStamp(content: *c.ASN1_OCTET_STRING, signed: [2][]const u8) Stamp {
     if (c.ASN1_STRING_length(stored) != size) return .{ .answer = .altered };
     if (!std.mem.eql(u8, computed[0..size], c.ASN1_STRING_get0_data(stored)[0..size])) return .{ .answer = .altered };
     const time = secondsSince1970(@ptrCast(c.TS_TST_INFO_get_time(token))) orelse return .{ .answer = cannot(.malformed_value) };
-    return .{ .matches = .{ .digest = digestOf(nid), .time = time } };
+    const accuracy = accuracySeconds(token) orelse return .{ .answer = cannot(.malformed_value) };
+    return .{ .matches = .{ .digest = digestOf(nid), .time = time, .accuracy = accuracy } };
+}
+
+/// The token's `accuracy` in whole seconds, rounded up. Zero if it has none,
+/// null if it cannot be right.
+fn accuracySeconds(token: *c.TS_TST_INFO) ?u32 {
+    const stated = c.TS_TST_INFO_get_accuracy(token) orelse return 0;
+    var seconds: i64 = 0;
+    if (c.TS_ACCURACY_get_seconds(stated)) |held| {
+        if (c.ASN1_INTEGER_get_int64(&seconds, held) != 1) return null;
+    }
+    const part = c.TS_ACCURACY_get_millis(stated) != null or c.TS_ACCURACY_get_micros(stated) != null;
+    if (seconds < 0 or seconds >= std.math.maxInt(u32)) return null;
+    return @intCast(seconds + @intFromBool(part));
 }
 
 /// The digest of the two pieces, or null if OpenSSL has no such digest.
@@ -214,7 +266,12 @@ const Named = enum { matches, absent, differs, unreadable, failed };
 
 /// Compares the signer's certificate with the one that the signed attributes
 /// name (RFC 2634 and 5035, `signingCertificate` and its version 2), if they do.
-fn namedCertificate(cms: *c.CMS_ContentInfo, info: *c.CMS_SignerInfo, signer: *c.X509) Named {
+///
+/// Only the first certificate an attribute names must be the signer's. Any
+/// further ones limit what a chain may be built from (RFC 5035 3 and 4): they
+/// say nothing of the signature, need not be in the value, and **that limit is
+/// not enforced.**
+fn namedCertificate(a: Allocator, info: *c.CMS_SignerInfo, signer: *c.X509) Allocator.Error!Named {
     var first: ?*c.ESS_SIGNING_CERT = null;
     var second: ?*c.ESS_SIGNING_CERT_V2 = null;
     defer c.ESS_SIGNING_CERT_free(first);
@@ -231,35 +288,82 @@ fn namedCertificate(cms: *c.CMS_ContentInfo, info: *c.CMS_SignerInfo, signer: *c
         const sequence: *c.ASN1_STRING = @ptrCast(value.*.value.asn1_string);
         var next = c.ASN1_STRING_get0_data(sequence);
         const length = c.ASN1_STRING_length(sequence);
+        // Read, and written again as DER, so that the first entry can be cut out.
+        var encoded: [*c]u8 = null;
+        const size = if (nid == c.NID_id_smime_aa_signingCertificate) size: {
+            const whole = c.d2i_ESS_SIGNING_CERT(null, &next, length) orelse return .unreadable;
+            defer c.ESS_SIGNING_CERT_free(whole);
+            break :size c.i2d_ESS_SIGNING_CERT(whole, &encoded);
+        } else size: {
+            const whole = c.d2i_ESS_SIGNING_CERT_V2(null, &next, length) orelse return .unreadable;
+            defer c.ESS_SIGNING_CERT_V2_free(whole);
+            break :size c.i2d_ESS_SIGNING_CERT_V2(whole, &encoded);
+        };
+        if (size <= 0) return .failed;
+        defer c.CRYPTO_free(encoded, "pdf_openssl", 0);
+        const alone = try firstNamed(a, encoded[0..@intCast(size)]) orelse return .unreadable;
+        var at_alone: [*c]const u8 = alone.ptr;
         if (nid == c.NID_id_smime_aa_signingCertificate) {
-            first = c.d2i_ESS_SIGNING_CERT(null, &next, length) orelse return .unreadable;
-        } else second = c.d2i_ESS_SIGNING_CERT_V2(null, &next, length) orelse return .unreadable;
+            first = c.d2i_ESS_SIGNING_CERT(null, &at_alone, @intCast(alone.len)) orelse return .failed;
+        } else second = c.d2i_ESS_SIGNING_CERT_V2(null, &at_alone, @intCast(alone.len)) orelse return .failed;
     }
     if (first == null and second == null) return .absent;
 
-    // The signer first, then the other certificates the value carries, which the
-    // attribute may also name.
-    const carried: ?*c.OPENSSL_STACK = @ptrCast(c.CMS_get1_certs(cms));
-    defer if (carried) |stack| {
-        var i: c_int = 0;
-        while (i < c.OPENSSL_sk_num(stack)) : (i += 1) c.X509_free(@ptrCast(@alignCast(c.OPENSSL_sk_value(stack, i))));
-        c.OPENSSL_sk_free(stack);
-    };
     const chain = c.OPENSSL_sk_new_null() orelse return .failed;
     defer c.OPENSSL_sk_free(chain);
     if (c.OPENSSL_sk_push(chain, signer) <= 0) return .failed;
-    if (carried) |stack| {
-        var i: c_int = 0;
-        while (i < c.OPENSSL_sk_num(stack)) : (i += 1) {
-            const other: *c.X509 = @ptrCast(@alignCast(c.OPENSSL_sk_value(stack, i).?));
-            if (c.X509_cmp(other, signer) != 0 and c.OPENSSL_sk_push(chain, other) <= 0) return .failed;
-        }
-    }
     return switch (c.OSSL_ESS_check_signing_certs(first, second, @ptrCast(chain), 1)) {
         1 => .matches,
         0 => .differs,
         else => .failed,
     };
+}
+
+/// A `SigningCertificate`, or its version 2, that names only the first
+/// certificate of `der`'s. Null if `der` names none.
+fn firstNamed(a: Allocator, der: []const u8) Allocator.Error!?[]const u8 {
+    const outer = element(der) orelse return null;
+    const certificates = element(outer.contents) orelse return null;
+    const one = element(certificates.contents) orelse return null;
+    const list = try wrapped(a, one.whole);
+    return try wrapped(a, list);
+}
+
+/// `contents` in a DER sequence.
+fn wrapped(a: Allocator, contents: []const u8) Allocator.Error![]const u8 {
+    var header: [6]u8 = .{ 0x30, 0, 0, 0, 0, 0 };
+    var used: usize = 2;
+    if (contents.len < 0x80) {
+        header[1] = @intCast(contents.len);
+    } else {
+        var length: [4]u8 = undefined;
+        std.mem.writeInt(u32, &length, @intCast(contents.len), .big);
+        const skipped = @as(usize, @clz(@as(u32, @intCast(contents.len)))) / 8;
+        header[1] = @intCast(0x80 | (4 - skipped));
+        @memcpy(header[2..][0 .. 4 - skipped], length[skipped..]);
+        used += 4 - skipped;
+    }
+    return std.mem.concat(a, u8, &.{ header[0..used], contents });
+}
+
+pub const Element = struct { tag: u8, whole: []const u8, contents: []const u8, rest: []const u8 };
+
+/// The DER element at the start of `bytes`, with a one-byte tag and a definite
+/// length, or null.
+pub fn element(bytes: []const u8) ?Element {
+    if (bytes.len < 2 or bytes[0] & 0x1f == 0x1f) return null;
+    var header: usize = 2;
+    var length: usize = bytes[1];
+    if (length >= 0x80) {
+        const count = length & 0x7f;
+        if (count == 0 or count > 4 or bytes.len < 2 + count) return null;
+        header += count;
+        length = 0;
+        for (bytes[2..header]) |byte| length = length << 8 | byte;
+    }
+    if (length > bytes.len - header) return null;
+    const end = header + length;
+    return .{ .tag = bytes[0], .whole = bytes[0..end], .contents = bytes[header..end], .rest = bytes[end..] };
 }
 
 /// The digest of the message and of the mask in RSA-PSS parameters (RFC 4055),
