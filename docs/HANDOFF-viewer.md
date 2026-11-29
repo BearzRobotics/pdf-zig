@@ -7,7 +7,7 @@ what changed in the library and **which features the viewer needs to add**.
 Work on pdf-zig does not change viewer code: it only records here what the viewer needs.
 
 **This file is kept up to date by whoever changes pdf-zig:** anything that needs work in
-the viewer is added here in the same commit. Last updated 2026-11-28, for pdf-zig 0.7.0.
+the viewer is added here in the same commit. Last updated 2026-11-29, for pdf-zig 0.8.0.
 
 Read `dkde`'s own `ai/AGENTS.md` and docs first. Its rules govern that repository. Do not
 push or release unless asked. The maintainer is "they" if a pronoun is needed. For this
@@ -110,9 +110,10 @@ and remove the field. With the fix:
 ### Signatures (0.7.0)
 
 `signature.list` (see `README.md`) tells the viewer who is *claimed* to have signed, which
-bytes are covered and what changed afterwards. **Nothing is verified**, so the viewer
-must never show a signature as valid, with a check mark, or in a colour that reads as
-approval. Wording such as "Signature present, not verified" is safe.
+bytes are covered and what changed afterwards. **Listing verifies nothing.** Without the
+checks of 0.8.0 below, the viewer must never show a signature as valid, with a check mark,
+or in a colour that reads as approval. Wording such as "Signature present, not verified"
+is safe.
 
 - Show `claims` as claims. They and field names are untrusted text: strip control and
   text-reordering characters, as `examples/pdfsigs.zig` does.
@@ -124,6 +125,64 @@ approval. Wording such as "Signature present, not verified" is safe.
 - An empty list does not mean the file was never signed.
 - Pass the document's password in `Options`. Listing reopens the file once per signature,
   so do not run it on the UI thread.
+
+### Checking signatures (0.8.0, experimental)
+
+Needs the `openssl` build option and OpenSSL 3.5 (see `README.md`). A program that includes
+OpenSSL should be distributed under LGPL version 3 or later. Whether `dkde` takes that on
+is the maintainer's decision. **None of this has been reviewed by anyone but its author;
+say so where the viewer shows results.**
+
+1. `verify.check(arena, &doc, s, backend.verifier())`: are the signed bytes `intact`,
+   `altered` or `not_checked`? `intact` says nothing about who signed.
+2. `trust.check(...)` (see `README.md`): `chain` and `revocation`, two separate answers.
+
+Rules for the interface:
+
+- **Never fold the answers into one "valid".** Show integrity, who signed and revocation
+  apart, with coverage and what changed afterwards from the listing.
+- `not_checked` (either step) is neither good nor bad. `revocation = .not_checked` **does
+  not mean "not revoked"**, and is the usual answer, since nothing is fetched.
+  `not_revoked.as_of` says how old the data is.
+- If `certificate_bound` is false, the name shown may not be the one the signer used.
+- Say what time was checked (`Report.time` and `time_from`). The time a signer claims
+  proves nothing.
+- **What to trust is the user's choice.** pdf-zig reads no system store and trusts no
+  certificate it was not given. Never add a certificate to the trusted ones because a
+  file carries it. Anchors for signers and for time stamps are separate lists.
+- Leave `accept_unchecked_time_stamps` off unless the user is told what it means
+  (`trust.Options`).
+- Checking hashes the file once per signature and time stamp: not on the UI thread.
+- Fetching CRLs and OCSP responses would be the viewer's network request, passed in
+  `Options.crls` and `.ocsps`. pdf-zig does not say which addresses to ask. Treat any
+  address taken from a certificate as untrusted, and ask the user first.
+
+### Signing (0.8.0, experimental)
+
+`sign.sign` with `backend.SigningKey` (see `README.md`; rules in
+`docs/decisions/0007-creating-signatures.md`). `examples/pdfsign.zig` is a whole use.
+
+- **Keys:** the user chooses a PKCS #12 or PEM file. Remember its path; do not copy it
+  without asking. If the viewer offers to keep it, use `$XDG_DATA_HOME/dkde/signing/`
+  (`~/.local/share/dkde/signing/`), directory 0700, files 0600, still encrypted. **Not
+  `~/.ssh`.** Never store the password; wipe the viewer's own copy after loading.
+- Sign only on an explicit action, showing which file, key and certificate.
+- Write to a new file, or beside the target and rename (`createFileAtomic`). Save
+  unsaved edits first and sign the saved result; reopen it afterwards. Later edits must
+  stay incremental updates, and will show as changes after signing.
+- Give `time` as the present. For a visible signature draw a `draw.Canvas` of the
+  widget's size as seen (points; width and height swap on pages turned 90 or 270).
+  pdf-zig adds no text or mark. Do not draw one that claims validity.
+- Show refusals in words. `error.CertificationForbids`, `CertificationNeedsField`,
+  `FieldLocked` and `SeedValueRequires` mean the document does not allow it, or pdf-zig
+  cannot tell. `WrongPassword`, `UnsupportedKey`, `KeyMismatch`, `WrongPurpose` and
+  `CertificateNotValid` are about the key. Under a certification only an existing empty
+  field can be signed (`form.Field.num`).
+- **Time stamps** are optional: the viewer supplies `sign.TimeStamper` and makes the HTTP
+  request (`Content-Type: application/timestamp-query`, RFC 3161 3.4) to a service the
+  user chose. Bound the response size and time. With a stamper set, a failure means no
+  signature, never one without the stamp.
+- Do not call the PAdES option conformant: that has not been checked.
 
 ### Page operations
 
@@ -163,6 +222,7 @@ catch-all at `161b555`, so a new command should stop the build. Keep it that way
 | 0.5.0 | No new drawing command. Generated appearances use the existing ones | none |
 | 0.6.0 | No new drawing command | none |
 | 0.7.0 | No new drawing command | none |
+| 0.8.0 | No new drawing command | none |
 
 **Planned, not built** (`docs/ROADMAP.md`; shapes will change):
 
@@ -183,9 +243,9 @@ work; the viewer will need an interface for each. Details follow here as they ar
 1. **Forms:** several list entries, reset, flatten and blank fields are in 0.5.0 (section 3).
 2. **Creating documents:** drawing on new and existing pages is in 0.5.0, embedded
    TrueType fonts for pages, forms and text boxes in 0.6.0 (section 3).
-3. **Signatures:** listing, with what changed afterwards, is in 0.7.0 (section 3);
-   verification is not built. **Which certificates to trust is the application's decision.**
-   Never show "valid" for anything less than a full check.
+3. **Signatures:** listing is in 0.7.0; checking and signing are in 0.8.0 (section 3).
+   **Which certificates to trust is the application's decision.** Never show "valid" for
+   anything less than a full check.
 4. **Scans:** JBIG2 decoding is planned inside pdf-zig. JPEG and JPX stay with the
    viewer's codecs.
 

@@ -19,13 +19,17 @@ pub fn build(b: *std.Build) void {
     // The optional signature verifier. A dependent asks for it with the same
     // option: `b.dependency("pdf", .{ .openssl = true })`.
     const with_openssl = b.option(bool, "openssl", "Build pdf_openssl, which verifies signatures with OpenSSL 3.5 or later") orelse false;
-    const openssl_mod: ?*std.Build.Module = if (with_openssl) openssl: {
+    // OpenSSL's headers, which the signer's tests use too.
+    const openssl_headers: ?*std.Build.Module = if (with_openssl) headers: {
         const headers = b.addTranslateC(.{
             .root_source_file = b.path("src/openssl/c.h"),
             .target = target,
             .optimize = optimize,
         }).createModule();
         headers.linkSystemLibrary("crypto", .{});
+        break :headers headers;
+    } else null;
+    const openssl_mod: ?*std.Build.Module = if (openssl_headers) |headers| openssl: {
         break :openssl b.addModule("pdf_openssl", .{
             .root_source_file = b.path("src/openssl/openssl.zig"),
             .target = target,
@@ -171,6 +175,20 @@ pub fn build(b: *std.Build) void {
     pdfsigs.root_module.addOptions("build_options", sigs_options);
     if (openssl_mod) |backend| pdfsigs.root_module.addImport("pdf_openssl", backend);
 
+    // Signing takes OpenSSL; without it the program only says so.
+    const pdfsign = b.addExecutable(.{
+        .name = "pdfsign",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/pdfsign.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "pdf", .module = mod }},
+        }),
+    });
+    b.installArtifact(pdfsign);
+    pdfsign.root_module.addOptions("build_options", sigs_options);
+    if (openssl_mod) |backend| pdfsign.root_module.addImport("pdf_openssl", backend);
+
     // Encrypted sample files for the tests (made with qpdf; see test/fixtures/README.md).
     for ([_][]const u8{
         "plain",          "enc_rc4_40",         "enc_rc4_128",          "enc_aes_128",           "enc_aes_256",
@@ -188,7 +206,7 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run unit tests and compile the example programs");
     // A change that breaks an example must fail the tests too.
-    for ([_]*std.Build.Step.Compile{ pdfinfo, pdftext, pdfdump, pdfmark, pdffill, pdfsvg, pdfimg, pdfpages, pdfsurvey, pdfdraw, pdfstamp, pdfsigs }) |example| {
+    for ([_]*std.Build.Step.Compile{ pdfinfo, pdftext, pdfdump, pdfmark, pdffill, pdfsvg, pdfimg, pdfpages, pdfsurvey, pdfdraw, pdfstamp, pdfsigs, pdfsign }) |example| {
         test_step.dependOn(&example.step);
     }
     const unit = b.addTest(.{ .root_module = mod });
@@ -216,7 +234,12 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/openssl/openssl_tests.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{ .{ .name = "pdf_openssl", .module = backend }, .{ .name = "conformance", .module = conformance } },
+            .imports = &.{
+                .{ .name = "pdf", .module = mod },
+                .{ .name = "pdf_openssl", .module = backend },
+                .{ .name = "conformance", .module = conformance },
+                .{ .name = "c", .module = openssl_headers.? },
+            },
         }) });
         test_step.dependOn(&b.addRunArtifact(backend_tests).step);
     }

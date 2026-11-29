@@ -22,4 +22,10 @@ the present only; its `-verify` was used to check the encoding).
 
 A backend that lacks a format or algorithm says so in its own expectations, with the
 reason it answers; it must never answer `intact` or `altered` for what it did not check.
+## Signers
+
+There are no shared cases for `pdf.sign.Signer` yet. `pdf_openssl`'s is tested by
+`src/openssl/signer_tests.zig`, which makes its keys, certificates and time stamp
+authority as it runs.
+
 Today the expected answers assume a backend with everything `pdf_openssl` has.

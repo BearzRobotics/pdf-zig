@@ -6,6 +6,10 @@ const testing = std.testing;
 const openssl = @import("pdf_openssl");
 const conformance = @import("conformance");
 
+test {
+    _ = @import("signer_tests.zig");
+}
+
 test "pdf_openssl answers the shared signed files" {
     try conformance.run(openssl.verifier());
 }

@@ -96,6 +96,13 @@ fn direct(signer: *c.X509, request: trust.Request, index: usize) trust.Chain {
     return .{ .trusted = .{ .certificate = index } };
 }
 
+/// Whether this certificate alone may be used for `purpose`: its extensions can
+/// be read and what they allow includes it (decision 0008). No chain, date or
+/// revocation is looked at.
+pub fn mayUse(certificate: *c.X509, purpose: trust.Purpose) bool {
+    return sound(certificate) and allowedFor(certificate, purpose);
+}
+
 /// False for a certificate with extensions that cannot be read, or critical
 /// ones that OpenSSL does not handle, and for proxy certificates.
 fn sound(certificate: *c.X509) bool {

@@ -4,12 +4,12 @@ A PDF library for Zig, built on `std.Io`, for the DKDE PDF viewer. It reads the
 file structure and turns pages into a **display list** (paths, text, images, shadings)
 that a renderer draws; it draws nothing itself. It also finds text on the page, reads
 bookmarks, links and form fields, and writes annotations, bookmarks and form values as an
-incremental update. It can also make new documents from blank pages and from pages of
+incremental update, and signs files. It can also make new documents from blank pages and from pages of
 others, with new pages you draw yourself. Zig 0.17.1, no dependencies.
 
 > **Security notice:** pdf-zig's security has **not been vetted or reviewed** by anyone
 > independent of its author, an AI model (Claude). This includes the parsing of hostile
-> files, decryption and signature verification. Its tests and fuzzing are no substitute.
+> files, decryption, signature verification and signing. Its tests and fuzzing are no substitute.
 > Do not rely on it where a wrong answer or a crash matters.
 
 Written from ISO 32000-1:2008 (see `docs/decisions/0001-architecture.md`).
@@ -107,10 +107,10 @@ for (try pdf.signature.list(arena, &doc, list, .{})) |s| {
 }
 ```
 
-**pdf-zig does not verify signatures.** No digest, certificate or chain is checked, so a
-listed signature may be forged, and sound coverage alone says nothing about who signed or
-whether the signed bytes were altered. It also does not judge whether later changes are
-allowed. Do not show any of this as "valid".
+**Listing verifies nothing.** `signature.list` checks no digest, certificate or chain, so
+a listed signature may be forged, and sound coverage alone says nothing about who signed or
+whether the signed bytes were altered. pdf-zig never judges whether later changes are
+allowed. Do not show any of this as "valid". Checking takes the two further steps below.
 
 `verify.check` (**experimental**) hands a signature to a verifier and reports whether the
 signed bytes are intact, altered or not checked. **Even `intact` says nothing about who
@@ -161,6 +161,38 @@ certificate that signed it, which is not checked. For CAdES, integrity and the n
 certificate are checked, not what its profiles further require. A program
 that includes OpenSSL should be distributed under LGPL version 3 or later (see
 `docs/decisions/0006-signatures.md`).
+
+### Signing
+
+`sign.sign` writes the file with a signature added; every earlier byte stays as it was.
+The signer is an interface, so **pdf-zig never sees a private key**. With `pdf_openssl`:
+
+```zig
+const backend = @import("pdf_openssl");
+var key = try backend.SigningKey.fromPkcs12(p12_bytes, password);   // or fromPem
+defer key.deinit();
+try pdf.sign.sign(gpa, &doc, .{
+    .time = now_in_seconds_since_1970,                     // claimed; pdf-zig has no clock
+    .claims = .{ .reason = "agreed" },                     // all optional
+}, key.signer(), &out.writer);                             // `key` must stay in place
+```
+
+- By default the signature is invisible, in a new field, as `adbe.pkcs7.detached`. For a
+  visible one, give `appearance`, a canvas of the widget's size, and a rectangle in
+  `field`; `field = .{ .existing = num }` signs an empty field instead. `certify` makes
+  the first signature a certification.
+- `format = .cades_detached` writes `ETSI.CAdES.detached`, following what ETSI EN 319
+  142-1 asks of PAdES baseline B-B, and B-T with a time stamp. **No conformance is
+  claimed:** no independent validator has checked it.
+- A `time_stamper` is your function from an RFC 3161 request to the response.
+  **pdf-zig makes no network requests.** The signer checks that the answer is a time
+  stamp of this signature, not that its authority is to be trusted.
+- It refuses encrypted and repaired files, and wherever it cannot tell that a
+  certification, a field lock or a field's seed values allow the signature.
+- Keys are RSA of 2048 bits or more, or ECDSA on P-256, P-384 or P-521. A certificate
+  that does not match the key, has expired, or says it is for something else is refused.
+- Sign last: to change a file and sign it, write the change, open the result and sign
+  that. **Experimental.**
 
 ## Drawing new pages
 
@@ -276,8 +308,9 @@ compare with `pdftotext` and `pdfinfo`.
 (highlight a word and add a note), `pdffill` (list or fill form fields) and `pdfpages` (a new
 PDF from chosen pages of others, as in `pdfpages out.pdf a.pdf:3,1,5-9 b.pdf`). `pdfdraw`
 makes a sample document with the drawing functions, and `pdfstamp` puts a watermark and
-page numbers on an existing one. `pdfsigs` lists signatures without verifying them, and can
-save what one covers. `pdfsurvey` names the features a file uses.
+page numbers on an existing one. `pdfsigs` lists signatures and can save what one covers;
+built with `-Dopenssl=true` it also checks integrity and, given certificates to trust, who
+signed. `pdfsign` (the same build) signs a file. `pdfsurvey` names the features a file uses.
 
 ## Tests
 
@@ -285,7 +318,7 @@ save what one covers. `pdfsurvey` names the features a file uses.
 (with LZW data from libtiff and fax data from Ghostscript), documents (xref forms, repair,
 hostile input, token-level mutation), encrypted files made with qpdf, content streams,
 fonts, CMaps, functions, colour, the interpreter, text extraction, images, writing,
-links, new documents and signature listing.
+links, new documents, and signature listing, checking and writing.
 `zig build test -Dopenssl=true` adds the tests of `pdf_openssl` on the signed files in
 `test/backend/`; **a change is tested only when both commands pass.**
 

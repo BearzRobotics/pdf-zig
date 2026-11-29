@@ -1,7 +1,7 @@
 # 0007: Creating signatures
 
-Status: **accepted** by the maintainer, 2026-11-28. Being built; the detailed rules are below. Part of stage 3
-and of release 0.8.0; it is built after S3 (decision 0006).
+Status: **accepted** by the maintainer, 2026-11-28, and **built** (see "As built" at the end).
+Part of stage 3 and of release 0.8.0.
 
 ## What the maintainer has said
 
@@ -253,3 +253,41 @@ review by anyone but the author is assumed, and releases say so.
    **Yes.**
 3. Time stamp framework in 0.8.0? **Yes.**
 4. Opt-in B-B and B-T in 0.8.0, B-LT and B-LTA later? **Yes, both.**
+
+## As built (2026-11-29)
+
+`src/sign.zig`, `src/openssl/signer.zig` and `examples/pdfsign.zig`, by the rules above.
+Points that the rules do not say:
+
+- The signer has no check of its own that a time stamp names its certificate: the
+  verifier that checks the token calls it intact only if it does.
+- In a PKCS #12 file with no certificate for the key, OpenSSL reports none, so the answer
+  is `NoCertificate`, not `KeyMismatch`.
+- A key file over 1 MiB is not read. At most 16 certificates go with the signer's.
+- Room reserved for a time-stamp token is 32 KiB, and a longer response is refused.
+
+**Checked:**
+
+- Tests in `src/sign_tests.zig`, with a stand-in signer, and in
+  `src/openssl/signer_tests.zig`, which makes keys, certificates and a time stamp
+  authority as it runs.
+- Each safeguard was removed in turn, to see that a test then fails: all in `sign.zig`
+  do. In the signer, all but two do. Those two are kept although OpenSSL 3.5 already
+  enforces them, so no test can fail without them: that a loaded certificate matches the
+  key (loading only ever pairs them), and that a response with a token grants it (its
+  parser refuses one that does not).
+- Other programs, with throwaway keys: Poppler's `pdfsig` 26.01 and MuPDF's
+  `mutool sign -v` accept RSA and ECDSA signatures in both formats, and a time-stamped
+  one, with `openssl ts` as the authority. `openssl cms -verify` verifies the values;
+  the signed attributes of those without a time stamp are the three listed above. qpdf
+  could not be run on the test machine.
+- All tests in the four build modes, with and without OpenSSL, and on musl
+  (`scripts/test-musl.sh`).
+- Valgrind on the backend tests (no error, no definite leak) and on `sign_tests.zig`
+  alone (no error). The latter says little: with Zig's own allocator Valgrind does not
+  see single allocations. The whole core test program does not finish under Valgrind:
+  Zig's page allocator panics on an `mmap` that is refused there, in tests that allocate
+  much.
+
+**Not checked:** conformance to PAdES by any validator; Adobe's readers; keys from other
+software than OpenSSL. Nobody but the author has reviewed it.

@@ -106,18 +106,18 @@ attachments into new documents.
 
 ## Stage 3: signatures
 
-Design: `docs/decisions/0006-signatures.md` (accepted). **Progress:** S1 is done and released
-in 0.7.0; 0006 records how it was checked. S3 is built, not yet released (`docs/decisions/0008-signer-trust.md`, accepted): certificate
-chains, revocation and trusted time stamps. S2 is built (the verifier interface and
-`pdf_openssl`). Nobody but its author has reviewed it; the maintainer decided that releases
-go on with a notice saying so (0006).
+Design: `docs/decisions/0006-signatures.md` (accepted). **Progress:** S1 was released in
+0.7.0. 0.8.0 has the rest: S2 (the verifier interface and `pdf_openssl`), S3
+(`docs/decisions/0008-signer-trust.md`: certificate chains, revocation and trusted time
+stamps) and creating signatures (0007). Nobody but its author has reviewed it; the
+maintainer decided that releases go on with a notice saying so (0006).
 
 | Step | Size | Notes |
 |---|---|---|
 | S1: list signatures: who is claimed, which bytes each covers, what changed afterwards (12.8) | M | no cryptography; releasable on its own |
 | S2: integrity, through a verifier interface and an optional OpenSSL module | L | check the license combination first |
 | S3: the signer's chain and revocation | L | what to trust is the caller's decision |
-| Create signatures | XL | design: `docs/decisions/0007-creating-signatures.md` (accepted); built after verification. **In 0.8.0** (the maintainer, 2026-11-28) |
+| Create signatures | XL | design: `docs/decisions/0007-creating-signatures.md` (accepted); built, in 0.8.0 |
 
 This is security code: a wrong "valid" is worse than no answer. Zig's
 `std.crypto.Certificate` is not safe for data from a PDF (see 0006). S2 and S3 should be

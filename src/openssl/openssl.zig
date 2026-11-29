@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
-//! `pdf_openssl`: a `pdf.verify.Verifier` on OpenSSL's CMS functions (3.5 or
-//! later). Optional: built with `-Dopenssl=true`. A program that includes
+//! `pdf_openssl`: a `pdf.verify.Verifier`, a `pdf.trust.Judge` and a
+//! `pdf.sign.Signer` (see `signer.zig`) on OpenSSL (3.5 or later). Optional: built with `-Dopenssl=true`. A program that includes
 //! OpenSSL should be distributed under LGPL version 3 or later (decision 0006).
 //!
 //! **The verifier checks integrity only.** It looks at no certificate chain,
@@ -34,6 +34,12 @@ const c = @import("c");
 const verify = pdf.verify;
 /// The `pdf.trust.Judge`: whether a signer is trusted.
 pub const judge = @import("judge.zig").judge;
+const signing = @import("signer.zig");
+/// A private key that signs, through `pdf.sign.Signer`.
+pub const SigningKey = signing.SigningKey;
+pub const KeyError = signing.KeyError;
+pub const max_chain = signing.max_chain;
+pub const max_password_bytes = signing.max_password_bytes;
 const Outcome = verify.Outcome;
 
 /// Never read: the verifier has no state.
@@ -547,10 +553,10 @@ pub fn secondsSince1970(time: ?*const c.ASN1_TIME) ?i64 {
 
 /// A source that gives OpenSSL the two signed pieces without joining them,
 /// which would copy nearly the whole file.
-const Pieces = struct {
+pub const Pieces = struct {
     left: [2][]const u8,
 
-    fn method() ?*c.BIO_METHOD {
+    pub fn method() ?*c.BIO_METHOD {
         const made = c.BIO_meth_new(c.BIO_TYPE_SOURCE_SINK, "pdf signed bytes") orelse return null;
         if (c.BIO_meth_set_read_ex(made, read) != 1 or c.BIO_meth_set_ctrl(made, control) != 1) {
             c.BIO_meth_free(made);

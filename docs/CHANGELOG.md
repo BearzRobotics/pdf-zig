@@ -25,6 +25,10 @@
   canvas, in a new or an existing field, optionally certifying. It refuses where it cannot
   tell that a certification, field lock or seed value allows the signature. The rules are
   in decision 0007.
+- `pdf_openssl.SigningKey` is such a signer, for keys from PKCS #12 or PEM bytes: RSA of
+  2048 bits or more, ECDSA on P-256, P-384 and P-521, with optional time stamps through
+  the program's function. New example `pdfsign`. With `ETSI.CAdES.detached` it follows
+  PAdES baseline B-B and B-T as read; **no conformance is claimed.**
 - New module `trust` (**experimental**): `trust.check` asks a judge the program supplies
   whether a signer's certificate is trusted and not revoked. `pdf_openssl.judge` is such a
   judge for certificate chains and revocation (CRLs and OCSP responses at hand; nothing is

@@ -312,6 +312,10 @@ cryptography and never sees a private key.
 - **The signer** says the most room it needs, so it is asked once. It reads no clock from
   pdf-zig, which has none: the caller gives the time. A time stamp comes through the
   caller's `TimeStamper`; pdf-zig makes no network requests.
+- **`pdf_openssl`'s signer** (`signer.zig`) holds the key in OpenSSL and builds the value
+  with its CMS functions. It signs exactly three attributes (content type, message digest,
+  signing certificate version 2) for both formats. A time stamp is checked by the
+  backend's own verifier, and its nonce compared, before it is added.
 
 ## Drawing
 
