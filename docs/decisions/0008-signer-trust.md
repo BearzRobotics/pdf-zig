@@ -291,6 +291,11 @@ stamp, and none of the files has a document time stamp. 4 stamps are weak (SHA-1
 corrected it is intact and, with the top certificate of its own token as the anchor, is
 **not used for want of revocation data**, and used when unchecked ones are accepted.
 
+**ETSI EN 319 142-1 V1.3.1** (2026-11, read 2026-11-29) replaces the V1.1.1 read for
+these rules. Its 5.4.4 says that PAdES signatures are validated by ETSI EN 319 102-1.
+**pdf-zig's checks are this decision's rules; that standard has not been read, and no
+PAdES validation is claimed.**
+
 ## Alternatives
 
 | Option | For | Against |

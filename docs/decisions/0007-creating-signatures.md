@@ -1,6 +1,6 @@
 # 0007: Creating signatures
 
-Status: **accepted** by the maintainer, 2026-11-28. Nothing is implemented yet. Part of stage 3
+Status: **accepted** by the maintainer, 2026-11-28. Being built; the detailed rules are below. Part of stage 3
 and of release 0.8.0; it is built after S3 (decision 0006).
 
 ## What the maintainer has said
@@ -85,7 +85,7 @@ no key, so a signer for them can be added without changing the core.
 | B-T | B-B with a signature time stamp | opt-in, first version, with the time stamp framework |
 | B-LT, B-LTA | revocation data and document time stamps | later: they build on S3 |
 
-**ETSI EN 319 142-1 V1.1.1:** clauses 5.1 to 5.5 and the first part of table 1 (6.3) were
+**ETSI EN 319 142-1 V1.1.1** (see "What the sources say" below, which replaces this): clauses 5.1 to 5.5 and the first part of table 1 (6.3) were
 read on 2026-11-28; **the rest of the table and its requirements a to m, and ETSI EN 319
 122-1, which it builds on, must be read before building these profiles.** Already seen for
 B-B: `content-type`, `message-digest` and one signing certificate attribute are required;
@@ -114,6 +114,120 @@ stamper is given.
 Encrypted files and files that needed repair (which `write.Update` refuses today), RSA
 keys under 2048 bits and SHA-1 or weaker digests, a certificate that does not match its
 key, and a field that is already signed. New signatures use SHA-256 or stronger.
+
+## What the sources say (read 2026-11-29, before building)
+
+- **ISO 32000-1:2008** (Adobe's free copy): 7.12; 12.7.2 tables 218 and 219; 12.7.4.5
+  tables 232 to 234; 12.8.1 tables 252 and 253; 12.8.2.2 and 12.8.2.4; 12.8.4.
+- **ETSI EN 319 142-1 V1.3.1 (2026-11)**, the current version: clauses 4, 5 and 6, with
+  table 1 and requirements a to z. **It replaces the V1.1.1 read earlier.**
+- **ETSI EN 319 122-1 V1.3.1 (2023-06)**: clauses 4, 5.1, 5.2.1, 5.2.2, 5.3 and 6.2.1.
+
+What matters for writing B-B and B-T:
+
+- `/SubFilter /ETSI.CAdES.detached`; DER signed data with **one** signer, whose
+  certificate is in it; the byte range is the whole revision but `/Contents`.
+- Signed attributes: `content-type` (id-data), `message-digest`, and one signing
+  certificate attribute, version 2 preferred. Attributes of EN 319 122-1 that table 1
+  does not list are not allowed. The claimed time goes in `/M`; for a PDF 2.0 revision
+  the CMS `signing-time` **shall not** be present beside it, otherwise it should not.
+- `/Cert` shall not be present. MD5 is not allowed; SHA-1 not for new PDF 2.0 signatures.
+- B-T adds trusted time, here the `signature-time-stamp` unsigned attribute, DER, one
+  token over the signature field's value without tag and length.
+- A PDF 1.7 file using `ETSI.CAdES.detached` shall declare it: `/Extensions /ESIC` with
+  `/BaseVersion /1.7` and `/ExtensionLevel 2` (142-1 5.6.1). A PDF 2.0 file shall not.
+  ISO 32000-1 7.12.3 also wants the file's version to be at least the base version.
+- **142-1 5.4.4 says PAdES signatures are validated by ETSI EN 319 102-1.** pdf-zig's
+  checks follow decision 0008, not that standard, **which has not been read.** Nothing
+  may call them PAdES validation.
+
+**Tried with OpenSSL 3.5.5:** with `CMS_CADES`, `CMS_NOSMIMECAP` and
+`CMS_NO_SIGNING_TIME`, the signed attributes are exactly `content-type`,
+`message-digest` and `signingCertificateV2`, for RSA and ECDSA keys. All three flags are
+in the 3.5.0 header. It also signs with an Ed25519 key and SHA-256, where RFC 8419 3.1
+requires SHA-512.
+
+## Rules in detail
+
+### The interface
+
+`pdf.sign.sign(gpa, doc, options, signer, writer)` writes the signed file, or nothing.
+A **signer** gives an upper limit for the size of its value, and then the value for two
+signed pieces and a format (`adbe.pkcs7.detached` or `ETSI.CAdES.detached`). A **time
+stamper** is a function from an RFC 3161 request to the response; the signer uses it.
+Neither the core nor the interface carries a key. The library reads no clock: **the
+caller gives the time**, written as `/M`.
+
+The file is signed as it is. To fill fields and sign, write the filled file first, open
+it and sign that: each is then a revision of its own.
+
+Before anything is written out, the result is read back: `signature.list` must find the
+new signature in its field, with sound coverage of the whole file, nothing after it, and
+the signer's value in it.
+
+### What is written
+
+- The signature dictionary: `/Type`, `/Filter /Adobe.PPKLite`, `/SubFilter`,
+  `/ByteRange` and `/Contents` first, so that no text of a claim can come before them,
+  then `/M` and the claims that were given.
+- The field: an existing empty signature field, or a new one, merged with its widget, on
+  a page. A new invisible widget has an empty rectangle; both kinds are marked to print
+  and locked. `/SigFlags` is set to 3.
+- A visible signature's appearance is a canvas the caller drew, of the widget's size.
+  pdf-zig adds nothing to it. `NeedAppearances` is left as it is.
+- A certification: a `/Reference` with the `DocMDP` transform and its `/P`, and
+  `/Perms /DocMDP` in the catalog.
+- A field with a `/Lock`: a `/Reference` with the `FieldMDP` transform, copied from it
+  (12.8.2.4).
+- For PAdES in a file below PDF 2.0: the `ESIC` extension entry, and `/Version /1.7` if
+  the file's version is lower. An entry already at level 2 or higher is left.
+
+### Refusals
+
+**Where a rule cannot be told to be kept, pdf-zig does not sign.**
+
+- Encrypted and repaired files; a file with more signatures than are examined.
+- A field that is not a signature field, has a value, or is not an indirect object; a
+  new field's name that is taken or holds a `.`.
+- A certification where anything is signed already.
+- A file certified to allow no changes, or whose permission level cannot be read. Under
+  a certification that allows signing, **only an existing empty field** is signed: a new
+  field adds an annotation, which level 2 does not allow.
+- A field that an earlier signature's lock covers, or a signed field's `/Lock` covers,
+  including by an incomplete list of names. A lock covers a name and the names under it.
+- A field with a seed value dictionary (`/SV`) that requires anything: any `Ff` bit, a
+  required time stamp, or an `MDP` entry. pdf-zig does not read seed values further.
+- A visible appearance whose size is not the widget's, or on a field with no or several
+  widgets; an appearance for an empty rectangle.
+- A signer's value larger than the room reserved.
+
+### The OpenSSL signer
+
+- Keys from **PKCS #12** or **PEM** bytes and a password. It never prompts. Files that
+  use ciphers outside OpenSSL's default provider are not read.
+- **RSA of 2048 bits or more, and ECDSA on P-256, P-384 and P-521.** RSA signs with
+  SHA-256 and PKCS #1 v1.5 padding; ECDSA with the digest of its curve's size.
+- Refused: a certificate that does not match the key; one not valid at the time given;
+  one that pdf-zig's own signer purpose rule (0008) would refuse.
+- The value holds the signer's certificate and the others the caller gave.
+- **Time stamps:** the request carries a SHA-256 imprint of the signature value, a random
+  nonce and asks for the certificate. The response must grant it, and its token must
+  hold that imprint and nonce, be intact by this backend's own verifier and not weak.
+  Anything else fails the signing. **Whether the authority is trusted is not asked.**
+
+## Choices made while the maintainer was away (2026-11-29), to be reviewed
+
+Each is the narrower option, and can be widened without breaking anything.
+
+1. **No Ed25519 signing yet:** it would need SHA-512 (RFC 8419), and how widely readers
+   accept it is unknown. Verification handles it as before.
+2. The refusals above: under any certification only existing fields; locks and seed
+   values refused rather than interpreted further.
+3. The certificate rules of the OpenSSL signer, which refuse an expired certificate and
+   one made for another purpose.
+4. `ETSI.CAdES.detached` output is described as **following** the B-B and B-T
+   requirements read above. **No conformance is claimed:** no independent validator has
+   checked it.
 
 ## Alternatives
 
