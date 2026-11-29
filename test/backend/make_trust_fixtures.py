@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # usage: make_trust_fixtures.py
-# Writes the certificates, and the files signed with them, that every judge of
+# Writes the certificates, revocation data and signed files that every judge of
 # trust is tested with, into `trust/` next to this script, using `openssl` 3.4
 # or later. The keys are made for one run and thrown away, so each run gives
-# other files. Only certificates and signed files are written.
+# other files. No key is written.
 #
 # Certificates are valid from 2020 to 2040 unless a case is about dates, so
 # that the tests can ask about fixed times.
@@ -11,6 +11,7 @@ import os, sys, tempfile
 
 sys.dont_write_bytecode = True
 import make_fixtures
+import make_revocation_fixtures
 from make_fixtures import make, openssl, pkcs1, time_stamp
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trust")
@@ -38,6 +39,10 @@ class Authority:
                      "rsa_short": ["RSA", "-pkeyopt", "rsa_keygen_bits:1024"],
                      "ec": ["EC", "-pkeyopt", "ec_paramgen_curve:prime256v1"]}[kind]
         openssl("genpkey", "-algorithm", *arguments, "-out", self.path(name + ".key"))
+
+    def copy_key(self, source, name):
+        with open(self.path(source + ".key"), "rb") as f, open(self.path(name + ".key"), "wb") as g:
+            g.write(f.read())
 
     def issue(self, name, extensions, issuer=None, kind="rsa", dates=LONG, digest="sha256", subject=None):
         """The certificate `name`, issued by `issuer` or by itself."""
@@ -105,6 +110,33 @@ def certificates(authority):
     issue("root_critical", CA + ["1.2.3.4=critical,ASN1:UTF8String:x"])
     issue("under_root_critical", SIGNER, "root_critical")
 
+    # An authority that may issue certificates, not revocation lists.
+    issue("no_crl_sign", [CA[0], "keyUsage=critical,keyCertSign"], "root")
+    issue("under_no_crl_sign", SIGNER, "no_crl_sign")
+
+    # Who may answer OCSP requests for `inter`.
+    responder = lambda *usage: ENTITY + list(usage)
+    answers = "extendedKeyUsage=OCSPSigning"
+    issue("responder", responder("keyUsage=critical,digitalSignature", answers), "inter")
+    issue("responder_no_usage", responder(), "inter")
+    issue("responder_any", responder("extendedKeyUsage=anyExtendedKeyUsage"), "inter")
+    issue("responder_of_root", responder(answers), "root")
+    issue("responder_expired", responder(answers), "inter", dates=PAST)
+    issue("responder_encipher", responder("keyUsage=critical,keyEncipherment", answers), "inter")
+    issue("responder_short", responder(answers), "inter", kind="rsa_short")
+    # With a strong key, in a certificate signed with SHA-1.
+    issue("responder_sha1", responder(answers), "inter", digest="sha1")
+    # Issued under `inter`'s name by another key.
+    issue("impostor", CA, subject="inter")
+    issue("responder_impostor", responder(answers), "impostor")
+
+    issue("responder_critical", responder(answers, "1.2.3.4=critical,ASN1:UTF8String:x"), "inter")
+    # Signed with `inter`'s key, but under another issuer name.
+    authority.copy_key("inter", "renamed")
+    openssl("req", "-x509", "-new", "-key", authority.path("renamed.key"), "-days", "2",
+            "-subj", "/CN=pdf-zig test renamed", "-out", authority.path("renamed.crt"))
+    issue("responder_renamed", responder(answers), "renamed")
+
     # Weak links.
     issue("leaf_short", SIGNER, "inter", kind="rsa_short")
     issue("leaf_sha1", SIGNER, "inter", digest="sha1")
@@ -139,22 +171,29 @@ def certificates(authority):
     issue("stamper_encipher", ENTITY + ["keyUsage=critical,digitalSignature,keyEncipherment", STAMPER[2]], "inter")
 
 
-def with_dss(name, source, certificate):
-    """`source` with an update that adds a `DSS` holding `certificate`."""
+def with_dss(name, source, certificates=(), crls=(), ocsps=()):
+    """`source` with an update that adds a `DSS` holding these."""
     with open(os.path.join(OUT, source + ".pdf"), "rb") as f:
         data = bytearray(f.read())
     previous = int(data[data.rindex(b"startxref") + 9:].split()[0])
-    bodies = {
-        1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> /DSS << /Certs [6 0 R] >> >>",
-        6: b"<< /Length %d >>\nstream\n%s\nendstream" % (len(certificate), certificate),
-    }
+    streams, arrays, number = {}, b"", 6
+    for key, items in ((b"Certs", certificates), (b"CRLs", crls), (b"OCSPs", ocsps)):
+        references = []
+        for item in items:
+            streams[number] = b"<< /Length %d >>\nstream\n%s\nendstream" % (len(item), item)
+            references.append(b"%d 0 R" % number)
+            number += 1
+        arrays += b" /%s [%s]" % (key, b" ".join(references))
+    bodies = {1: b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> /DSS <<" + arrays + b" >> >>"}
+    bodies.update(streams)
     offsets = {}
-    for number, body in bodies.items():
-        offsets[number] = len(data)
-        data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    for n, body in bodies.items():
+        offsets[n] = len(data)
+        data += b"%d 0 obj\n%s\nendobj\n" % (n, body)
     table = len(data)
-    data += b"xref\n1 1\n%010d 00000 n \n6 1\n%010d 00000 n \n" % (offsets[1], offsets[6])
-    data += b"trailer\n<< /Size 7 /Root 1 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n" % (previous, table)
+    data += b"xref\n1 1\n%010d 00000 n \n6 %d\n" % (offsets[1], len(streams))
+    data += b"".join(b"%010d 00000 n \n" % offsets[n] for n in sorted(streams))
+    data += b"trailer\n<< /Size %d /Root 1 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n" % (number, previous, table)
     with open(os.path.join(OUT, name + ".pdf"), "wb") as f:
         f.write(data)
 
@@ -168,7 +207,11 @@ def signed_files(authority):
     make(work, "signed_leaf_only", ["leaf"])
     with open(os.path.join(OUT, "inter.der"), "rb") as f:
         inter = f.read()
-    with_dss("signed_with_dss", "signed_leaf_only", inter)
+    with_dss("signed_with_dss", "signed_leaf_only", [inter])
+    made = make_revocation_fixtures.make_all(authority, OUT)
+    with_dss("signed_dss_revocation", "signed_leaf_only", [inter], [made["crl_root"]], [made["ocsp_leaf"]])
+    with_dss("signed_dss_revoked", "signed_leaf_only", [inter], [made["crl_root"], made["crl_inter_revoked"]])
+    make_revocation_fixtures.signed_files(authority, make, made)
     chain = b""
     for name in ("leaf", "inter"):
         with open(os.path.join(OUT, name + ".der"), "rb") as f:

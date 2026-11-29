@@ -138,8 +138,12 @@ const trusted = try pdf.trust.check(arena, &doc, s, report, @import("pdf_openssl
 });
 ```
 
-**Experimental and unfinished: revocation is not checked yet** (`trusted.revocation` is
-`not_checked`), and time stamps do not change the time used.
+`trusted.chain` and `trusted.revocation` are separate answers. Revocation is judged from
+what is at hand (what you pass, what the file and the signature carry); **pdf-zig fetches
+nothing, and `not_checked` does not mean "not revoked".** `not_revoked.as_of` says how old
+the data is. The rules err towards `not_checked`: for example, CRLs that cover only part
+of an authority's certificates cannot show that one is not revoked. **Experimental:** time
+stamps do not change the time used yet.
 
 It needs the OpenSSL development files to build (`libssl-dev` on Debian and Ubuntu). It
 checks `adbe.pkcs7.detached`, `adbe.pkcs7.sha1`, `ETSI.CAdES.detached`, `ETSI.RFC3161`

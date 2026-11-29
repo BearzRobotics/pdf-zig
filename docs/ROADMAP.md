@@ -107,8 +107,8 @@ attachments into new documents.
 ## Stage 3: signatures
 
 Design: `docs/decisions/0006-signatures.md` (accepted). **Progress:** S1 is done and released
-in 0.7.0; 0006 records how it was checked. S3 is being built (`docs/decisions/0008-signer-trust.md`, accepted): certificate chains are
-checked; revocation and trusted time stamps are to come. S2 is built (the verifier interface and
+in 0.7.0; 0006 records how it was checked. S3 is being built (`docs/decisions/0008-signer-trust.md`, accepted): certificate chains and
+revocation are checked; trusted time stamps are to come. S2 is built (the verifier interface and
 `pdf_openssl`). Nobody but its author has reviewed it; the maintainer decided that releases
 go on with a notice saying so (0006).
 

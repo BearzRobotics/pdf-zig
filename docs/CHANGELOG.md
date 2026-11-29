@@ -21,8 +21,8 @@
 
 - New module `trust` (**experimental**): `trust.check` asks a judge the program supplies
   whether a signer's certificate is trusted and not revoked. `pdf_openssl.judge` is such a
-  judge for certificate chains; **it does not look at revocation yet.** Nothing is trusted
-  but what the program passes.
+  judge for certificate chains and revocation (CRLs and OCSP responses at hand; nothing is
+  fetched). Nothing is trusted but what the program passes.
 - New module `dss`: reads the validation data a file carries (`/DSS`), unchecked.
 - New module `verify` (**experimental**): `verify.check` asks a `verify.Verifier` that the
   program supplies whether a signature's signed bytes are unaltered. **It does not say who

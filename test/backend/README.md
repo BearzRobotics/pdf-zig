@@ -10,10 +10,12 @@ or change a case, and commit all of them.
 
 ## Judges of trust
 
-`judges.zig` holds what every `pdf.trust.Judge` must answer about certificate chains:
-`run`, `signed` and `hostile`. Its certificates and signed files, in `trust/`, are made by
+`judges.zig` holds what every `pdf.trust.Judge` must answer about certificate chains and
+revocation: `run`, `revocation`, `signed`, `hostile` and `hostileRevocation`. The
+certificates, revocation data and signed files in `trust/` are made by
 `make_trust_fixtures.py` (needs `openssl` 3.4 or later), which like the other script
-throws the keys away.
+throws the keys away. It uses `make_revocation_fixtures.py`, which encodes CRLs, OCSP
+responses and signature values itself, so that they can be dated and broken at will.
 
 A backend that lacks a format or algorithm says so in its own expectations, with the
 reason it answers; it must never answer `intact` or `altered` for what it did not check.

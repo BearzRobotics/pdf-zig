@@ -91,6 +91,7 @@ test "the judge is handed the certificate, the caller's lists and the file's dat
     try testing.expectEqualStrings("from dss", asked.certificates[2][0]);
     try testing.expectEqualStrings("a response", asked.ocsps[0][0]);
     try testing.expectEqual(now, asked.time);
+    try testing.expectEqual(now, asked.now);
     try testing.expectEqual(trust.Chain{ .trusted = .{ .anchor = 0 } }, report.chain);
     try testing.expectEqual(now - 100, report.revocation.not_revoked.as_of);
     try testing.expect(report.certificate_bound and report.file_data_complete);

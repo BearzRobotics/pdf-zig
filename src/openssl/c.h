@@ -16,6 +16,7 @@
 #include <openssl/ess.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
+#include <openssl/ocsp.h>
 #include <openssl/rsa.h>
 #include <openssl/stack.h>
 #include <openssl/ts.h>

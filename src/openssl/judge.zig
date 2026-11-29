@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
-//! `pdf_openssl`'s `pdf.trust.Judge`: certificate chains with OpenSSL 3.5, by
-//! the rules of decision 0008. **Revocation is not looked at yet**, so every
-//! answer to it is `not_checked`.
+//! `pdf_openssl`'s `pdf.trust.Judge`: certificate chains with OpenSSL 3.5, and
+//! then revocation (`revocation.zig`), by the rules of decision 0008. A directly
+//! trusted certificate has no chain, so its revocation is never checked.
 //!
 //! **Only the certificates in `Request.anchors` and
 //! `Request.trusted_certificates` are trusted.** No OpenSSL or system store is
@@ -22,6 +22,7 @@ const pdf = @import("pdf");
 const c = @import("c");
 
 const trust = pdf.trust;
+const revocation = @import("revocation.zig");
 
 /// OpenSSL's levels: 2 asks 112 bits of security, such as RSA with 2048 bits,
 /// and no SHA-1.
@@ -53,7 +54,7 @@ fn run(_: *anyopaque, a: Allocator, request: trust.Request) Allocator.Error!trus
     for (request.trusted_certificates, 0..) |der, i| {
         if (std.mem.eql(u8, der, request.certificate)) return .{ .chain = direct(signer, request, i) };
     }
-    return .{ .chain = try chain(a, signer, request) };
+    return chain(a, signer, request);
 }
 
 /// The certificate that is exactly `der`, or null.
@@ -102,55 +103,69 @@ fn sound(certificate: *c.X509) bool {
     return flags & (c.EXFLAG_INVALID | c.EXFLAG_CRITICAL | c.EXFLAG_PROXY) == 0;
 }
 
-fn chain(a: Allocator, signer: *c.X509, request: trust.Request) Allocator.Error!trust.Chain {
-    const time = std.math.cast(c.time_t, request.time) orelse return failed;
+fn only(answer: trust.Chain) trust.Outcome {
+    return .{ .chain = answer };
+}
 
-    var anchors = Certificates.init() orelse return failed;
+fn chain(a: Allocator, signer: *c.X509, request: trust.Request) Allocator.Error!trust.Outcome {
+    const time = std.math.cast(c.time_t, request.time) orelse return only(failed);
+
+    var anchors = Certificates.init() orelse return only(failed);
     defer anchors.deinit();
     // Which of `request.anchors` each is: one that cannot be read is left out.
     var indices: std.ArrayList(usize) = .empty;
     for (request.anchors, 0..) |der, i| {
         const certificate = parse(der) orelse continue;
-        if (!anchors.take(certificate)) return failed;
+        if (!anchors.take(certificate)) return only(failed);
         try indices.append(a, i);
     }
 
-    var help = Certificates.init() orelse return failed;
+    var help = Certificates.init() orelse return only(failed);
     defer help.deinit();
     // The caller's first: of two that would do, OpenSSL takes the first.
-    if (!addAll(&help, request.certificates[0])) return failed;
-    if (!addCarried(&help, request)) return failed;
-    for (request.certificates[1..]) |list| if (!addAll(&help, list)) return failed;
+    if (!addAll(&help, request.certificates[0])) return only(failed);
+    if (!addCarried(&help, request)) return only(failed);
+    for (request.certificates[1..]) |list| if (!addAll(&help, list)) return only(failed);
 
-    const context = c.X509_STORE_CTX_new() orelse return failed;
+    const context = c.X509_STORE_CTX_new() orelse return only(failed);
     defer c.X509_STORE_CTX_free(context);
     // No store: nothing is trusted but what the next call gives.
-    if (c.X509_STORE_CTX_init(context, null, signer, @ptrCast(help.stack)) != 1) return failed;
+    if (c.X509_STORE_CTX_init(context, null, signer, @ptrCast(help.stack)) != 1) return only(failed);
     c.X509_STORE_CTX_set0_trusted_stack(context, @ptrCast(anchors.stack));
-    const parameters = c.X509_STORE_CTX_get0_param(context) orelse return failed;
+    const parameters = c.X509_STORE_CTX_get0_param(context) orelse return only(failed);
     // An anchor need not be a root: the caller's trust starts where they say.
-    if (c.X509_VERIFY_PARAM_set_flags(parameters, c.X509_V_FLAG_PARTIAL_CHAIN) != 1) return failed;
+    if (c.X509_VERIFY_PARAM_set_flags(parameters, c.X509_V_FLAG_PARTIAL_CHAIN) != 1) return only(failed);
     c.X509_VERIFY_PARAM_set_auth_level(parameters, security_level);
     c.X509_VERIFY_PARAM_set_time(parameters, time);
     c.X509_VERIFY_PARAM_set_depth(parameters, max_intermediates);
 
     const result = c.X509_verify_cert(context);
-    if (result < 0) return failed;
+    if (result < 0) return only(failed);
     const code = c.X509_STORE_CTX_get_error(context);
-    if (result != 1) return refusal(code);
-    if (code != c.X509_V_OK) return failed;
+    if (result != 1) return only(refusal(code));
+    if (code != c.X509_V_OK) return only(failed);
 
-    const built: *const c.OPENSSL_STACK = @ptrCast(c.X509_STORE_CTX_get0_chain(context) orelse return failed);
+    const built: *const c.OPENSSL_STACK = @ptrCast(c.X509_STORE_CTX_get0_chain(context) orelse return only(failed));
     const count = c.OPENSSL_sk_num(built);
-    if (count < 1) return failed;
-    if (!allowedFor(signer, request.purpose)) return untrusted(.wrong_purpose);
+    if (count < 1) return only(failed);
+    if (!allowedFor(signer, request.purpose)) return only(untrusted(.wrong_purpose));
 
     // Which anchor it ends at. OpenSSL should not succeed without one.
     const top = item(built, count - 1);
-    for (indices.items, 0..) |index, at| {
-        if (c.X509_cmp(item(@ptrCast(anchors.stack), @intCast(at)), top) == 0) return .{ .trusted = .{ .anchor = index } };
-    }
-    return failed;
+    const end = for (indices.items, 0..) |index, at| {
+        if (c.X509_cmp(item(@ptrCast(anchors.stack), @intCast(at)), top) == 0) break index;
+    } else return only(failed);
+
+    var links: [max_intermediates + 2]*c.X509 = undefined;
+    if (count > links.len) return only(failed);
+    for (links[0..@intCast(count)], 0..) |*link, i| link.* = item(built, @intCast(i));
+    var data: revocation.Data = .{};
+    defer data.deinit();
+    try data.read(a, request);
+    return .{
+        .chain = .{ .trusted = .{ .anchor = end } },
+        .revocation = revocation.check(&data, links[0..@intCast(count)], request),
+    };
 }
 
 /// What OpenSSL's reason for refusing a chain means.

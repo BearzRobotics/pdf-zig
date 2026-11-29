@@ -7,7 +7,8 @@
 //! purpose, date or revocation, so `intact` says nothing about who signed. **The
 //! certificate itself may have been swapped or edited** for another with the same
 //! key, since the signature need not cover it. `judge` (see `judge.zig`) is the
-//! separate step that checks the signer's chain.
+//! separate step that checks the signer's chain, and revocation from the data at
+//! hand.
 //!
 //! The digest reported is the weakest of those the answer rests on: the
 //! signature's, both of RSA-PSS and a time stamp's.
@@ -263,7 +264,7 @@ fn namedCertificate(cms: *c.CMS_ContentInfo, info: *c.CMS_SignerInfo, signer: *c
 
 /// The digest of the message and of the mask in RSA-PSS parameters (RFC 4055),
 /// where leaving one out means SHA-1. Null if they cannot be read.
-fn pssDigests(algorithm: *c.X509_ALGOR) ?[2]verify.Digest {
+pub fn pssDigests(algorithm: *c.X509_ALGOR) ?[2]verify.Digest {
     var kind: c_int = 0;
     var value: ?*const anyopaque = null;
     c.X509_ALGOR_get0(null, &kind, &value, algorithm);
@@ -351,7 +352,7 @@ fn recoveredDigest(key: *c.EVP_PKEY, signature: []const u8) ?c_int {
     return algorithmNid(@constCast(algorithm orelse return null));
 }
 
-fn algorithmNid(algorithm: *c.X509_ALGOR) c_int {
+pub fn algorithmNid(algorithm: *c.X509_ALGOR) c_int {
     var oid: ?*const c.ASN1_OBJECT = null;
     c.X509_ALGOR_get0(@ptrCast(&oid), null, null, algorithm);
     return c.OBJ_obj2nid(oid);
@@ -403,7 +404,7 @@ fn failure() Outcome {
     return cannot(.verifier_failed);
 }
 
-fn digestOf(nid: c_int) verify.Digest {
+pub fn digestOf(nid: c_int) verify.Digest {
     return switch (nid) {
         c.NID_md5 => .md5,
         c.NID_ripemd160 => .ripemd160,
@@ -430,7 +431,7 @@ fn signingTime(info: *c.CMS_SignerInfo) ?i64 {
     return secondsSince1970(@ptrCast(value.*.value.asn1_string));
 }
 
-fn secondsSince1970(time: ?*const c.ASN1_TIME) ?i64 {
+pub fn secondsSince1970(time: ?*const c.ASN1_TIME) ?i64 {
     if (time == null) return null;
     const epoch = c.ASN1_TIME_set(null, 0) orelse return null;
     defer c.ASN1_STRING_free(@ptrCast(epoch));

@@ -113,6 +113,52 @@ as "not revoked", and revocation for a compromised key counts whenever it is dat
 OCSP answer without `nextUpdate` is used only if its `thisUpdate` is not before the time
 checked.
 
+## Revocation rules in detail
+
+Written before building them. RFC 5280 and RFC 6960 settle part; the rest is **this
+project's choice, made to err towards "not checked"**. "Time checked" is the time the
+chain is checked at; "now" is the present. They differ only under a trusted time stamp, so
+a judge is told both.
+
+**What is asked about.** Every certificate of the trusted chain below its anchor, each
+against its issuer in that chain. With nothing below an anchor (a directly trusted
+certificate, or the signer as its own anchor) the answer is **not checked**, never
+vacuously "not revoked".
+
+**Where data comes from:** the caller, the file's `DSS`, the CRLs of the signature value
+and its signed `adbe-revocationInfoArchival` attribute (ISO 32000-1 12.8.3.3.2). At most
+1024 CRLs and 1024 OCSP responses are read. Nothing counts unless its signature verifies.
+
+**Who may speak.** A CRL: the certificate's issuer itself, under its name, with `cRLSign`
+if it limits key usage. Separate CRL keys and indirect CRLs are not supported. An OCSP
+response: the issuer, or a certificate the issuer signed itself with `id-kp-OCSPSigning`
+(not "any"), valid when the response was produced. Whether *that* certificate was
+revoked is not checked. Responders configured locally are not offered.
+
+**"Revoked"** from any authentic source counts, however old or partial it is, and even if
+weakly signed: a revocation is not undone by newer data. This includes
+`certificateHold`, although a hold can be lifted. The earlier of the revocation date and
+the invalidity date is used. Key compromise (also of the authority) counts whatever its
+date; otherwise a date after the time checked is "revoked later".
+
+**"Not revoked"** needs, for each certificate, one authentic source that is all of:
+
+- signed with a digest and key that meet security level 2;
+- not dated after now;
+- current at the time checked: before `nextUpdate`. An OCSP answer without one needs
+  `thisUpdate` not before the time checked; a CRL without one is not used;
+- **not dated after the certificate expired**, since issuers may drop expired
+  certificates from their lists;
+- without critical extensions that are not handled. A CRL must be complete: no delta
+  CRL, no `issuingDistributionPoint`. **Many large authorities split their CRLs, so for
+  them only OCSP can answer;**
+- for OCSP, status "good" ("unknown" answers nothing).
+
+**The whole chain:** revoked if any certificate is; otherwise "not checked" if any has no
+answer, even when another was revoked later; otherwise "revoked later" if any was;
+otherwise "not revoked", dated by the oldest of the sources relied on (for each
+certificate its newest).
+
 ## As built so far
 
 The `DSS` reader (`src/dss.zig`) and the judge interface (`src/trust.zig`), with a
@@ -144,7 +190,20 @@ issued with SHA-1) and 3 expired; at the claimed signing date those 3 are
 signers.** Whether to accept such usages is **open**; until it is settled the rule is as
 accepted.
 
-**Revocation and trusted time stamps are still to come.**
+**Revocation** is judged by `pdf_openssl` (`src/openssl/revocation.zig`) by the rules
+above, after the chain is trusted, with shared cases in `test/backend/judges.zig`. The
+CRLs and OCSP responses in them are written by the tests' own encoder
+(`test/backend/make_revocation_fixtures.py`), to make data that `openssl`'s commands will
+not; those commands were used to check its genuine and forged signatures.
+
+- OpenSSL's CRL checking is not used: it knows no OCSP, and does not report a revocation
+  after the time checked as that. OpenSSL parses the data and verifies its signatures;
+  what each signer may say is decided here.
+- At most eight certificates carried in an OCSP response are looked at.
+- None of the real signers above has a trusted chain under the present rules, so **no
+  revocation data from a real file has been judged.**
+
+**Trusted time stamps are still to come.**
 
 ## Alternatives
 

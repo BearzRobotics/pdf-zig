@@ -265,9 +265,14 @@ signature leads to something the caller trusts, and whether it was revoked (deci
   as its only trusted certificates (no store; partial chains allowed) at security level 2,
   and checks signatures, dates, authorities, constraints and extensions. The purpose of
   the signer's certificate is checked by our rules (0008). A directly trusted certificate
-  is never in the trusted list, so it issues nothing. Revocation is always "not checked"
-  so far. OpenSSL does not try a second issuer, so added certificates can make a good
-  chain fail.
+  is never in the trusted list, so it issues nothing. OpenSSL does not try a second
+  issuer, so added certificates can make a good chain fail.
+- **Revocation** (`revocation.zig`) is then judged for each certificate below the anchor,
+  by the rules in 0008, without OpenSSL's own CRL checking. Any authentic revocation
+  counts; "not revoked" needs current, complete, strongly signed data for every one of
+  them. Data comes from the request and from the signature value (its CRLs and its
+  `adbe-revocationInfoArchival` attribute, read by a small bounded DER walk).
+- A judge is told both the time to check at and the present (`Request.time`, `.now`).
 
 ## Drawing
 

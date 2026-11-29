@@ -73,6 +73,10 @@ pub const Request = struct {
     ocsps: [2][]const []const u8,
     /// Check at this time.
     time: i64,
+    /// The present, from `Options.now`. It differs from `time` only when a past
+    /// time is checked: revocation data may then be newer than `time`, never
+    /// newer than this.
+    now: i64,
 };
 
 /// Why a chain is not trusted.
@@ -227,6 +231,7 @@ pub fn check(
         .crls = .{ options.crls, store.crls },
         .ocsps = .{ options.ocsps, store.ocsps },
         .time = options.now,
+        .now = options.now,
     });
 
     report.chain = outcome.chain;

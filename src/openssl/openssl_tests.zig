@@ -14,6 +14,14 @@ test "pdf_openssl judges the shared certificate chains" {
     try conformance.judges.run(openssl.judge());
 }
 
+test "pdf_openssl answers the shared revocation cases" {
+    try conformance.judges.revocation(openssl.judge());
+}
+
+test "pdf_openssl is not turned round by changed revocation data" {
+    try conformance.judges.hostileRevocation(openssl.judge());
+}
+
 test "pdf_openssl judges the signers of the shared signed files" {
     try conformance.judges.signed(openssl.judge(), openssl.verifier());
 }

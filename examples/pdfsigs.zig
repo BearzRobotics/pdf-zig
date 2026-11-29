@@ -2,8 +2,9 @@
 //! Lists the signatures of a PDF, what each claims and covers, and what changed
 //! afterwards. Built with `-Dopenssl=true`, it also says whether the signed bytes
 //! are unaltered and, given certificates to trust (DER files), whether the
-//! signer's chain reaches one. **Without them it says nothing about trust, and
-//! it never looks at revocation.**
+//! signer's chain reaches one and what the revocation data at hand says about it.
+//! It fetches nothing. **Without certificates to trust it says nothing about trust
+//! or revocation.**
 //!     pdfsigs [OPTIONS] IN.pdf
 //!     pdfsigs [OPTIONS] IN.pdf N OUT.pdf    save what signature N covers
 //! Options: -p PASSWORD; -a CERT.der, trust it for signers; -A CERT.der, trust
@@ -28,11 +29,32 @@ fn verification(a: std.mem.Allocator, doc: *pdf.Document, s: pdf.signature.Signa
     if (!asked) return;
     const trusted = try pdf.trust.check(a, doc, s, report, @import("pdf_openssl").judge(), options);
     switch (trusted.chain) {
-        .trusted => try w.writeAll("   chain: reaches a certificate you trust. REVOCATION IS NOT CHECKED\n"),
+        .trusted => {
+            try w.writeAll("   chain: reaches a certificate you trust\n");
+            switch (trusted.revocation) {
+                .not_revoked => |r| try w.print("   revocation: not revoked, by data from {f}, which says nothing of later\n", .{Day{ .seconds = r.as_of }}),
+                .revoked => |r| try w.print("   revocation: REVOKED on {f}{s}\n", .{ Day{ .seconds = r.at }, if (r.key_compromise) ", A KEY WAS COMPROMISED" else "" }),
+                .revoked_later => |r| try w.print("   revocation: revoked on {f}, after the time checked\n", .{Day{ .seconds = r.at }}),
+                .not_checked => try w.writeAll("   revocation: NOT CHECKED, for want of usable data\n"),
+            }
+        },
         .untrusted => |why| try w.print("   chain: NOT TRUSTED ({t})\n", .{why}),
         .not_checked => |why| try w.print("   chain: not checked ({t})\n", .{why}),
     }
 }
+
+/// A date in UTC. The times printed come from the file, so any may be given.
+const Day = struct {
+    seconds: i64,
+
+    pub fn format(self: Day, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        // 1970 to the end of 9999.
+        const secs: u64 = @intCast(std.math.clamp(self.seconds, 0, 253402300799));
+        const year = (std.time.epoch.EpochSeconds{ .secs = secs }).getEpochDay().calculateYearDay();
+        const month = year.calculateMonthDay();
+        try w.print("{d}-{d:0>2}-{d:0>2}", .{ year.year, month.month.numeric(), month.day_index + 1 });
+    }
+};
 
 /// Text from a file, with control characters, which could redraw a terminal,
 /// shown as `?`.
@@ -105,7 +127,7 @@ pub fn main(init: std.process.Init) !u8 {
         .now = std.Io.Clock.now(.real, io).toSeconds(),
     };
     const caveat = if (anchors.items.len + stamp_anchors.items.len > 0)
-        "Revocation is not checked: do not rely on a signer being trusted."
+        "Nothing is fetched: revocation rests on the data at hand."
     else if (with_openssl) "No signer is checked: nothing here is known to be genuine." else "Nothing here is verified.";
     try w.print("{d} signature(s). {s}\n", .{ found.len, caveat });
     for (found, 1..) |s, n| {
