@@ -91,7 +91,7 @@ The viewer needs to add these. None needs new drawing code.
 | Clickable links | `link.list(arena, &doc, list, page)`: rectangle in user space, and a page, a URI, a named action or `unsupported` | Hit-test with the inverse of `baseMatrix`, as annotations are. **A URI is untrusted:** open only schemes you choose (`http`, `https`, `mailto`), show the address, and ask first. Never run `file:` or anything else |
 | Extract, delete, reorder, merge, split, rotate pages | `compose.Builder` | See below |
 
-### Flattening could destroy text (fixed after 0.7.0, not yet released)
+### Flattening could destroy text (fixed in 0.8.0)
 
 Up to 0.7.0, `flatten.widgets` could turn Greek and other non-WinAnsi field text into `?`
 and remove the field. With the fix:

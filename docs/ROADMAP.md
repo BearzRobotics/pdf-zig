@@ -237,7 +237,7 @@ keeps what 0003 lists.
 | 0.5.0 | Stage 0 and stage 1: survey and forms |
 | 0.6.0 | Stage 2: creating documents (released; carrying information over is still open) |
 | 0.7.0 | Stage 3, step S1: listing signatures (released) |
-| 0.8.0 | The rest of stage 3: verifying (S2 and S3) and **creating** signatures. dkde builds against this release. No 0.7.1: the flatten fix comes with it |
+| 0.8.0 | The rest of stage 3: verifying (S2 and S3) and **creating** signatures, with the flatten fix (released) |
 | 0.9.0 | Stage 4: scans |
 | after that | Stage 5: Asian text |
 | later | The rest, as it comes |

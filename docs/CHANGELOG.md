@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-11-29)
+
+Checking and creating signatures, both **experimental** and **not reviewed by anyone but
+their author**. No existing public function or error set changed since 0.7.0;
+`flatten.Result` and `signature.Signature` each have a new field.
 
 ### Fixed
 
