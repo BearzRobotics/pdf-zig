@@ -3,10 +3,11 @@
 //! later). Optional: built with `-Dopenssl=true`. A program that includes
 //! OpenSSL should be distributed under LGPL version 3 or later (decision 0006).
 //!
-//! **It checks integrity only.** No certificate chain, purpose, date or
-//! revocation is looked at, so `intact` says nothing about who signed. **The
+//! **The verifier checks integrity only.** It looks at no certificate chain,
+//! purpose, date or revocation, so `intact` says nothing about who signed. **The
 //! certificate itself may have been swapped or edited** for another with the same
-//! key, since the signature need not cover it.
+//! key, since the signature need not cover it. `judge` (see `judge.zig`) is the
+//! separate step that checks the signer's chain.
 //!
 //! The digest reported is the weakest of those the answer rests on: the
 //! signature's, both of RSA-PSS and a time stamp's.
@@ -27,6 +28,8 @@ const pdf = @import("pdf");
 const c = @import("c");
 
 const verify = pdf.verify;
+/// The `pdf.trust.Judge`: whether a signer is trusted.
+pub const judge = @import("judge.zig").judge;
 const Outcome = verify.Outcome;
 
 /// Never read: the verifier has no state.

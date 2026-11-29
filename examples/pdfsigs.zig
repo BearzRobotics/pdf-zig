@@ -1,24 +1,36 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
 //! Lists the signatures of a PDF, what each claims and covers, and what changed
 //! afterwards. Built with `-Dopenssl=true`, it also says whether the signed bytes
-//! are unaltered. **It never says whether a signer can be trusted.**
-//!     pdfsigs [-p PASSWORD] IN.pdf
-//!     pdfsigs [-p PASSWORD] IN.pdf N OUT.pdf    save what signature N covers
+//! are unaltered and, given certificates to trust (DER files), whether the
+//! signer's chain reaches one. **Without them it says nothing about trust, and
+//! it never looks at revocation.**
+//!     pdfsigs [OPTIONS] IN.pdf
+//!     pdfsigs [OPTIONS] IN.pdf N OUT.pdf    save what signature N covers
+//! Options: -p PASSWORD; -a CERT.der, trust it for signers; -A CERT.der, trust
+//! it for time stamps. -a and -A may be given more than once.
 
 const std = @import("std");
 const pdf = @import("pdf");
 const with_openssl = @import("build_options").openssl;
 
-fn integrity(a: std.mem.Allocator, doc: *const pdf.Document, s: pdf.signature.Signature, w: *std.Io.Writer) !void {
+fn verification(a: std.mem.Allocator, doc: *pdf.Document, s: pdf.signature.Signature, options: pdf.trust.Options, w: *std.Io.Writer) !void {
     if (!with_openssl) return;
     const report = try pdf.verify.check(a, doc, s, @import("pdf_openssl").verifier());
+    const asked = options.anchors.len > 0 or options.time_stamp_anchors.len > 0;
     switch (report.integrity) {
         .intact => |e| {
-            try w.print("   integrity: intact ({t}, {t} {d} bits). WHO SIGNED IS NOT CHECKED\n", .{ e.digest, e.key.kind, e.key.bits });
+            try w.print("   integrity: intact ({t}, {t} {d} bits){s}\n", .{ e.digest, e.key.kind, e.key.bits, if (asked) "" else ". WHO SIGNED IS NOT CHECKED" });
             if (report.weak.any()) try w.print("   WEAK ALGORITHM:{s}{s}\n", .{ if (report.weak.digest) " digest" else "", if (report.weak.key) " key" else "" });
         },
         .altered => try w.writeAll("   integrity: ALTERED, or the signature is not this certificate's\n"),
         .not_checked => |why| try w.print("   integrity: not checked ({t})\n", .{why}),
+    }
+    if (!asked) return;
+    const trusted = try pdf.trust.check(a, doc, s, report, @import("pdf_openssl").judge(), options);
+    switch (trusted.chain) {
+        .trusted => try w.writeAll("   chain: reaches a certificate you trust. REVOCATION IS NOT CHECKED\n"),
+        .untrusted => |why| try w.print("   chain: NOT TRUSTED ({t})\n", .{why}),
+        .not_checked => |why| try w.print("   chain: not checked ({t})\n", .{why}),
     }
 }
 
@@ -44,12 +56,19 @@ pub fn main(init: std.process.Init) !u8 {
     const a = init.arena.allocator();
     var args: []const [:0]const u8 = try init.minimal.args.toSlice(a);
     var password: []const u8 = "";
-    if (args.len > 2 and std.mem.eql(u8, args[1], "-p")) {
-        password = args[2];
-        args = args[2..];
-    } else args = args[0..];
-    if (args.len != 2 and args.len != 4) {
-        std.debug.print("usage: pdfsigs [-p PASSWORD] IN.pdf [N OUT.pdf]\n", .{});
+    var anchors: std.ArrayList([]const u8) = .empty;
+    var stamp_anchors: std.ArrayList([]const u8) = .empty;
+    while (args.len > 2) : (args = args[2..]) {
+        if (std.mem.eql(u8, args[1], "-p")) {
+            password = args[2];
+        } else if (std.mem.eql(u8, args[1], "-a") or std.mem.eql(u8, args[1], "-A")) {
+            const der = try std.Io.Dir.cwd().readFileAlloc(io, args[2], a, .limited(1 << 20));
+            try (if (args[1][1] == 'a') &anchors else &stamp_anchors).append(a, der);
+        } else break;
+    }
+    if ((args.len != 2 and args.len != 4) or (!with_openssl and anchors.items.len + stamp_anchors.items.len > 0)) {
+        std.debug.print("usage: pdfsigs [-p PASSWORD] [-a CERT.der] [-A CERT.der] IN.pdf [N OUT.pdf]\n" ++
+            "-a and -A need a build with -Dopenssl=true\n", .{});
         return 2;
     }
     var file = try std.Io.Dir.cwd().openFile(io, args[1], .{});
@@ -80,7 +99,14 @@ pub fn main(init: std.process.Init) !u8 {
     var out_buf: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writer(io, &out_buf);
     const w = &stdout.interface;
-    const caveat = if (with_openssl) "No signer is checked: nothing here is known to be genuine." else "Nothing here is verified.";
+    const options: pdf.trust.Options = .{
+        .anchors = anchors.items,
+        .time_stamp_anchors = stamp_anchors.items,
+        .now = std.Io.Clock.now(.real, io).toSeconds(),
+    };
+    const caveat = if (anchors.items.len + stamp_anchors.items.len > 0)
+        "Revocation is not checked: do not rely on a signer being trusted."
+    else if (with_openssl) "No signer is checked: nothing here is known to be genuine." else "Nothing here is verified.";
     try w.print("{d} signature(s). {s}\n", .{ found.len, caveat });
     for (found, 1..) |s, n| {
         try w.print("\n{d}. {t}", .{ n, s.kind });
@@ -101,7 +127,7 @@ pub fn main(init: std.process.Init) !u8 {
             },
             .unsound => |defect| try w.print("   COVERAGE NOT SOUND: {t}\n", .{defect}),
         }
-        try integrity(a, &doc, s, w);
+        try verification(a, &doc, s, options, w);
         switch (s.after) {
             .unknown => {},
             .nothing => try w.writeAll("   nothing follows the signed bytes\n"),

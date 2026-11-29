@@ -8,6 +8,13 @@ The `.pdf` files are made by `make_fixtures.py` (needs the `openssl` command). E
 makes new keys, signs and throws the keys away, so every file changes: run it only to add
 or change a case, and commit all of them.
 
+## Judges of trust
+
+`judges.zig` holds what every `pdf.trust.Judge` must answer about certificate chains:
+`run`, `signed` and `hostile`. Its certificates and signed files, in `trust/`, are made by
+`make_trust_fixtures.py` (needs `openssl` 3.4 or later), which like the other script
+throws the keys away.
+
 A backend that lacks a format or algorithm says so in its own expectations, with the
 reason it answers; it must never answer `intact` or `altered` for what it did not check.
 Today the expected answers assume a backend with everything `pdf_openssl` has.

@@ -118,8 +118,33 @@ checked.
 The `DSS` reader (`src/dss.zig`) and the judge interface (`src/trust.zig`), with a
 stand-in judge in its tests; eleven of `check`'s safeguards were removed one at a time. A
 trusted chain has to name the caller's anchor it ends at, so that a judge cannot say
-"trusted" without one. **No certificate is looked at yet:** the OpenSSL judge,
-revocation and trusted time stamps are to come.
+"trusted" without one.
+
+**Chains** are judged by `pdf_openssl` (`src/openssl/judge.zig`), with shared cases in
+`test/backend/judges.zig`. Settled while building:
+
+- OpenSSL gets the caller's anchors as the whole trusted list, with no store, and with
+  partial chains allowed, so an anchor need not be a root. A directly trusted certificate
+  is kept out of that list; its dates, strength, extensions and purpose are checked here.
+- **A directly trusted certificate must still pass the signer's purpose rule.**
+- At most eight authorities between signer and anchor, and 2048 certificates of help.
+- A time stamp certificate that limits its key usage may allow only `digitalSignature`
+  and `nonRepudiation`, the two that RFC 5280 4.2.1.12 names for time stamping.
+- **Limit:** OpenSSL takes the first issuer that matches and does not go back. Added
+  certificates, in the unsigned parts of a signature or the file, can so make a good
+  chain fail ("no anchor" or "bad signature"). They cannot make a bad one trusted.
+
+**On real files** (counts only): 15 signatures of the maintainer's samples carried
+certificates. Each was judged with the top certificates of its own value as anchors, which
+proves nothing about trust and only exercises the rules. Today: 12 too weak (a certificate
+issued with SHA-1) and 3 expired; at the claimed signing date those 3 are
+**wrong purpose**. 14 of the 15 signer certificates have the extended key usage
+`1.2.840.113583.1.1.5` and no other, and the fifteenth `1.3.6.1.4.1.311.10.3.12` with
+`2.16.840.1.114027.40.11`. **So the purpose rule above would refuse every one of these
+signers.** Whether to accept such usages is **open**; until it is settled the rule is as
+accepted.
+
+**Revocation and trusted time stamps are still to come.**
 
 ## Alternatives
 

@@ -10,6 +10,18 @@ test "pdf_openssl answers the shared signed files" {
     try conformance.run(openssl.verifier());
 }
 
+test "pdf_openssl judges the shared certificate chains" {
+    try conformance.judges.run(openssl.judge());
+}
+
+test "pdf_openssl judges the signers of the shared signed files" {
+    try conformance.judges.signed(openssl.judge(), openssl.verifier());
+}
+
+test "pdf_openssl never trusts a changed certificate" {
+    try conformance.judges.hostile(openssl.judge());
+}
+
 test "pdf_openssl never calls changed or damaged files intact by mistake" {
     try conformance.hostile(openssl.verifier());
 }

@@ -128,6 +128,19 @@ exe.root_module.addImport("pdf_openssl", dep.module("pdf_openssl"));
 const report = try pdf.verify.check(arena, &doc, s, @import("pdf_openssl").verifier());
 ```
 
+A second, separate step asks whether the signer's certificate leads to someone **you**
+trust. pdf-zig has no list of its own and does not read the system's:
+
+```zig
+const trusted = try pdf.trust.check(arena, &doc, s, report, @import("pdf_openssl").judge(), .{
+    .anchors = &.{my_authority_der},
+    .now = now_in_seconds_since_1970,
+});
+```
+
+**Experimental and unfinished: revocation is not checked yet** (`trusted.revocation` is
+`not_checked`), and time stamps do not change the time used.
+
 It needs the OpenSSL development files to build (`libssl-dev` on Debian and Ubuntu). It
 checks `adbe.pkcs7.detached`, `adbe.pkcs7.sha1`, `ETSI.CAdES.detached`, `ETSI.RFC3161`
 time stamps and `adbe.x509.rsa_sha1`. A time stamp's `stamped_time` is only as good as the

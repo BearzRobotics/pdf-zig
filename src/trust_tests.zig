@@ -72,7 +72,9 @@ test "the judge is handed the certificate, the caller's lists and the file's dat
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const c = try signed(a, "adbe.pkcs7.detached", "/DSS << /Certs [6 0 R] /CRLs [6 0 R] >>");
+    var c = try signed(a, "adbe.pkcs7.detached", "/DSS << /Certs [6 0 R] /CRLs [6 0 R] >>");
+    // As `signature.list` would hold them for `adbe.x509.rsa_sha1`.
+    c.s.certificates = &.{"from the dictionary"};
     var stub: Stub = .{ .answer = trusted };
     var with = options;
     with.certificates = &.{"a helper"};
@@ -85,7 +87,8 @@ test "the judge is handed the certificate, the caller's lists and the file's dat
     try testing.expectEqualStrings("an anchor", asked.anchors[0]);
     try testing.expectEqual(@as(usize, 1), asked.trusted_certificates.len);
     try testing.expectEqualStrings("a helper", asked.certificates[0][0]);
-    try testing.expectEqualStrings("from dss", asked.certificates[1][0]);
+    try testing.expectEqualStrings("from the dictionary", asked.certificates[1][0]);
+    try testing.expectEqualStrings("from dss", asked.certificates[2][0]);
     try testing.expectEqualStrings("a response", asked.ocsps[0][0]);
     try testing.expectEqual(now, asked.time);
     try testing.expectEqual(trust.Chain{ .trusted = .{ .anchor = 0 } }, report.chain);
@@ -95,7 +98,7 @@ test "the judge is handed the certificate, the caller's lists and the file's dat
 
     with.use_file_data = false;
     _ = try ask(a, c, &stub, with);
-    try testing.expectEqual(@as(usize, 0), stub.seen.?.certificates[1].len);
+    try testing.expectEqual(@as(usize, 0), stub.seen.?.certificates[2].len);
 }
 
 test "a time stamp is judged by the time stamp anchors alone" {

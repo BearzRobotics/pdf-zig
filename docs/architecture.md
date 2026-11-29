@@ -248,7 +248,7 @@ read.
 
 `trust.check` asks a judge that the program supplies whether the certificate of an intact
 signature leads to something the caller trusts, and whether it was revoked (decision
-0008). **Experimental; pdf-zig has no judge yet.**
+0008). **Experimental.** `pdf_openssl` has a judge, described below.
 
 - **Held to by `check`:** the judge is asked only for an intact signature whose integrity
   report fits this document, and only with anchors for its purpose (signers and time
@@ -257,9 +257,17 @@ signature leads to something the caller trusts, and whether it was revoked (deci
   signer's. Revocation is taken only with a trusted chain, and its times must fit the
   time checked.
 - **Not held to:** whether the chain really leads there, and what revocation data says.
-- The judge gets the caller's certificates, CRLs and OCSP responses, those of
-  `dss.read`, and the signature value, which may carry more. All are untrusted.
+- The judge gets the caller's certificates, CRLs and OCSP responses, those of the
+  signature dictionary's `/Cert` and of `dss.read`, and the signature value, which may
+  carry more. All are untrusted.
 - The time is `Options.now`, which the caller provides. Time stamps are not used yet.
+- **`pdf_openssl`'s judge** checks chains. OpenSSL builds them with the caller's anchors
+  as its only trusted certificates (no store; partial chains allowed) at security level 2,
+  and checks signatures, dates, authorities, constraints and extensions. The purpose of
+  the signer's certificate is checked by our rules (0008). A directly trusted certificate
+  is never in the trusted list, so it issues nothing. Revocation is always "not checked"
+  so far. OpenSSL does not try a second issuer, so added certificates can make a good
+  chain fail.
 
 ## Drawing
 

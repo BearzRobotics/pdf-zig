@@ -11,6 +11,8 @@ const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const verify = pdf.verify;
 const signature = pdf.signature;
+/// What every judge of trust must answer.
+pub const judges = @import("judges.zig");
 
 const Expected = union(enum) {
     intact: struct {

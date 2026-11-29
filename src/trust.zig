@@ -65,8 +65,10 @@ pub const Request = struct {
     anchors: []const []const u8,
     /// `Options.trusted_certificates`, empty when asked about a time stamp.
     trusted_certificates: []const []const u8,
-    /// Help for building chains, never trusted: the caller's, then the file's.
-    certificates: [2][]const []const u8,
+    /// Help for building chains, **never trusted**: the caller's, then those of
+    /// the signature dictionary's `/Cert` (whose first is the signer's), then the
+    /// file's.
+    certificates: [3][]const []const u8,
     crls: [2][]const []const u8,
     ocsps: [2][]const []const u8,
     /// Check at this time.
@@ -221,7 +223,7 @@ pub fn check(
         .value = s.value,
         .anchors = anchors,
         .trusted_certificates = direct,
-        .certificates = .{ options.certificates, store.certificates },
+        .certificates = .{ options.certificates, s.certificates, store.certificates },
         .crls = .{ options.crls, store.crls },
         .ocsps = .{ options.ocsps, store.ocsps },
         .time = options.now,
