@@ -19,6 +19,12 @@
 
 ### New
 
+- New module `sign` (**experimental**): `sign.sign` writes a signature as an incremental
+  update, through a signer that the program supplies; pdf-zig never sees a private key.
+  `adbe.pkcs7.detached` or `ETSI.CAdES.detached`, invisible or showing the caller's
+  canvas, in a new or an existing field, optionally certifying. It refuses where it cannot
+  tell that a certification, field lock or seed value allows the signature. The rules are
+  in decision 0007.
 - New module `trust` (**experimental**): `trust.check` asks a judge the program supplies
   whether a signer's certificate is trusted and not revoked. `pdf_openssl.judge` is such a
   judge for certificate chains and revocation (CRLs and OCSP responses at hand; nothing is

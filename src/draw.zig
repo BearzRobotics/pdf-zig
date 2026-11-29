@@ -1037,8 +1037,9 @@ pub const Stamp = struct {
         try upd.set(page.num, .{ .dict = page_dict });
     }
 
-    /// The form XObject with what `canvas` draws, made once.
-    fn formOf(self: *Stamp, canvas: *const Canvas) StampError!u32 {
+    /// The form XObject with what `canvas` draws, made once. For use inside
+    /// pdf-zig.
+    pub fn formOf(self: *Stamp, canvas: *const Canvas) StampError!u32 {
         const a = self.upd.allocator();
         var hash = std.crypto.hash.sha2.Sha256.init(.{});
         for ([_]f64{ canvas.width, canvas.height }) |v| hash.update(std.mem.asBytes(&v));

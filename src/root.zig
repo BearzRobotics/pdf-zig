@@ -42,6 +42,7 @@ pub const signature = @import("signature.zig");
 pub const verify = @import("verify.zig");
 pub const dss = @import("dss.zig");
 pub const trust = @import("trust.zig");
+pub const sign = @import("sign.zig");
 pub const Object = object.Object;
 pub const Dict = object.Dict;
 pub const Ref = object.Ref;
@@ -86,6 +87,8 @@ test {
     _ = @import("dss.zig");
     _ = @import("trust.zig");
     _ = @import("trust_tests.zig");
+    _ = @import("sign.zig");
+    _ = @import("sign_tests.zig");
     _ = @import("font_embed.zig");
     _ = @import("page_edit.zig");
     _ = @import("draw_tests.zig");

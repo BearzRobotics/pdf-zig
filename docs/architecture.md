@@ -293,6 +293,26 @@ the time it is judged at, which gives its revocation, and at its token's own tim
 32 document and 8 signature time stamps are looked at, and each document one means
 hashing the bytes it covers.
 
+## Signing
+
+`sign.sign` writes the file followed by an incremental update that signs it (ISO 32000-1
+12.8; decision 0007, which has the full rules). **Experimental.** pdf-zig does no
+cryptography and never sees a private key.
+
+- **Order:** everything that can be refused is checked first. The update is then built in
+  memory with a zeroed `/Contents` of the reserved size and a placeholder `/ByteRange`; the
+  signature dictionary is the last object, so its place is found from the end. The signer is
+  handed the two pieces around the value, and its answer is written into the room.
+- **Read back:** the result is opened on its own, without repair, and `signature.list` must
+  show the new signature as sound, covering the whole file, with nothing after it, holding
+  the signer's bytes. Only then is anything written to the caller.
+- **Refusals:** certifications, field locks and seed values that forbid the signature, or
+  cannot be read, refuse it. Most seed value constraints are not interpreted: requiring
+  anything is enough.
+- **The signer** says the most room it needs, so it is asked once. It reads no clock from
+  pdf-zig, which has none: the caller gives the time. A time stamp comes through the
+  caller's `TimeStamper`; pdf-zig makes no network requests.
+
 ## Drawing
 
 `draw.Canvas` records content for a page of a given size. Its coordinates are the page as
