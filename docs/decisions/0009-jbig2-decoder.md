@@ -1,7 +1,8 @@
 # 0009: Decoding JBIG2
 
-Status: **proposed** (2026-11-29). Nothing is built. The maintainer has decided that
-pdf-zig gets its own decoder (docs/ROADMAP.md, stage 4); this says how.
+Status: **accepted** by the maintainer, 2026-11-29 ("yes to all three" of the questions
+at the end). Being built. The maintainer had decided that pdf-zig gets its own decoder
+(docs/ROADMAP.md, stage 4); this says how.
 
 ## Problem
 
@@ -115,7 +116,7 @@ unsupported (`.codec`). Whether PDF allows them has not been checked.
 The rest of the standard is more code to get right for rare files. Step 4 can be
 decided again when steps 1 to 3 are done.
 
-## Questions for the maintainer
+## Questions for the maintainer (all settled: yes)
 
 1. `image.decode` returns pixels for JBIG2, falling back to `.codec`? (Proposed: yes.)
 2. Build all four steps, or stop after 3 and see? (Proposed: do 1 to 3, then decide.)
