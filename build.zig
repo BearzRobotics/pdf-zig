@@ -204,6 +204,10 @@ pub fn build(b: *std.Build) void {
         mod.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("test/fixtures/{s}", .{name})) });
     }
 
+    for ([_][]const u8{ "generic", "generic_tpgd" }) |name| {
+        mod.addAnonymousImport(b.fmt("jbig2/{s}.jb2", .{name}), .{ .root_source_file = b.path(b.fmt("test/fixtures/jbig2/{s}.jb2", .{name})) });
+    }
+
     const test_step = b.step("test", "Run unit tests and compile the example programs");
     // A change that breaks an example must fail the tests too.
     for ([_]*std.Build.Step.Compile{ pdfinfo, pdftext, pdfdump, pdfmark, pdffill, pdfsvg, pdfimg, pdfpages, pdfsurvey, pdfdraw, pdfstamp, pdfsigs, pdfsign }) |example| {

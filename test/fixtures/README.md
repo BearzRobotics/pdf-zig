@@ -49,3 +49,6 @@ checks the run-length code tables against an independent encoder.
 `jpeg_rgb.jpg` (16 by 8, red left and blue right), `jpeg_progressive.jpg` (the same,
 progressive), `jpeg_gray.jpg` (5 by 7, 60 % gray) and `jpeg_cmyk.jpg` (CMYK, which
 `draw.Image.fromJpeg` refuses) were drawn and encoded with ImageMagick.
+
+`jbig2/` holds JBIG2 streams made by `jbig2/make.py` with `jbig2enc`, from bitmaps that the
+script draws.

@@ -122,3 +122,23 @@ decided again when steps 1 to 3 are done.
 2. Build all four steps, or stop after 3 and see? (Proposed: do 1 to 3, then decide.)
 3. Keep ITU's package out of the repository and use it only locally for conformance
    tests? (Proposed: yes.)
+
+## Progress
+
+**Step 1 is built** (2026-11-29): `src/jbig2.zig` and `src/jbig2_arith.zig`: segment
+headers, page information, extensions, the arithmetic decoder and generic regions by
+every template. `image.decode` does not call it yet: that comes with step 2, since few
+files can be decoded before then.
+
+- The arithmetic decoder gives the test sequence of H.2.
+- Of ITU's 10 conformance streams, the one that needs no more than step 1
+  (`F01_200_TT10`) decodes identically to its bitmap. The other nine are refused as
+  unsupported.
+- Two streams from `jbig2enc`, with and without typical prediction, decode to the bitmap
+  they were made from. Templates 1 to 3 and moved adaptive pixels are tested with the
+  tests' own encoder, which writes H.2 too, and its own description of the templates.
+  **So for those, no outside data has been decoded yet.**
+- Each safeguard was removed in turn: a test fails for each but one. Without the check
+  that returns early for a region of no pixels, the tests still pass, taking a minute
+  longer in Debug: such a region can have 4,294,967,295 rows.
+- 2.1 million changed and cut streams, in ReleaseSafe: no crash.

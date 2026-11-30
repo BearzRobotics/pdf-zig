@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- New module `jbig2`, a JBIG2 decoder being built (decision 0009). So far it decodes only
+  generic regions with arithmetic coding, and says `error.Unsupported` for the rest.
+  **`image.decode` does not use it yet.**
+
 ## 0.8.0 (2026-11-29)
 
 Checking and creating signatures, both **experimental** and **not reviewed by anyone but
