@@ -63,6 +63,9 @@ errors. The sense of the bits and the other rules of the PDF filter are to be ta
 ISO 32000-1 7.4.7 when building. `DisplayList.omissions.jbig2` is set by the
 interpreter, which does not decode, so its meaning has to be settled then too.
 
+**Changed on 2026-11-30** (the maintainer agreed): reaching a limit also returns
+`.codec`, no longer an error (see "As built").
+
 **This changes behaviour** for a caller that expects `.codec`: it goes in the change log
 and the viewer's handoff.
 
@@ -135,6 +138,12 @@ was read.
   flag for any JBIG2 image would now mislead.
 - A page marked as possibly coloured is `Unsupported`, even without a coloured segment.
 - Unsupported data, in a mask too, goes to the caller's codec.
+- **So does data that reaches a limit** (changed on 2026-11-30; the maintainer agreed to
+  the recommendation). One sampled file does, and a caller with another decoder may still
+  show it. **The data is then unscreened:** a limit may be reached because the file was
+  made to use up resources, so the caller's decoder needs limits of its own. 0.8.0
+  handed all JBIG2 on. The default limits are not raised. An image whose own size is over
+  `image.max_pixels` is still `error.TooBig`.
 
 ### Checked
 
@@ -168,11 +177,14 @@ was read.
 - About 4 million changed and cut streams in ReleaseSafe on the finished decoder (and 2
   million on step 1 alone): no crash.
 
-### Open
+### Settled on 2026-11-30
 
-- **The limits and shared globals.** To decode files like the one above would take
-  higher limits for work and symbol pixels, and some 2 GB for one image. Storing symbols
-  as packed bits would cut the memory, perhaps to a few hundred MB; the work stays, for
-  every page, unless a caller can keep decoded globals. A decision for the maintainer.
-- **Step 4** (Huffman, MMR, halftones): to be decided, as agreed. The sample shows one
-  file of 255 that needs any of it.
+The maintainer agreed to these recommendations:
+
+- **Limits:** kept, with the handing on above. Storing symbols as packed bits is left for
+  later: it should save much memory (not measured), but alone would not bring that file
+  under the limits, and each page would still decode the whole shared set. If more such
+  files turn up, keeping decoded globals between images needs its own design.
+- **Step 4** (Huffman, MMR, halftones) is **put off:** in the sample, one file of 255
+  needs any of it, and it is much more code for hostile data. Revisit if real files show
+  more use (the sample is of books only), or if the viewer cannot decode them.

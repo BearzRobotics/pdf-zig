@@ -476,7 +476,7 @@ test "a JBIG2 image with globals is decoded, black where JBIG2 says 1" {
     }
 }
 
-test "JBIG2 that cannot be decoded goes to the caller, or is an error" {
+test "JBIG2 that is not built or past a limit goes to the caller, and damaged JBIG2 is an error" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -497,9 +497,13 @@ test "JBIG2 that cannot be decoded goes to the caller, or is an error" {
     // The globals' own bytes, said to need a further codec.
     const coded = try std.fmt.allocPrint(a, "<< /Filter /DCTDecode /Length {d} >>\nstream\n{s}\nendstream", .{ @embedFile("jbig2/symbols.jb2").len, @embedFile("jbig2/symbols.jb2") });
     try testing.expectError(error.BadImage, jbig2Result(a, &.{ try imageBody(a, jbig2_image, @embedFile("jbig2/text.jb2")), coded }));
-    // A page larger than any image may be.
+    // A JBIG2 page past the decoder's limit, in a small image.
     const huge = "\x00\x00\x00\x00\x30\x00\x01\x00\x00\x00\x13\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
-    try testing.expectError(error.TooBig, jbig2Result(a, &.{try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", huge)}));
+    const past = try jbig2Result(a, &.{try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", huge)});
+    try testing.expectEqualStrings("JBIG2Decode", past.codec.name);
+    try testing.expectEqualStrings(huge, past.codec.data);
+    // An image that is itself too large is refused before any decoder.
+    try testing.expectError(error.TooBig, jbig2Result(a, &.{try imageBody(a, "/Width 100000 /Height 100000 /ImageMask true /Filter /JBIG2Decode", huge)}));
 }
 
 test "a JBIG2 stencil mask is applied, and one that cannot be decoded is left to the caller" {
@@ -524,6 +528,13 @@ test "a JBIG2 stencil mask is applied, and one that cannot be decoded is left to
         try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", tables),
     }, "");
     try testing.expectEqualStrings("JBIG2Decode", waiting.pending_mask.?.codec.name);
+    // One past a limit waits for the caller too.
+    const large = "\x00\x00\x00\x00\x30\x00\x01\x00\x00\x00\x13\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+    const unscreened = try decodeFirst(a, &.{
+        try imageBody(a, base, "0123456789abcdef"),
+        try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", large),
+    }, "");
+    try testing.expectEqualStrings("JBIG2Decode", unscreened.pending_mask.?.codec.name);
     // A damaged mask is left out.
     const opaque_ = try decodeFirst(a, &.{
         try imageBody(a, base, "0123456789abcdef"),

@@ -208,12 +208,15 @@ pdf-zig now decodes most JBIG2 itself. **`image.decode` returns pixels for it**,
 it returned `.codec` before. What to check in the viewer:
 
 - It still returns `.codec` (name `JBIG2Decode`) for Huffman or MMR coding, halftones,
-  colour and one rare template. Keep whatever `src/pdfrender/render.zig` does for that
-  (it read `/JBIG2Globals` at `161b555`).
-- `error.BadImage` and `error.TooBig` now come for JBIG2 too, and the viewer gets no
-  data to try itself. Show that the image could not be drawn. If a file that the viewer
-  used to show gives `TooBig` (a book that shares one huge set of symbols between its
-  pages can), report it to pdf-zig.
+  colour, one rare template, **and data that reaches one of pdf-zig's limits** (a book
+  that shares one huge set of symbols between its pages can). Keep whatever
+  `src/pdfrender/render.zig` does for that (it read `/JBIG2Globals` at `161b555`; whether
+  it can decode JBIG2 was not checked).
+- **Treat such data as unscreened and hostile:** it may reach a limit because it was
+  made to use up time or memory. The viewer's decoder needs limits of its own.
+- `error.BadImage` (damaged data) now comes for JBIG2 too, and the viewer gets no data
+  to try itself. Show that the image could not be drawn. `error.TooBig` still means that
+  the image's own size is over pdf-zig's limit.
 - Decoding takes time and memory: not on the UI thread.
 - `DisplayList.omissions.jbig2` is no longer set. Remove any notice that rests on it.
 - Pending masks (`Pixels.pending_mask`) now come for JBIG2 only in the cases above.

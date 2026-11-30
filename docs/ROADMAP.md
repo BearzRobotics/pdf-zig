@@ -137,7 +137,7 @@ JPEG, JPX and CCITT scans work today (the viewer's codec decodes the first two).
 **Decided (the maintainer, 2026-11-29): pdf-zig gets its own JBIG2 decoder.** The input
 is hostile and the format's decoders have a record of serious flaws, so it needs limits
 on size and work, bounds checks that stay in every build mode, and fuzzing. The design is
-`docs/decisions/0009-jbig2-decoder.md` (accepted; **steps 1 to 3 are built**, not yet released; step 4 to be decided), which also records that the
+`docs/decisions/0009-jbig2-decoder.md` (accepted; **steps 1 to 3 are built**, not yet released; step 4 is put off), which also records that the
 current T.88 and ITU's conformance data can be had, and what the sampled books use: in
 255 with JBIG2, only arithmetic coding, mostly symbol dictionaries with text regions.
 

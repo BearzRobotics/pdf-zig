@@ -11,9 +11,9 @@
 
 - **`image.decode` now decodes JBIG2** and returns pixels, where it returned `.codec`
   before. JBIG2 that uses Huffman or MMR coding, halftones, colour or the template of 12
-  adaptive pixels still returns `.codec`. Damaged data gives `error.BadImage`, and data
-  past a limit `error.TooBig`, **even where another decoder would manage it.** JBIG2
-  masks are applied the same way.
+  adaptive pixels, **or that reaches one of the decoder's limits**, still returns
+  `.codec`: such data has not been screened, and may have been made to use up time or
+  memory. Damaged data gives `error.BadImage`. JBIG2 masks are handled the same way.
 - `DisplayList.omissions.jbig2` is no longer set. The field is still there.
 
 ## 0.8.0 (2026-11-29)

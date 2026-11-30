@@ -307,9 +307,10 @@ an allocator and `jbig2.Limits`.
   Safety checks stay on in every build mode.
 - **Memory:** one byte for each pixel, and symbols are kept. Some books share one set of
   symbols between all their pages, which each image then decodes whole: such a file can
-  exceed the default limits (`TooLarge`).
-- **Errors:** `Unsupported` for what is not built, so that a caller's codec can take
-  over; `BadData` for broken rules.
+  exceed the default limits.
+- **Errors:** `Unsupported` for what is not built, `TooLarge` for a limit and `BadData`
+  for broken rules. `image.decode` hands the first two to the caller's codec, saying
+  that such data has not been screened.
 
 ## Signing
 

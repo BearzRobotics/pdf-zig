@@ -4,8 +4,8 @@
 //! `decode` turns an image from a display list into pixels when its filters
 //! are the ones this library decodes (Flate, LZW, ASCII85, ASCIIHex, RunLength,
 //! CCITT fax, JBIG2 and no filter). For DCT (JPEG) and JPX streams, and for
-//! JBIG2 data that uses what our decoder lacks (decision 0009), it returns the
-//! undecoded data with the codec's name; the caller decodes it with its own
+//! JBIG2 data that uses what our decoder lacks or reaches one of its limits
+//! (decision 0009), it returns the undecoded data with the codec's name; the caller decodes it with its own
 //! codec and passes the samples to `fromSamples`, which applies the colour
 //! space, `/Decode` array, stencil masks, colour-key masks and soft masks.
 
@@ -127,7 +127,9 @@ fn faxSamples(doc: *Document, a: Allocator, data: []const u8, parms: Dict, width
 }
 
 /// 1-bit samples from JBIG2Decode data and its `/DecodeParms` (7.4.7), or null
-/// if the data uses what our decoder lacks.
+/// if the data uses what our decoder lacks or reaches one of its limits, so
+/// that the caller may try another decoder. **Such data is not screened:** a
+/// limit may be reached because it was made to use up time or memory.
 ///
 /// A sample is 0 for black, as in the other filters, and JBIG2's own sense is
 /// the other way round. ISO 32000-1 does not say so; it is what Poppler and
@@ -143,8 +145,7 @@ fn jbig2Samples(doc: *Document, a: Allocator, data: []const u8, parms: Dict, wid
     const bits = jbig2.decode(a, globals, data, width, height, .{ .max_pixels = max_pixels }) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.BadData => error.BadImage,
-        error.TooLarge => error.TooBig,
-        error.Unsupported => null,
+        error.TooLarge, error.Unsupported => null,
     };
     for (bits) |*byte| byte.* = ~byte.*;
     return bits;
