@@ -69,7 +69,10 @@ does not open either.
 | Signed | under 1% (15 files, all `adbe.pkcs7.detached`) |
 | Text clipping, vertical text, mesh shadings, XFA | under 0.5% each |
 
-**What it means for the order:** JBIG2 is the most common thing pdf-zig cannot show in
+**Later:** this counted JBIG2 in main images only; see stage 4. pdf-zig now decodes most of
+it.
+
+**What it meant for the order:** JBIG2 was the most common thing pdf-zig cannot show in
 this sample, ahead of forms. The viewer may already decode it itself: its code read
 `/JBIG2Globals` when last looked at (whether it decodes JBIG2 was not checked).
 
@@ -132,9 +135,31 @@ reviewed by someone else before they are called ready.
 | Item | Size | Notes |
 |---|---|---|
 | JBIG2 decoding | L | arithmetic coding built; see below |
-| What else the survey finds in scanned files | | |
+| What else the survey finds in scanned files | | measured (below); **decoding speed is open** |
 
 JPEG, JPX and CCITT scans work today (the viewer's codec decodes the first two).
+
+### What the survey found in scans (2026-11-30)
+
+The same sample of 2,000 books, at most 30 pages of each. A page counted as a scan if it
+shows no visible text and one image covers most of it, or several together do. On such
+pages every image and its mask were decoded. **No picture was compared with another
+renderer here,** except JBIG2 (decision 0009).
+
+- 1,091 files (55%) have such pages. None of those pages failed to render or was marked
+  incomplete. A few files had a smaller omission on one: unmapped text or overprint (8
+  each), groups, soft masks of graphics state, `Matte` or vertical text (3 each) and text
+  clipping (2).
+- **Layered scans are common,** and their masks are mostly JBIG2: decoded as soft masks
+  in 272 files and as explicit masks in 146.
+- Main images left to the caller: JPX (535 files), JPEG (300), JBIG2 (4) and one other.
+  Masks left to the caller: JPEG (5) and JPX (4). One JPEG is over `image.max_pixels`.
+- 21 files, and 7 more with text, cut scans into pieces.
+- **Speed:** 508 files had a JBIG2 image or mask that took over 250 ms to decode, 85 over
+  1 s and 2 over 4 s; CCITT took over 250 ms in 14. Measured in ReleaseSafe with four
+  files at once, so one alone may be faster. **The decoder has not been optimised.**
+- **A correction:** JBIG2 is in about **30%** of the sample's files, not the 13% of the
+  first survey, which did not see masks.
 
 ### JBIG2
 
@@ -143,7 +168,8 @@ is hostile and the format's decoders have a record of serious flaws, so it needs
 on size and work, bounds checks that stay in every build mode, and fuzzing. The design is
 `docs/decisions/0009-jbig2-decoder.md` (accepted; **steps 1 to 3 are built**, not yet released; step 4 is put off), which also records that the
 current T.88 and ITU's conformance data can be had, and what the sampled books use: in
-255 with JBIG2, only arithmetic coding, mostly symbol dictionaries with text regions.
+598 with JBIG2 (corrected count), only arithmetic coding, mostly symbol dictionaries with
+text regions.
 
 The options that were weighed:
 

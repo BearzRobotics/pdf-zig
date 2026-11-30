@@ -4,6 +4,10 @@
 //! `test/tools/survey.py` runs it over many files and adds up. It prints no
 //! text, names or other content of the file. Long files are sampled: the first
 //! pages and others spread over the rest.
+//!
+//! Words that start with `scan:` are about pages that are scans only: there
+//! every image is also decoded, and its mask, as a viewer would, and the words
+//! say what came of it and whether it was slow.
 
 const std = @import("std");
 const pdf = @import("pdf");
@@ -37,7 +41,7 @@ pub fn main(init: std.process.Init) !u8 {
         var doc = opened;
         defer doc.deinit();
         try found.put(a, "opens", {});
-        survey(gpa, a, &doc, &found) catch |err| try found.put(a, try std.fmt.allocPrint(a, "survey-error:{t}", .{err}), {});
+        survey(io, gpa, a, &doc, &found) catch |err| try found.put(a, try std.fmt.allocPrint(a, "survey-error:{t}", .{err}), {});
     } else |err| try found.put(a, try std.fmt.allocPrint(a, "open-error:{t}", .{err}), {});
 
     for (found.keys()) |key| try w.print("{s} ", .{key});
@@ -46,7 +50,7 @@ pub fn main(init: std.process.Init) !u8 {
     return 0;
 }
 
-fn survey(gpa: std.mem.Allocator, a: std.mem.Allocator, doc: *pdf.Document, found: *Found) !void {
+fn survey(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, doc: *pdf.Document, found: *Found) !void {
     if (doc.crypt != null) try found.put(a, "encrypted", {});
     const list = try pdf.pages.PageList.build(doc);
     try forms(a, doc, list, found);
@@ -73,7 +77,7 @@ fn survey(gpa: std.mem.Allocator, a: std.mem.Allocator, doc: *pdf.Document, foun
         if (renderer.render(gpa, page)) |rendered| {
             var dl = rendered;
             defer dl.deinit();
-            try onPage(a, &dl, found);
+            if (try onPage(a, &dl, found)) try onScan(io, gpa, a, doc, &dl, found);
         } else |err| try found.put(a, try std.fmt.allocPrint(a, "page-error:{t}", .{err}), {});
         var links_arena = std.heap.ArenaAllocator.init(gpa);
         defer links_arena.deinit();
@@ -118,7 +122,31 @@ fn signatures(a: std.mem.Allocator, doc: *pdf.Document, list: pdf.pages.PageList
     }
 }
 
-fn onPage(a: std.mem.Allocator, dl: *const display.DisplayList, found: *Found) !void {
+/// The name of the last filter of an image's dictionary, if it is a codec's.
+fn codecName(dict: pdf.Dict) []const u8 {
+    const filter = dict.get("Filter") orelse return "";
+    const last: ?pdf.Object = switch (filter) {
+        .array => |arr| if (arr.len > 0) arr[arr.len - 1] else null,
+        else => filter,
+    };
+    const name = if (last) |l| l.asName() orelse "" else "";
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "DCTDecode", "jpeg" },
+        .{ "JPXDecode", "jpx" },
+        .{ "JBIG2Decode", "jbig2" },
+        .{ "CCITTFaxDecode", "ccitt" },
+    }) |codec| if (std.mem.eql(u8, name, codec[0])) return codec[1];
+    return "";
+}
+
+/// The share of the page that an image's unit square covers.
+fn share(dl: *const display.DisplayList, image: display.Image) f64 {
+    const m = image.ctm.mul(dl.base);
+    return @abs(m.a * m.d - m.b * m.c) / (dl.width * dl.height);
+}
+
+/// Whether the page is a scan.
+fn onPage(a: std.mem.Allocator, dl: *const display.DisplayList, found: *Found) !bool {
     inline for (@typeInfo(display.Omissions).@"struct".field_names) |name| {
         if (name[0] != '_') {
             if (@field(dl.omissions, name)) try found.put(a, "omits:" ++ name, {});
@@ -127,29 +155,96 @@ fn onPage(a: std.mem.Allocator, dl: *const display.DisplayList, found: *Found) !
     var visible = false;
     var invisible = false;
     var covered = false;
+    var together: f64 = 0;
     for (dl.commands) |command| switch (command) {
         .text => |t| if (t.glyphs.len > 2) {
             if (t.mode == 3 or t.mode == 7) invisible = true else visible = true;
         },
         .image => |image| {
-            const filter = image.stream.dict.get("Filter");
-            const last: ?pdf.Object = if (filter) |f| switch (f) {
-                .array => |arr| if (arr.len > 0) arr[arr.len - 1] else null,
-                else => f,
-            } else null;
-            const name = if (last) |l| l.asName() orelse "" else "";
-            for ([_]struct { []const u8, []const u8 }{
-                .{ "DCTDecode", "image:jpeg" },
-                .{ "JPXDecode", "image:jpx" },
-                .{ "JBIG2Decode", "image:jbig2" },
-                .{ "CCITTFaxDecode", "image:ccitt" },
-            }) |codec| if (std.mem.eql(u8, name, codec[0])) try found.put(a, codec[1], {});
-            // The area the image's unit square covers on the page.
-            const m = image.ctm.mul(dl.base);
-            if (@abs(m.a * m.d - m.b * m.c) > 0.8 * dl.width * dl.height) covered = true;
+            const codec = codecName(image.stream.dict);
+            if (codec.len > 0) try found.put(a, try std.fmt.allocPrint(a, "image:{s}", .{codec}), {});
+            const part = share(dl, image);
+            if (part > 0.8) covered = true;
+            together += @min(part, 1);
         },
         else => {},
     };
-    // A page that is one big picture, with or without recognised text under it.
     if (covered and !visible) try found.put(a, if (invisible) "scan-page-with-text" else "scan-page", {});
+    // A scan cut into pieces, none of which covers the page.
+    const pieces = !covered and !visible and together > 0.8;
+    if (pieces) try found.put(a, if (invisible) "scan-in-pieces-with-text" else "scan-in-pieces", {});
+    return !visible and (covered or pieces);
+}
+
+/// A word for a decoding that took long.
+fn timed(io: std.Io, a: std.mem.Allocator, start: std.Io.Timestamp, kind: []const u8, found: *Found) !void {
+    const took = start.durationTo(std.Io.Clock.now(.awake, io)).toMilliseconds();
+    for ([_]struct { i64, []const u8 }{ .{ 250, "250ms" }, .{ 1000, "1s" }, .{ 4000, "4s" } }) |bound| {
+        if (took > bound[0]) try found.put(a, try std.fmt.allocPrint(a, "scan:slow:{s}:over-{s}", .{ kind, bound[1] }), {});
+    }
+}
+
+/// What becomes of an image's soft or explicit mask. It is applied to one white
+/// pixel, which comes back at the mask's size if the mask was read.
+fn mask(io: std.Io, work: std.mem.Allocator, a: std.mem.Allocator, doc: *pdf.Document, image: display.Image, found: *Found) !void {
+    const dict = image.stream.dict;
+    const soft = doc.get(dict, "SMask");
+    const hard = doc.get(dict, "Mask");
+    const which: []const u8, const value = if (soft != null and soft.? == .stream)
+        .{ "soft", soft.? }
+    else if (hard != null and hard.? == .stream)
+        .{ "explicit", hard.? }
+    else
+        return;
+    const codec = codecName(value.stream.dict);
+    const kind = if (codec.len > 0) codec else "other";
+    var white: [4]u8 = @splat(255);
+    const start = std.Io.Clock.now(.awake, io);
+    const outcome: []const u8 = if (pdf.image.withMasks(doc, work, dict, .{ .width = 1, .height = 1, .rgba = &white })) |pixels|
+        if (pixels.pending_mask != null) "left-to-caller" else if (pixels.width > 1 or pixels.height > 1) "applied" else "not-applied"
+    else |err|
+        try std.fmt.allocPrint(work, "error-{t}", .{err});
+    try timed(io, a, start, kind, found);
+    try found.put(a, try std.fmt.allocPrint(a, "scan:{s}-mask:{s}:{s}", .{ which, kind, outcome }), {});
+}
+
+/// What a viewer would meet on a page that is a scan.
+fn onScan(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, doc: *pdf.Document, dl: *const display.DisplayList, found: *Found) !void {
+    try found.put(a, "scan:any", {});
+    if (dl.incomplete) try found.put(a, "scan:incomplete", {});
+    inline for (@typeInfo(display.Omissions).@"struct".field_names) |name| {
+        if (name[0] != '_') {
+            if (@field(dl.omissions, name)) try found.put(a, "scan:omits:" ++ name, {});
+        }
+    }
+    var images: usize = 0;
+    for (dl.commands) |command| switch (command) {
+        .image => |image| {
+            images += 1;
+            const codec = codecName(image.stream.dict);
+            const kind = if (codec.len > 0) codec else "other";
+            if (image.is_mask) try found.put(a, "scan:stencil", {});
+            if (image.stream.dict.get("SMask") != null) try found.put(a, "scan:image-with-soft-mask", {});
+            if (image.stream.dict.get("Mask") != null) try found.put(a, "scan:image-with-mask", {});
+            try found.put(a, try std.fmt.allocPrint(a, "scan:space:{t}", .{image.space}), {});
+
+            var arena = std.heap.ArenaAllocator.init(gpa);
+            defer arena.deinit();
+            try mask(io, arena.allocator(), a, doc, image, found);
+            const start = std.Io.Clock.now(.awake, io);
+            const outcome: []const u8 = if (pdf.image.decode(doc, arena.allocator(), image)) |result| switch (result) {
+                .pixels => |pixels| outcome: {
+                    if (pixels.pending_mask != null) try found.put(a, "scan:mask-left-to-caller", {});
+                    break :outcome "pixels";
+                },
+                .codec => "left-to-caller",
+            } else |err| try std.fmt.allocPrint(arena.allocator(), "error-{t}", .{err});
+            try timed(io, a, start, kind, found);
+            try found.put(a, try std.fmt.allocPrint(a, "scan:image:{s}:{s}", .{ kind, outcome }), {});
+        },
+        .shading => try found.put(a, "scan:shading", {}),
+        .fill => try found.put(a, "scan:drawn-fill", {}),
+        else => {},
+    };
+    try found.put(a, if (images == 0) "scan:images:0" else if (images == 1) "scan:images:1" else if (images == 2) "scan:images:2" else if (images <= 8) "scan:images:3-8" else "scan:images:over-8", {});
 }

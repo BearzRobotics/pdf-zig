@@ -30,6 +30,10 @@ to one another, and sizes and counts come from the file.
 
 ## What the samples use
 
+**Corrected on 2026-11-30:** the files below were chosen by a survey that did not see
+JBIG2 **masks**, so most files with JBIG2 were left out. The conclusions hold; the numbers
+are under "Corrected sample" at the end.
+
 A random sample of 2,000 of 30,126 books, with Poppler extracting the JBIG2 data of at
 most 30 pages of each (2026-11-29): 255 had JBIG2, 11,296 images, and every extracted
 stream's segment headers parsed. Only counts were kept. Feature flags were read from the
@@ -188,3 +192,19 @@ The maintainer agreed to these recommendations:
 - **Step 4** (Huffman, MMR, halftones) is **put off:** in the sample, one file of 255
   needs any of it, and it is much more code for hostile data. Revisit if real files show
   more use (the sample is of books only), or if the viewer cannot decode them.
+
+### Corrected sample (2026-11-30)
+
+The same 2,000 books, with files now chosen by every image that `pdfimages -list` shows,
+masks among them. **598 files (30%) have JBIG2,** not 255.
+
+Features, from the segment headers of 20,863 images in at most 30 pages of each, all of
+which parsed: arithmetic symbol dictionaries and text regions in 568 files, arithmetic
+generic regions (template 0) in 379, **refinement or aggregation in 350** (not 9) and
+global segments in 207; transposed text and immediate lossless text in 2 each; halftones
+and stripes in 1 each. **No Huffman or MMR coding.**
+
+Compared with Poppler, at most 10 pages of each: of 6,588 images, **6,558 are the same
+pixels and none differs** (3,779 of them with every bit turned in what `pdfimages`
+writes). 20 are unsupported (halftones, one file) and 10 past the default limits (one
+file). This replaces the numbers under "As built". The decision to put step 4 off stands.
