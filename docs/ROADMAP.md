@@ -15,6 +15,10 @@ in `docs/architecture.md`, "Not supported". What the viewer must do is in
 3. CJK data as an optional module: yes.
 4. The maintainer offered their PDF collection for the survey. Only counts are reported:
    no file names, paths or contents go into the repository.
+5. (2026-11-30) **The library comes first:** build a good PDF library, and the DKDE viewer
+   will be changed to whatever it needs. Viewer work does not hold back a design; it is
+   still recorded in `docs/HANDOFF-viewer.md`. After stage 5 comes stage 6, what earlier
+   stages left over, and then what was listed as "later", now in the order below.
 
 ## How the plan works
 
@@ -157,7 +161,22 @@ The maintainer's decision (2026-11-28): this follows stage 4, and the stages are
 an optional module, and vertical writing. What else the stage takes in is to be settled
 when it starts.
 
-## Later, as it comes
+## Stage 6: what earlier stages left over
+
+The maintainer's decision (2026-11-30). Gathered here; each stage's section above has the
+detail.
+
+| From | Left over |
+|---|---|
+| 1: forms | Symbol and ZapfDingbats encodings and widths, MacExpertEncoding, `a_b` ligature names; ignoring colour inside Type 3 `d1` glyphs; bevelled and inset borders; where text taller than its box goes |
+| 2: new documents | Carrying document information, page labels and attachments over |
+| 3: signatures | Long-term signatures (PAdES B-LT and B-LTA, decision 0007). Also the limits that 0007 and 0008 record, to be looked at again: no Ed25519 signing, and the chain limit of RFC 5035 is not enforced. **An outside review and a check of PAdES conformance need others than the author;** sending files to a validator needs the maintainer's permission |
+| 4: scans | JBIG2's Huffman and MMR coding, halftones and rarer parts (decision 0009, step 4); less memory for large sets of symbols; whatever else stage 4's survey leaves open |
+| 5: Asian text | Whatever it leaves open |
+
+## After stage 6
+
+In this order. **Design first** where an item changes the display list or is large.
 
 ### Pages look right
 
@@ -170,11 +189,14 @@ when it starts.
 | Overprint and transfer settings: pass them on | S | optional |
 | Text clipping modes 4 to 7 | S | **yes**: clip to glyph shapes |
 
-**Design first**, covering both libraries' sides: these change the display list, and a
-viewer that switches over `Command` must handle the new cases. A colour management
-engine inside pdf-zig is not proposed.
+**Design first**, covering both libraries' sides: these change the display list, and the
+viewer must then handle the new cases (it will: answer 5). A colour management engine
+inside pdf-zig is not proposed.
 
-### Text
+### Other text
+
+Vertical writing and the predefined CJK CMaps are stage 5; the rest of this table comes
+here.
 
 | Item | Size | Notes |
 |---|---|---|
@@ -238,6 +260,7 @@ keeps what 0003 lists.
 | 0.8.0 | The rest of stage 3: verifying (S2 and S3) and **creating** signatures, with the flatten fix (released) |
 | 0.9.0 | Stage 4: scans |
 | after that | Stage 5: Asian text |
-| later | The rest, as it comes |
+| after that | Stage 6: leftovers |
+| later | The items after stage 6, in their order |
 
 Version numbers are a guess; a stage may need more than one release.
