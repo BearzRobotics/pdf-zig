@@ -2,8 +2,9 @@
 //! Image pixels (ISO 32000-1:2008, 8.9): samples to straight-alpha RGBA.
 //!
 //! `decode` turns an image from a display list into pixels when its filters
-//! are the ones this library decodes (Flate, LZW, ASCII85, ASCIIHex, RunLength
-//! and no filter). For DCT (JPEG), JPX, JBIG2 and CCITT streams it returns the
+//! are the ones this library decodes (Flate, LZW, ASCII85, ASCIIHex, RunLength,
+//! CCITT fax, JBIG2 and no filter). For DCT (JPEG) and JPX streams, and for
+//! JBIG2 data that uses what our decoder lacks (decision 0009), it returns the
 //! undecoded data with the codec's name; the caller decodes it with its own
 //! codec and passes the samples to `fromSamples`, which applies the colour
 //! space, `/Decode` array, stencil masks, colour-key masks and soft masks.
@@ -14,6 +15,7 @@ const object = @import("object.zig");
 const color = @import("color.zig");
 const display = @import("display.zig");
 const ccitt = @import("ccitt.zig");
+const jbig2 = @import("jbig2.zig");
 const doc_mod = @import("document.zig");
 const Document = doc_mod.Document;
 const Dict = object.Dict;
@@ -66,18 +68,23 @@ pub fn decode(doc: *Document, a: Allocator, img: display.Image) Error!Result {
         // Made first: the new value is built from the one it replaces.
         const samples = try faxSamples(doc, a, dec.data, dec.rest[0].parms, img.width, img.height);
         dec = .{ .data = samples, .rest = &.{} };
+    } else if (dec.rest.len == 1 and std.mem.eql(u8, dec.rest[0].name, "JBIG2Decode")) {
+        if (try jbig2Samples(doc, a, dec.data, dec.rest[0].parms, img.width, img.height)) |samples| {
+            dec = .{ .data = samples, .rest = &.{} };
+        }
     }
     if (dec.rest.len > 0) return .{ .codec = .{ .name = dec.rest[0].name, .data = dec.data, .parms = dec.rest[0].parms } };
-    const is_fax = blk: {
+    // Fax and JBIG2 give one bit for each pixel, whatever the dictionary says.
+    const one_bit = blk: {
         const f = (doc.get(img.stream.dict, "Filter") orelse break :blk false);
         const last = switch (f) {
             .name => |n| n,
             .array => |arr| if (arr.len > 0) (doc.resolve(arr[arr.len - 1]).asName() orelse "") else "",
             else => "",
         };
-        break :blk std.mem.eql(u8, last, "CCITTFaxDecode") or std.mem.eql(u8, last, "CCF");
+        break :blk std.mem.eql(u8, last, "CCITTFaxDecode") or std.mem.eql(u8, last, "CCF") or std.mem.eql(u8, last, "JBIG2Decode");
     };
-    const bpc: u8 = if (img.is_mask or is_fax) 1 else blk: {
+    const bpc: u8 = if (img.is_mask or one_bit) 1 else blk: {
         const b = doc.getInt(img.stream.dict, "BitsPerComponent") orelse doc.getInt(img.stream.dict, "BPC") orelse 8;
         break :blk switch (b) {
             1, 2, 4, 8, 16 => @intCast(b),
@@ -117,6 +124,30 @@ fn faxSamples(doc: *Document, a: Allocator, data: []const u8, parms: Dict, width
         if ((y + 1) * src_stride <= raw.len) @memcpy(out[y * dst_stride ..][0..n], raw[y * src_stride ..][0..n]);
     }
     return out;
+}
+
+/// 1-bit samples from JBIG2Decode data and its `/DecodeParms` (7.4.7), or null
+/// if the data uses what our decoder lacks.
+///
+/// A sample is 0 for black, as in the other filters, and JBIG2's own sense is
+/// the other way round. ISO 32000-1 does not say so; it is what Poppler and
+/// MuPDF do.
+fn jbig2Samples(doc: *Document, a: Allocator, data: []const u8, parms: Dict, width: u32, height: u32) Error!?[]const u8 {
+    var globals: []const u8 = "";
+    if (doc.get(parms, "JBIG2Globals")) |value| {
+        if (value != .stream) return error.BadImage;
+        const stream = try doc.decodeStreamIn(a, value.stream);
+        if (stream.rest.len > 0) return error.BadImage;
+        globals = stream.data;
+    }
+    const bits = jbig2.decode(a, globals, data, width, height, .{ .max_pixels = max_pixels }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.BadData => error.BadImage,
+        error.TooLarge => error.TooBig,
+        error.Unsupported => null,
+    };
+    for (bits) |*byte| byte.* = ~byte.*;
+    return bits;
 }
 
 /// Pixels from 8-bit samples decoded by the caller's codec (`ncomp` samples per
@@ -286,12 +317,21 @@ fn applyMasks(doc: *Document, a: Allocator, d: Dict, px: Pixels) Error!Pixels {
         error.OutOfMemory => return error.OutOfMemory,
         else => return px, // a damaged mask
     };
-    var is_fax = false;
+    var one_bit = false;
     if (dec.rest.len == 1 and (std.mem.eql(u8, dec.rest[0].name, "CCITTFaxDecode") or std.mem.eql(u8, dec.rest[0].name, "CCF"))) {
         // Made first: the new value is built from the one it replaces.
         const samples = try faxSamples(doc, a, dec.data, dec.rest[0].parms, mw, mh);
         dec = .{ .data = samples, .rest = &.{} };
-        is_fax = true;
+        one_bit = true;
+    } else if (dec.rest.len == 1 and std.mem.eql(u8, dec.rest[0].name, "JBIG2Decode")) {
+        const decoded = jbig2Samples(doc, a, dec.data, dec.rest[0].parms, mw, mh) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return px, // a damaged mask
+        };
+        if (decoded) |samples| {
+            dec = .{ .data = samples, .rest = &.{} };
+            one_bit = true;
+        }
     }
     if (dec.rest.len > 0) {
         var out = px;
@@ -299,7 +339,7 @@ fn applyMasks(doc: *Document, a: Allocator, d: Dict, px: Pixels) Error!Pixels {
         return out;
     }
     const is_stencil = isStencil(doc, mst.dict);
-    const bpc: u8 = if (is_stencil or is_fax) 1 else blk: {
+    const bpc: u8 = if (is_stencil or one_bit) 1 else blk: {
         const b = doc.getInt(mst.dict, "BitsPerComponent") orelse 8;
         break :blk switch (b) {
             1, 2, 4, 8, 16 => @intCast(b),

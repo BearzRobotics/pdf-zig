@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
 //! A JBIG2 decoder (ITU-T T.88 (08/2018)) for the embedded organisation that
 //! PDF uses (T.88 D.3; ISO 32000-1 7.4.7). Decision 0009 says what is built:
-//! **so far, generic regions coded arithmetically.** Anything else in a stream
-//! gives `error.Unsupported`, so that the caller can use another decoder.
+//! **generic regions, refinement regions, symbol dictionaries and text regions,
+//! all coded arithmetically.** Huffman and MMR coding, halftones, colour and
+//! the template of 12 adaptive pixels give `error.Unsupported`, so that the
+//! caller can use another decoder.
 //!
 //! **The data is hostile.** Sizes are checked before memory is asked for, and
 //! the pixels decoded and combined are counted against a limit, since a few
@@ -28,7 +30,16 @@ pub const Limits = struct {
     /// Pixels decoded and combined altogether: work, not memory.
     max_work: u64 = 512 * 1000 * 1000,
     max_segments: u32 = 1 << 16,
+    /// Symbols that one dictionary or text region works with.
+    max_symbols: u32 = 1 << 18,
 };
+
+/// What work costs besides the pixels themselves, in pixels: for each symbol,
+/// each symbol instance, each class of heights and each run of exports. The
+/// data can ask for any of them without end.
+const item_cost = 16;
+/// Numbers in the data stay far below this, in either direction.
+const max_coordinate = 1 << 40;
 
 /// The image: `height` rows of `(width + 7) / 8` bytes, the first pixel in the
 /// highest bit. **A 1 bit is black, as in JBIG2;** unused bits are 0.
@@ -81,7 +92,23 @@ pub const Bitmap = struct {
 };
 
 /// The external combination operators (7.4.1.5).
-const Operator = enum(u3) { @"or", @"and", xor, xnor, replace };
+const Operator = enum(u3) {
+    @"or",
+    @"and",
+    xor,
+    xnor,
+    replace,
+
+    fn apply(self: Operator, under: u8, over: u8) u8 {
+        return switch (self) {
+            .@"or" => under | over,
+            .@"and" => under & over,
+            .xor => under ^ over,
+            .xnor => 1 ^ under ^ over,
+            .replace => over,
+        };
+    }
+};
 
 /// The region segment information field (7.4.1).
 const Region = struct {
@@ -115,6 +142,14 @@ fn u32At(data: []const u8, at: usize) u32 {
 
 /// Segment types (7.3).
 const Type = struct {
+    const symbol_dictionary = 0;
+    const intermediate_text = 4;
+    const intermediate_generic = 36;
+    const intermediate_refinement = 40;
+    const immediate_refinement = 42;
+    const immediate_lossless_refinement = 43;
+    const immediate_text = 6;
+    const immediate_lossless_text = 7;
     const immediate_generic = 38;
     const immediate_lossless_generic = 39;
     const page_information = 48;
@@ -131,6 +166,40 @@ const Header = struct {
     page: u32,
     /// Null for the unknown length of 7.2.7.
     length: ?u32,
+    /// The numbers of the segments referred to.
+    refers: []const u32,
+};
+
+/// What is kept of a segment.
+const Segment = struct {
+    page: u32,
+    kind: u6,
+    /// Set for a symbol dictionary.
+    dictionary: ?*const Dictionary = null,
+    /// Set for an intermediate region, until a refinement takes it (8.2).
+    kept: ?Kept = null,
+};
+
+/// An intermediate region's own buffer.
+const Kept = struct { bitmap: Bitmap, region: Region };
+
+const Dictionary = struct {
+    exports: []const Bitmap,
+    /// The generic and refinement coding statistics, if they are to be
+    /// retained (E.3.8), with what they were learnt by.
+    retained: ?Statistics,
+    coding: Coding,
+};
+
+const Statistics = struct { generic: []arith.State, refinement: []arith.State };
+
+/// How a dictionary's bitmaps are coded: dictionaries that share statistics
+/// must agree in all of it (7.4.2.2).
+const Coding = struct {
+    generic: Generic,
+    /// Whether each symbol is made from others by refinement or aggregation.
+    refine: bool,
+    refinement: Refinement,
 };
 
 const Decode = struct {
@@ -144,8 +213,10 @@ const Decode = struct {
     default: u1 = 0,
     work: u64 = 0,
     count: u32 = 0,
-    /// The numbers of the segments seen.
-    seen: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    /// The segments seen, by number.
+    seen: std.AutoHashMapUnmanaged(u32, Segment) = .empty,
+    /// Pixels of all the symbols defined, which are all kept.
+    symbol_pixels: u64 = 0,
 
     fn spend(self: *Decode, pixels: u64) Error!void {
         self.work = std.math.add(u64, self.work, pixels) catch return error.TooLarge;
@@ -175,7 +246,10 @@ const Decode = struct {
 
             switch (head.kind) {
                 Type.page_information => try self.pageInformation(head, data),
-                Type.immediate_generic, Type.immediate_lossless_generic => try self.genericRegion(head, data),
+                Type.symbol_dictionary => try self.symbolDictionary(head, data),
+                Type.intermediate_text, Type.immediate_text, Type.immediate_lossless_text => try self.textRegion(head, data),
+                Type.intermediate_generic, Type.immediate_generic, Type.immediate_lossless_generic => try self.genericRegion(head, data),
+                Type.intermediate_refinement, Type.immediate_refinement, Type.immediate_lossless_refinement => try self.refinementRegion(head, data),
                 // PDF streams are to be without these two; end here if one is
                 // there.
                 Type.end_of_page, Type.end_of_file => return true,
@@ -204,20 +278,31 @@ const Decode = struct {
             at.* += 1;
         }
         const kind: u6 = @truncate(flags);
+        // Grown as they are read, since the count may be anything.
+        var refers: std.ArrayList(u32) = .empty;
         for (0..referred) |_| {
             const other: u32 = if (number <= 256) try take(u8, bytes, at) else if (number <= 65536) try take(u16, bytes, at) else try take(u32, bytes, at);
             // Only earlier segments, which are there (7.2.5).
             if (other >= number or !self.seen.contains(other)) return error.BadData;
+            try refers.append(self.a, other);
         }
         const page: u32 = if (flags & 0x40 != 0) try take(u32, bytes, at) else try take(u8, bytes, at);
         const length = try take(u32, bytes, at);
-        if ((try self.seen.getOrPut(self.a, number)).found_existing) return error.BadData;
-        // None of the types decoded may refer to another (7.3.1).
+        // A segment of no page refers to none of a page (7.3.2).
+        for (refers.items) |other| {
+            const theirs = self.seen.get(other).?.page;
+            if (theirs != 0 and theirs != page) return error.BadData;
+        }
+        const entry = try self.seen.getOrPut(self.a, number);
+        if (entry.found_existing) return error.BadData;
+        entry.value_ptr.* = .{ .page = page, .kind = kind };
+        // These types may refer to none, and a refinement to one (7.3.1).
         if (referred != 0) switch (kind) {
-            Type.immediate_generic, Type.immediate_lossless_generic, Type.page_information, Type.end_of_page, Type.end_of_stripe, Type.end_of_file, Type.profiles => return error.BadData,
+            Type.intermediate_generic, Type.immediate_generic, Type.immediate_lossless_generic, Type.page_information, Type.end_of_page, Type.end_of_stripe, Type.end_of_file, Type.profiles => return error.BadData,
+            Type.intermediate_refinement, Type.immediate_refinement, Type.immediate_lossless_refinement => if (referred > 1) return error.BadData,
             else => {},
         };
-        return .{ .number = number, .kind = kind, .page = page, .length = if (length == 0xFFFF_FFFF) null else length };
+        return .{ .number = number, .kind = kind, .page = page, .length = if (length == 0xFFFF_FFFF) null else length, .refers = refers.items };
     }
 
     /// The page information segment (7.4.8).
@@ -250,11 +335,7 @@ const Decode = struct {
         if (flags & 1 != 0 or flags & 16 != 0) return error.Unsupported;
         if (flags & 0xE0 != 0) return error.BadData;
         var params: Generic = .{ .template = @truncate(flags >> 1), .typical = flags & 8 != 0 };
-        const adaptive: usize = if (params.template == 0) 4 else 1;
-        for (params.at[0..adaptive]) |*pixel| {
-            pixel.* = .{ .x = @bitCast(try take(u8, data, &at)), .y = @bitCast(try take(u8, data, &at)) };
-            if (!pixel.decodedBefore()) return error.BadData;
-        }
+        try readAdaptive(&params, data, &at);
         var coded = data[at..];
         if (head.length == null) {
             // The end marker and the number of rows that there are (7.4.6.4).
@@ -278,31 +359,442 @@ const Decode = struct {
         @memset(states, 0);
         var decoder: arith.Decoder = .init(coded);
         const bitmap: Bitmap = try .init(self.a, region.width, region.height, 0);
-        defer self.a.free(bitmap.pixels);
         decodeGeneric(&decoder, states, params, bitmap);
-        try self.combine(page, bitmap, region.x, region.y, region.operator);
+        try self.deliver(page, head, region, bitmap);
     }
 
-    /// Draws `source` into `target` with its top left at `x`, `y`, cutting
-    /// off what is outside (8.2).
-    fn combine(self: *Decode, target: Bitmap, source: Bitmap, x: u32, y: u32, operator: Operator) Error!void {
-        if (x >= target.width or y >= target.height) return;
-        const width = @min(source.width, target.width - x);
-        const height = @min(source.height, target.height - y);
-        try self.spend(@as(u64, width) * height);
-        for (0..height) |row| {
-            const from = source.pixels[row * source.width ..][0..width];
-            const to = target.pixels[(y + row) * target.width + x ..][0..width];
-            for (from, to) |s, *t| t.* = switch (operator) {
-                .@"or" => t.* | s,
-                .@"and" => t.* & s,
-                .xor => t.* ^ s,
-                .xnor => 1 ^ t.* ^ s,
-                .replace => s,
-            };
+    /// Draws an immediate region into the page, or keeps an intermediate one
+    /// for a refinement (8.2).
+    fn deliver(self: *Decode, page: Bitmap, head: Header, region: Region, bitmap: Bitmap) Error!void {
+        switch (head.kind) {
+            Type.intermediate_text, Type.intermediate_generic, Type.intermediate_refinement => {
+                self.seen.getPtr(head.number).?.kept = .{ .bitmap = bitmap, .region = region };
+            },
+            else => {
+                try self.draw(page, bitmap, region.x, region.y, region.operator);
+                self.a.free(bitmap.pixels);
+            },
+        }
+    }
+
+    /// A generic refinement region segment (7.4.7).
+    fn refinementRegion(self: *Decode, head: Header, data: []const u8) Error!void {
+        const page = self.page orelse return error.BadData;
+        if (head.page == 0) return error.BadData;
+        const region: Region = try .read(data);
+        var at: usize = Region.size;
+        const flags = try take(u8, data, &at);
+        if (flags & 0xFC != 0) return error.BadData;
+        var params: Refinement = .{ .template = @truncate(flags), .typical = flags & 2 != 0 };
+        if (params.template == 0) try readRefinementPixels(&params, data, &at);
+
+        const pixels = std.math.mul(u64, region.width, region.height) catch return error.TooLarge;
+        if (pixels > self.limits.max_pixels) return error.TooLarge;
+        try self.spend(pixels + Refinement.contexts + item_cost);
+
+        // What is refined: a kept region, or else the page where this one
+        // goes (7.4.7.4).
+        var reference: Bitmap = undefined;
+        if (head.refers.len == 1) {
+            const other = self.seen.getPtr(head.refers[0]).?;
+            const kept = other.kept orelse return error.BadData;
+            if (!std.meta.eql(kept.region, region)) return error.BadData;
+            reference = kept.bitmap;
+            other.kept = null;
+        } else {
+            // It takes the place of what it refines, which is all on the page.
+            if (head.kind == Type.intermediate_refinement or region.operator != .replace) return error.BadData;
+            if (region.x > page.width or region.width > page.width - region.x or
+                region.y > page.height or region.height > page.height - region.y) return error.BadData;
+            reference = try .init(self.a, region.width, region.height, 0);
+            for (0..region.height) |row| {
+                @memcpy(reference.pixels[row * region.width ..][0..region.width], page.pixels[(region.y + row) * page.width + region.x ..][0..region.width]);
+            }
+        }
+        const states = try self.a.alloc(arith.State, Refinement.contexts);
+        @memset(states, 0);
+        var decoder: arith.Decoder = .init(data[at..]);
+        const bitmap: Bitmap = try .init(self.a, region.width, region.height, 0);
+        if (region.width != 0 and region.height != 0) decodeRefinement(&decoder, states, params, reference, 0, 0, bitmap);
+        try self.deliver(page, head, region, bitmap);
+    }
+
+    const Input = struct {
+        symbols: []const Bitmap,
+        /// The last dictionary referred to.
+        last: ?*const Dictionary,
+    };
+
+    /// The symbols of the dictionaries that a segment refers to, in order
+    /// (table 31 and table 34).
+    fn referredSymbols(self: *Decode, head: Header) Error!Input {
+        var symbols: std.ArrayList(Bitmap) = .empty;
+        var last: ?*const Dictionary = null;
+        for (head.refers) |number| {
+            const other = self.seen.get(number).?;
+            const dictionary = other.dictionary orelse return error.BadData;
+            if (dictionary.exports.len > self.limits.max_symbols - symbols.items.len) return error.TooLarge;
+            try self.spend(dictionary.exports.len);
+            try symbols.appendSlice(self.a, dictionary.exports);
+            last = dictionary;
+        }
+        return .{ .symbols = symbols.items, .last = last };
+    }
+
+    /// A symbol dictionary segment (7.4.2, with the procedure of 6.5).
+    fn symbolDictionary(self: *Decode, head: Header, data: []const u8) Error!void {
+        var at: usize = 0;
+        const flags = try take(u16, data, &at);
+        // Huffman coding.
+        if (flags & 1 != 0) return error.Unsupported;
+        const refine = flags & 2 != 0;
+        // With it off, only these fields mean anything; the template of
+        // refinement only with refinement.
+        const meant: u16 = if (refine) 0x1F02 else 0x0F00;
+        if (flags & ~meant != 0) return error.BadData;
+        var coding: Coding = .{
+            .generic = .{ .template = @truncate(flags >> 10), .typical = false },
+            .refine = refine,
+            .refinement = .{ .template = @truncate(flags >> 12), .typical = false },
+        };
+        try readAdaptive(&coding.generic, data, &at);
+        if (refine and coding.refinement.template == 0) try readRefinementPixels(&coding.refinement, data, &at);
+        const exported = try take(u32, data, &at);
+        const new = try take(u32, data, &at);
+
+        const input = try self.referredSymbols(head);
+        if (new > self.limits.max_symbols - input.symbols.len) return error.TooLarge;
+        const total = input.symbols.len + new;
+        if (exported > total) return error.BadData;
+
+        const contexts = coding.generic.contexts();
+        try self.spend(contexts + Refinement.contexts);
+        const statistics: Statistics = .{
+            .generic = try self.a.alloc(arith.State, contexts),
+            .refinement = try self.a.alloc(arith.State, Refinement.contexts),
+        };
+        if (flags & 0x100 != 0) {
+            // Statistics learnt by the same coding (7.4.2.2, step 3).
+            const last = input.last orelse return error.BadData;
+            const retained = last.retained orelse return error.BadData;
+            if (!std.meta.eql(last.coding, coding)) return error.BadData;
+            @memcpy(statistics.generic, retained.generic);
+            @memcpy(statistics.refinement, retained.refinement);
+        } else {
+            @memset(statistics.generic, 0);
+            @memset(statistics.refinement, 0);
+        }
+
+        var decoder: arith.Decoder = .init(data[at..]);
+        var heights: arith.Integers = .{};
+        var widths: arith.Integers = .{};
+        var runs: arith.Integers = .{};
+        var aggregates: arith.Integers = .{};
+        // For symbols made from others: one set for the whole dictionary.
+        var text: TextCoder = .{ .refinement_states = statistics.refinement, .ids = &.{}, .id_length = codeLength(total) };
+        if (refine) {
+            const size = @as(u32, 1) << text.id_length;
+            try self.spend(size);
+            text.ids = try self.a.alloc(arith.State, size);
+            @memset(text.ids, 0);
+        }
+        // Grown as symbols are decoded, whatever the count says.
+        var symbols: std.ArrayList(Bitmap) = .empty;
+        try symbols.appendSlice(self.a, input.symbols);
+
+        var height: i64 = 0;
+        while (symbols.items.len < total) {
+            // A class may hold no symbol, so classes are paid for themselves.
+            try self.spend(item_cost);
+            height = try stepped(height, heights.decode(&decoder), 1);
+            if (height < 0) return error.BadData;
+            var width: i64 = 0;
+            while (widths.decode(&decoder)) |delta| {
+                if (symbols.items.len == total) return error.BadData;
+                width = try stepped(width, delta, 1);
+                if (width < 0) return error.BadData;
+                const bitmap = try self.newSymbol(width, height);
+                if (!refine) {
+                    decodeGeneric(&decoder, statistics.generic, coding.generic, bitmap);
+                } else {
+                    const count = aggregates.decode(&decoder) orelse return error.BadData;
+                    if (count < 1 or count > self.limits.max_symbols) return error.BadData;
+                    if (count == 1) {
+                        // One symbol, refined (6.5.8.2.2).
+                        const id = arith.symbolId(&decoder, text.ids, text.id_length);
+                        if (id >= symbols.items.len) return error.BadData;
+                        const dx = try stepped(0, text.x_offsets.decode(&decoder), 1);
+                        const dy = try stepped(0, text.y_offsets.decode(&decoder), 1);
+                        try self.spend(item_cost);
+                        if (bitmap.pixels.len > 0) decodeRefinement(&decoder, statistics.refinement, coding.refinement, symbols.items[id], dx, dy, bitmap);
+                    } else {
+                        // A text region of earlier symbols (table 17).
+                        try self.textBody(&decoder, &text, .{
+                            .symbols = symbols.items,
+                            .instances = @intCast(count),
+                            .refine = true,
+                            .refinement = coding.refinement,
+                        }, bitmap);
+                    }
+                }
+                try symbols.append(self.a, bitmap);
+            }
+        }
+
+        // Which are exported (6.5.10): runs of no and of yes in turn.
+        const out = try self.a.alloc(Bitmap, exported);
+        var count: usize = 0;
+        var index: usize = 0;
+        var wanted = false;
+        while (index < total) : (wanted = !wanted) {
+            try self.spend(item_cost);
+            const run = runs.decode(&decoder) orelse return error.BadData;
+            if (run < 0 or run > total - index) return error.BadData;
+            const length: usize = @intCast(run);
+            if (wanted) {
+                if (length > exported - count) return error.BadData;
+                @memcpy(out[count..][0..length], symbols.items[index..][0..length]);
+                count += length;
+            }
+            index += length;
+        }
+        if (count != exported) return error.BadData;
+
+        const dictionary = try self.a.create(Dictionary);
+        dictionary.* = .{
+            .exports = out,
+            .retained = if (flags & 0x200 != 0) statistics else null,
+            .coding = coding,
+        };
+        self.seen.getPtr(head.number).?.dictionary = dictionary;
+    }
+
+    /// An empty bitmap for a symbol, paid for. One side may be 0.
+    fn newSymbol(self: *Decode, width: i64, height: i64) Error!Bitmap {
+        const empty = width == 0 or height == 0;
+        // Each side by itself first, so that the product cannot wrap.
+        if (!empty and (width > std.math.maxInt(u32) or height > std.math.maxInt(u32))) return error.TooLarge;
+        const pixels: u64 = if (empty) 0 else std.math.mul(u64, @intCast(width), @intCast(height)) catch return error.TooLarge;
+        if (pixels > self.limits.max_pixels - self.symbol_pixels) return error.TooLarge;
+        self.symbol_pixels += pixels;
+        try self.spend(pixels + item_cost);
+        // A symbol of no pixels keeps no sides to walk along.
+        return .init(self.a, if (empty) 0 else @intCast(width), if (empty) 0 else @intCast(height), 0);
+    }
+
+    /// A text region segment (7.4.3).
+    fn textRegion(self: *Decode, head: Header, data: []const u8) Error!void {
+        const page = self.page orelse return error.BadData;
+        if (head.page == 0) return error.BadData;
+        const region: Region = try .read(data);
+        var at: usize = Region.size;
+        const flags = try take(u16, data, &at);
+        // Huffman coding.
+        if (flags & 1 != 0) return error.Unsupported;
+        const refine = flags & 2 != 0;
+        // The template of refinement means something only with it.
+        if (!refine and flags & 0x8000 != 0) return error.BadData;
+        var text: Text = .{
+            .symbols = &.{},
+            .instances = 0,
+            .refine = refine,
+            .refinement = .{ .template = @truncate(flags >> 15), .typical = false },
+            .log_strips = @truncate(flags >> 2),
+            .corner = @fromBackingInt(@as(u2, @truncate(flags >> 4))),
+            .transposed = flags & 0x40 != 0,
+            .operator = @fromBackingInt(@as(u3, @as(u2, @truncate(flags >> 7)))),
+            // Five bits with a sign.
+            .offset = @as(i5, @bitCast(@as(u5, @truncate(flags >> 10)))),
+        };
+        const background: u1 = @truncate(flags >> 9);
+        if (refine and text.refinement.template == 0) try readRefinementPixels(&text.refinement, data, &at);
+        text.instances = try take(u32, data, &at);
+        const input = try self.referredSymbols(head);
+        text.symbols = input.symbols;
+
+        const pixels = std.math.mul(u64, region.width, region.height) catch return error.TooLarge;
+        if (pixels > self.limits.max_pixels) return error.TooLarge;
+        const code_length = codeLength(text.symbols.len);
+        const size = @as(u32, 1) << code_length;
+        try self.spend(pixels + size + Refinement.contexts);
+        const bitmap: Bitmap = try .init(self.a, region.width, region.height, background);
+        var coder: TextCoder = .{
+            .ids = try self.a.alloc(arith.State, size),
+            .id_length = code_length,
+            .refinement_states = try self.a.alloc(arith.State, Refinement.contexts),
+        };
+        @memset(coder.ids, 0);
+        @memset(coder.refinement_states, 0);
+        var decoder: arith.Decoder = .init(data[at..]);
+        try self.textBody(&decoder, &coder, text, bitmap);
+        try self.deliver(page, head, region, bitmap);
+    }
+
+    /// The text region decoding procedure (6.4.5), into `bitmap`, which holds
+    /// the background.
+    fn textBody(self: *Decode, decoder: *arith.Decoder, coder: *TextCoder, text: Text, bitmap: Bitmap) Error!void {
+        const strips = @as(i64, 1) << text.log_strips;
+        var strip: i64 = -try stepped(0, coder.strip_steps.decode(decoder), strips);
+        var first: i64 = 0;
+        var done: u32 = 0;
+        while (done < text.instances) {
+            strip = try stepped(strip, coder.strip_steps.decode(decoder), strips);
+            first = try stepped(first, coder.firsts.decode(decoder), 1);
+            var s = first;
+            // The instances of one strip.
+            while (true) {
+                if (done == text.instances) return error.BadData;
+                try self.spend(item_cost);
+                const t = if (strips == 1) strip else try stepped(strip, coder.within.decode(decoder), 1);
+                const id = arith.symbolId(decoder, coder.ids, coder.id_length);
+                if (id >= text.symbols.len) return error.BadData;
+                var symbol = text.symbols[id];
+                var refined: ?Bitmap = null;
+                if (text.refine) {
+                    const bit = coder.refines.decode(decoder) orelse return error.BadData;
+                    if (bit != 0 and bit != 1) return error.BadData;
+                    if (bit == 1) {
+                        refined = try self.refineInstance(decoder, coder, text.refinement, symbol);
+                        symbol = refined.?;
+                    }
+                }
+                const width: i64 = symbol.width;
+                const height: i64 = symbol.height;
+                // `s` runs along the strip. With the reference corner at the
+                // symbol's far end, it moves past the symbol first.
+                const along = if (text.transposed) height else width;
+                const far = if (text.transposed) text.corner.bottom() else text.corner.right();
+                if (far) s += along - 1;
+                const x = if (text.transposed) t else s;
+                const y = if (text.transposed) s else t;
+                try self.draw(
+                    bitmap,
+                    symbol,
+                    if (text.corner.right()) x - width + 1 else x,
+                    if (text.corner.bottom()) y - height + 1 else y,
+                    text.operator,
+                );
+                if (!far) s += along - 1;
+                if (refined) |used| self.a.free(used.pixels);
+                done += 1;
+                const step = coder.steps.decode(decoder) orelse break;
+                s = try stepped(s, step + text.offset, 1);
+            }
+        }
+    }
+
+    /// The bitmap of a refined symbol instance (6.4.11). It is paid for but
+    /// not kept.
+    fn refineInstance(self: *Decode, decoder: *arith.Decoder, coder: *TextCoder, params: Refinement, original: Bitmap) Error!Bitmap {
+        const wider = try stepped(0, coder.wider.decode(decoder), 1);
+        const taller = try stepped(0, coder.taller.decode(decoder), 1);
+        const x = try stepped(0, coder.x_offsets.decode(decoder), 1);
+        const y = try stepped(0, coder.y_offsets.decode(decoder), 1);
+        const width = original.width + wider;
+        const height = original.height + taller;
+        if (width < 0 or height < 0 or width > std.math.maxInt(u32) or height > std.math.maxInt(u32)) return error.BadData;
+        const empty = width == 0 or height == 0;
+        const pixels: u64 = if (empty) 0 else std.math.mul(u64, @intCast(width), @intCast(height)) catch return error.TooLarge;
+        if (pixels > self.limits.max_pixels) return error.TooLarge;
+        try self.spend(pixels);
+        const out: Bitmap = try .init(self.a, if (empty) 0 else @intCast(width), if (empty) 0 else @intCast(height), 0);
+        // Half of the change in size, rounded down (table 12).
+        if (!empty) decodeRefinement(decoder, coder.refinement_states, params, original, @divFloor(wider, 2) + x, @divFloor(taller, 2) + y, out);
+        return out;
+    }
+
+    /// Draws `source` at `x`, `y`, which may be anywhere, cutting off what is
+    /// outside `target`.
+    fn draw(self: *Decode, target: Bitmap, source: Bitmap, x: i64, y: i64, operator: Operator) Error!void {
+        const left = @max(-x, 0);
+        const top = @max(-y, 0);
+        const right = @min(@as(i64, source.width), @as(i64, target.width) - x);
+        const bottom = @min(@as(i64, source.height), @as(i64, target.height) - y);
+        if (left >= right or top >= bottom) return;
+        const width: usize = @intCast(right - left);
+        try self.spend(@as(u64, width) * @as(u64, @intCast(bottom - top)));
+        var row = top;
+        while (row < bottom) : (row += 1) {
+            const from = source.pixels[@intCast(row * source.width + left)..][0..width];
+            const to = target.pixels[@intCast((y + row) * target.width + x + left)..][0..width];
+            for (from, to) |s, *t| t.* = operator.apply(t.*, s);
         }
     }
 };
+
+/// `value` and `step` times `scale`, if the step is there and the result is of
+/// a sane size.
+fn stepped(value: i64, step: ?i64, scale: i64) Error!i64 {
+    const change = step orelse return error.BadData;
+    // A step has at most 33 bits and the scale is at most 8.
+    const out = value + change * scale;
+    if (out > max_coordinate or out < -max_coordinate) return error.BadData;
+    return out;
+}
+
+/// The parameters of the text region decoding procedure (table 9), as far as
+/// they can differ.
+const Text = struct {
+    symbols: []const Bitmap,
+    instances: u32,
+    refine: bool,
+    refinement: Refinement,
+    // These are what an aggregation uses (table 17).
+    log_strips: u2 = 0,
+    corner: Corner = .top_left,
+    transposed: bool = false,
+    operator: Operator = .@"or",
+    offset: i64 = 0,
+};
+
+/// The contexts of the text region procedure and of refinement within it.
+const TextCoder = struct {
+    /// `IADT`, `IAFS`, `IADS`, `IAIT`, `IARI`, `IARDW`, `IARDH`, `IARDX` and
+    /// `IARDY`.
+    strip_steps: arith.Integers = .{},
+    firsts: arith.Integers = .{},
+    steps: arith.Integers = .{},
+    within: arith.Integers = .{},
+    refines: arith.Integers = .{},
+    wider: arith.Integers = .{},
+    taller: arith.Integers = .{},
+    x_offsets: arith.Integers = .{},
+    y_offsets: arith.Integers = .{},
+    ids: []arith.State,
+    id_length: u5,
+    refinement_states: []arith.State,
+};
+
+/// The length of a symbol ID: enough bits for `count` of them. `count` is at
+/// most `Limits.max_symbols`.
+fn codeLength(count: usize) u5 {
+    return if (count <= 1) 0 else @intCast(std.math.log2_int_ceil(usize, count));
+}
+
+/// The corner of a symbol that its coordinates give (7.4.3.1.1).
+const Corner = enum(u2) {
+    bottom_left,
+    top_left,
+    bottom_right,
+    top_right,
+
+    fn right(self: Corner) bool {
+        return self == .bottom_right or self == .top_right;
+    }
+
+    fn bottom(self: Corner) bool {
+        return self == .bottom_left or self == .bottom_right;
+    }
+};
+
+/// The adaptive pixels of a generic or dictionary header.
+fn readAdaptive(coding: *Generic, data: []const u8, at: *usize) Error!void {
+    const count: usize = if (coding.template == 0) 4 else 1;
+    for (coding.at[0..count]) |*pixel| {
+        pixel.* = .{ .x = @bitCast(try take(u8, data, at)), .y = @bitCast(try take(u8, data, at)) };
+        if (!pixel.decodedBefore()) return error.BadData;
+    }
+}
 
 fn take(comptime T: type, bytes: []const u8, at: *usize) Error!T {
     const size = @divExact(@bitSizeOf(T), 8);
@@ -356,6 +848,100 @@ const Generic = struct {
         };
     }
 };
+
+/// The parameters of the refinement procedure that stay the same (6.3.2).
+const Refinement = struct {
+    template: u1,
+    typical: bool,
+    /// The adaptive pixels of template 0: in the bitmap being decoded, and in
+    /// the reference. The nominal places.
+    own: Generic.Pixel = .{ .x = -1, .y = -1 },
+    other: Generic.Pixel = .{ .x = -1, .y = -1 },
+
+    const contexts = 1 << 13;
+};
+
+fn readRefinementPixels(params: *Refinement, data: []const u8, at: *usize) Error!void {
+    for ([_]*Generic.Pixel{ &params.own, &params.other }) |pixel| {
+        pixel.* = .{ .x = @bitCast(try take(u8, data, at)), .y = @bitCast(try take(u8, data, at)) };
+    }
+    // The one in the reference may be anywhere.
+    if (!params.own.decodedBefore()) return error.BadData;
+}
+
+/// The context of a refinement: the pixels of the bitmap being decoded, then
+/// those of the reference around `rx`, `ry`, each group in reading order
+/// (figures 12 and 13).
+fn refinementContext(params: Refinement, out_bitmap: Bitmap, x: i64, y: i64, reference: Bitmap, rx: i64, ry: i64) u13 {
+    var out: u13 = 0;
+    const push = struct {
+        fn f(into: *u13, bit: u1) void {
+            into.* = (into.* << 1) | bit;
+        }
+    }.f;
+    if (params.template == 0) {
+        push(&out, out_bitmap.get(x + params.own.x, y + params.own.y));
+    } else push(&out, out_bitmap.get(x - 1, y - 1));
+    push(&out, out_bitmap.get(x, y - 1));
+    push(&out, out_bitmap.get(x + 1, y - 1));
+    push(&out, out_bitmap.get(x - 1, y));
+    if (params.template == 0) {
+        push(&out, reference.get(rx + params.other.x, ry + params.other.y));
+        push(&out, reference.get(rx, ry - 1));
+        push(&out, reference.get(rx + 1, ry - 1));
+        push(&out, reference.get(rx - 1, ry));
+        push(&out, reference.get(rx, ry));
+        push(&out, reference.get(rx + 1, ry));
+        push(&out, reference.get(rx - 1, ry + 1));
+        push(&out, reference.get(rx, ry + 1));
+        push(&out, reference.get(rx + 1, ry + 1));
+    } else {
+        push(&out, reference.get(rx, ry - 1));
+        push(&out, reference.get(rx - 1, ry));
+        push(&out, reference.get(rx, ry));
+        push(&out, reference.get(rx + 1, ry));
+        push(&out, reference.get(rx, ry + 1));
+        push(&out, reference.get(rx + 1, ry + 1));
+    }
+    return out;
+}
+
+/// The generic refinement region decoding procedure (6.3.5.6). `bitmap` is all
+/// zeros; its pixel `x`, `y` goes with the reference's `x - dx`, `y - dy`.
+fn decodeRefinement(decoder: *arith.Decoder, states: []arith.State, params: Refinement, reference: Bitmap, dx: i64, dy: i64, bitmap: Bitmap) void {
+    // Only the centre of the reference set (figures 14 and 15).
+    const typical_context: u13 = if (params.template == 0) 0x10 else 0x08;
+    var typical: u1 = 0;
+    for (0..bitmap.height) |row| {
+        if (params.typical) typical ^= decoder.decode(&states[typical_context]);
+        const y: i64 = @intCast(row);
+        for (0..bitmap.width) |column| {
+            const x: i64 = @intCast(column);
+            const rx = x - dx;
+            const ry = y - dy;
+            if (typical == 1) {
+                // Where the reference is all one colour, so is this pixel.
+                if (uniform(reference, rx, ry)) |value| {
+                    bitmap.pixels[row * bitmap.width + column] = value;
+                    continue;
+                }
+            }
+            const context = refinementContext(params, bitmap, x, y, reference, rx, ry);
+            bitmap.pixels[row * bitmap.width + column] = decoder.decode(&states[context]);
+        }
+    }
+}
+
+/// The colour of the three by three pixels around `x`, `y`, if they share one.
+fn uniform(bitmap: Bitmap, x: i64, y: i64) ?u1 {
+    const value = bitmap.get(x, y);
+    var dy: i64 = -1;
+    while (dy <= 1) : (dy += 1) {
+        var dx: i64 = -1;
+        while (dx <= 1) : (dx += 1) if (bitmap.get(x + dx, y + dy) != value) return null;
+    }
+    return value;
+}
 
 /// The fixed pixels of a template, row by row: for the two rows above and this
 /// one, the first and the last column, relative to the pixel being decoded.

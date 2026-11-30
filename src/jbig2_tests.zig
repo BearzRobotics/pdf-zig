@@ -522,9 +522,8 @@ test "what is damaged is refused, and what is not built is said to be unsupporte
         .{ &.{ page, try segment(a, 1, 38, 1, "", try genericData(a, 8, 8, .{}, 6, &.{.{ -1, 1 }}, coded)) }, error.BadData },
         // Not built: other regions, dictionaries, tables, colour, and what is
         // reserved.
-        .{ &.{ page, try segment(a, 1, 0, 1, "", "x") }, error.Unsupported },
-        .{ &.{ page, try segment(a, 1, 6, 1, "", good) }, error.Unsupported },
-        .{ &.{ page, try segment(a, 1, 36, 1, "", good) }, error.Unsupported },
+        .{ &.{ page, try segment(a, 1, 20, 1, "", good) }, error.Unsupported },
+        .{ &.{ page, try segment(a, 1, 16, 1, "", good) }, error.Unsupported },
         .{ &.{ page, try segment(a, 1, 53, 1, "", "x") }, error.Unsupported },
         .{ &.{ page, try segment(a, 1, 54, 1, "", "x") }, error.Unsupported },
         .{ &.{ page, try segment(a, 1, 63, 1, "", "x") }, error.Unsupported },
@@ -583,6 +582,770 @@ test "limits on pixels, work and segments" {
     try testing.expectError(error.TooLarge, jbig2.decode(a, "", bytes, 8, 8, .{ .max_segments = 1 }));
 }
 
+// ---- symbols and text: against the standard and another decoder -----------------------
+
+test "jbig2enc's symbols and text decode as Poppler decodes them" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const got = try jbig2.decode(arena.allocator(), @embedFile("jbig2/symbols.jb2"), @embedFile("jbig2/text.jb2"), 611, 237, .{});
+    const reference = @embedFile("jbig2/text_poppler.pbm");
+    const header = "P4\n611 237\n";
+    try testing.expectEqualStrings(header, reference[0..header.len]);
+    try testing.expectEqualSlices(u8, reference[header.len..], got);
+}
+
+/// Page 3 of the datastream of T.88 annex H, from the bytes printed there: a
+/// global dictionary of one symbol; a dictionary that imports it, makes one
+/// symbol from it by refinement and one from both, and exports all three; and
+/// a text region of four instances, one of them refined.
+const annex_h_globals = "\x00\x00\x00\x10\x00\x01\x00\x00\x00\x00\x16" ++
+    "\x08\x00\x02\xff\x00\x00\x00\x01\x00\x00\x00\x01\x4f\xe7\x8d\x68\x1b\x14\x2f\x3f\xff\xac";
+const annex_h_page = "\x00\x00\x00\x0f\x30\x00\x03\x00\x00\x00\x13" ++
+    "\x00\x00\x00\x25\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00" ++
+    "\x00\x00\x00\x11\x00\x21\x10\x03\x00\x00\x00\x20" ++
+    "\x08\x02\x02\xff\xff\xff\xff\xff\x00\x00\x00\x03\x00\x00\x00\x02" ++
+    "\x4f\xe9\xd7\xd5\x90\xc3\xb5\x26\xa7\xfb\x6d\x14\x98\x3f\xff\xac" ++
+    "\x00\x00\x00\x12\x07\x20\x11\x03\x00\x00\x00\x25" ++
+    "\x00\x00\x00\x25\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x8c\x12\x00\x00\x00\x04" ++
+    "\xa9\x5c\x8b\xf4\xc3\x7d\x96\x6a\x28\xe5\x76\x8f\xff\xac";
+
+test "page 3 of the datastream in annex H: refinement and aggregation" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const got = try jbig2.decode(arena.allocator(), annex_h_globals, annex_h_page, 37, 8, .{});
+    // As Poppler decodes it, too.
+    const rows = [8][]const u8{
+        ".####....####...####....####....####.",
+        "#....#.......#..#...#.......#..#....#",
+        "#........#####..#...#...#####..#.....",
+        "#.......#....#..#...#..#....#..#.....",
+        "#....#..#....#..####...#....#..#....#",
+        ".####....#####..#.......#####...####.",
+        "................#....................",
+        "................#....................",
+    };
+    for (rows, 0..) |expected, y| {
+        var line: [37]u8 = undefined;
+        for (&line, 0..) |*c, x| c.* = if (got[y * 5 + x / 8] >> @intCast(7 - x % 8) & 1 != 0) '#' else '.';
+        try testing.expectEqualStrings(expected, &line);
+    }
+}
+
+// ---- symbols, text and refinement: with the tests' own encoder ------------------------
+
+const Ints = struct {
+    states: [512]arith.State = @splat(0),
+
+    /// The inverse of annex A.2: null is OOB.
+    fn put(self: *Ints, e: *Encoder, value: ?i64) !void {
+        var previous: u32 = 1;
+        const v = value orelse 0;
+        try self.bit(e, &previous, @intFromBool(value == null or v < 0));
+        var magnitude: u64 = @abs(v);
+        const bases = [6]u64{ 0, 4, 20, 84, 340, 4436 };
+        const lengths = [6]u6{ 2, 4, 6, 8, 12, 32 };
+        var class: usize = 0;
+        while (class < 5 and magnitude >= bases[class + 1]) class += 1;
+        for (0..class) |_| try self.bit(e, &previous, 1);
+        if (class < 5) try self.bit(e, &previous, 0);
+        magnitude -= bases[class];
+        var i = lengths[class];
+        while (i > 0) {
+            i -= 1;
+            try self.bit(e, &previous, @truncate(magnitude >> i));
+        }
+    }
+
+    fn bit(self: *Ints, e: *Encoder, previous: *u32, value: u1) !void {
+        try e.encode(&self.states[previous.*], value);
+        const next = (previous.* << 1) | value;
+        previous.* = if (previous.* < 256) next else (next & 511) | 256;
+    }
+};
+
+fn putId(e: *Encoder, states: []arith.State, length: u5, id: u32) !void {
+    var previous: u32 = 1;
+    var i = length;
+    while (i > 0) {
+        i -= 1;
+        const bit: u1 = @truncate(id >> i);
+        try e.encode(&states[previous], bit);
+        previous = (previous << 1) | bit;
+    }
+}
+
+/// The integer procedures and other contexts of one segment.
+const Coders = struct {
+    height: Ints = .{},
+    width: Ints = .{},
+    run: Ints = .{},
+    count: Ints = .{},
+    dt: Ints = .{},
+    fs: Ints = .{},
+    ds: Ints = .{},
+    it: Ints = .{},
+    ri: Ints = .{},
+    rdw: Ints = .{},
+    rdh: Ints = .{},
+    rdx: Ints = .{},
+    rdy: Ints = .{},
+    ids: [256]arith.State = @splat(0),
+    refinement: [1 << 13]arith.State = @splat(0),
+};
+
+/// Adds the bits of `picture` in the generic coding of template `template`.
+fn putGeneric(e: *Encoder, states: []arith.State, picture: Picture, template: u2) !void {
+    for (0..picture.height) |y| for (0..picture.width) |x| {
+        var context: u16 = 0;
+        for (layouts[template]) |spot| {
+            const offset = switch (spot) {
+                .fixed => |o| o,
+                .adaptive => |i| nominal[template][i],
+            };
+            context = (context << 1) | picture.get(@as(i64, @intCast(x)) + offset[0], @as(i64, @intCast(y)) + offset[1]);
+        }
+        try e.encode(&states[context], picture.get(@intCast(x), @intCast(y)));
+    };
+}
+
+const Refining = struct {
+    template: u1 = 0,
+    typical: bool = false,
+    /// RA1 and RA2.
+    at: [2][2]i8 = .{ .{ -1, -1 }, .{ -1, -1 } },
+};
+
+/// Codes `picture` as a refinement of `reference`, whose pixel `x - dx`,
+/// `y - dy` goes with `picture`'s `x`, `y` (figures 12 to 16).
+fn putRefinement(e: *Encoder, states: []arith.State, params: Refining, picture: Picture, reference: Picture, dx: i64, dy: i64) !void {
+    const own: []const [2]i8 = if (params.template == 0)
+        &.{ params.at[0], .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 } }
+    else
+        &.{ .{ -1, -1 }, .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 } };
+    const theirs: []const [2]i8 = if (params.template == 0)
+        &.{ params.at[1], .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 }, .{ 0, 0 }, .{ 1, 0 }, .{ -1, 1 }, .{ 0, 1 }, .{ 1, 1 } }
+    else
+        &.{ .{ 0, -1 }, .{ -1, 0 }, .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 }, .{ 1, 1 } };
+    // Figures 14 and 15.
+    const typical_context = try std.fmt.parseInt(u13, if (params.template == 0) "0000" ++ "000010000" else "0000" ++ "001000", 2);
+    const Around = struct {
+        /// The one colour of the 3 by 3 pixels, or null.
+        fn colour(r: Picture, x: i64, y: i64) ?u1 {
+            var set: u32 = 0;
+            for ([_]i64{ -1, 0, 1 }) |j| for ([_]i64{ -1, 0, 1 }) |i| {
+                set += r.get(x + i, y + j);
+            };
+            return if (set == 0) 0 else if (set == 9) 1 else null;
+        }
+    };
+    var was_typical: u1 = 0;
+    for (0..picture.height) |row_| {
+        const y: i64 = @intCast(row_);
+        var typical = params.typical;
+        if (params.typical) {
+            // A row is typical if every predictable pixel has its colour.
+            for (0..picture.width) |column| {
+                const x: i64 = @intCast(column);
+                if (Around.colour(reference, x - dx, y - dy)) |value| {
+                    if (picture.get(x, y) != value) typical = false;
+                }
+            }
+            try e.encode(&states[typical_context], @intFromBool(typical) ^ was_typical);
+            was_typical = @intFromBool(typical);
+        }
+        for (0..picture.width) |column| {
+            const x: i64 = @intCast(column);
+            if (typical and Around.colour(reference, x - dx, y - dy) != null) continue;
+            var context: u13 = 0;
+            for (own) |o| context = (context << 1) | picture.get(x + o[0], y + o[1]);
+            for (theirs) |o| context = (context << 1) | reference.get(x - dx + o[0], y - dy + o[1]);
+            try e.encode(&states[context], picture.get(x, y));
+        }
+    }
+}
+
+fn shape(a: Allocator, width: u32, height: u32, seed: u32) !Picture {
+    const pixels = try a.alloc(u8, @as(usize, width) * height);
+    var random = std.Random.DefaultPrng.init(seed);
+    for (pixels, 0..) |*p, i| {
+        // Blocks, so that there are areas of one colour.
+        const x = i % @max(width, 1);
+        const y = i / @max(width, 1);
+        p.* = @intFromBool((x / 4 + y / 3 + seed) % 3 == 0 or random.random().uintLessThan(u8, 9) == 0);
+    }
+    return .{ .width = width, .height = height, .pixels = pixels };
+}
+
+fn atBytes(a: Allocator, out: *std.ArrayList(u8), pixels: []const [2]i8) !void {
+    for (pixels) |p| try out.appendSlice(a, &.{ @bitCast(p[0]), @bitCast(p[1]) });
+}
+
+/// The header of a symbol dictionary's data.
+fn dictionaryHeader(a: Allocator, flags: u16, refine: Refining, exported: u32, new: u32) !std.ArrayList(u8) {
+    var out: std.ArrayList(u8) = .empty;
+    try int(a, &out, u16, flags);
+    try atBytes(a, &out, nominal[@as(u2, @truncate(flags >> 10))]);
+    if (flags & 2 != 0 and refine.template == 0) try atBytes(a, &out, &refine.at);
+    try int(a, &out, u32, exported);
+    try int(a, &out, u32, new);
+    return out;
+}
+
+const Class = struct { height: u32, symbols: []const Picture };
+
+/// A dictionary of symbols coded directly: its classes of heights, in order,
+/// and its export runs. `states` carry the generic statistics.
+fn directDictionary(a: Allocator, flags: u16, classes: []const Class, runs: []const u32, exported: u32, states: []arith.State) ![]const u8 {
+    var new: u32 = 0;
+    for (classes) |class| new += @intCast(class.symbols.len);
+    var out = try dictionaryHeader(a, flags, .{}, exported, new);
+    var e = try Encoder.init(a);
+    var coders: Coders = .{};
+    var height: i64 = 0;
+    for (classes) |class| {
+        try coders.height.put(&e, class.height - height);
+        height = class.height;
+        var width: i64 = 0;
+        for (class.symbols) |symbol| {
+            try coders.width.put(&e, symbol.width - width);
+            width = symbol.width;
+            try putGeneric(&e, states, symbol, @truncate(flags >> 10));
+        }
+        try coders.width.put(&e, null);
+    }
+    for (runs) |length| try coders.run.put(&e, length);
+    try out.appendSlice(a, try e.finish());
+    return out.items;
+}
+
+const Instance = struct {
+    id: u32,
+    /// For the first of a strip, its leading edge from the last strip's
+    /// first; for the others, the gap after the one before (without the
+    /// region's offset).
+    s: i64,
+    /// Its row within the strip.
+    t: u32 = 0,
+    /// If set, what the instance shows instead of the symbol, with the
+    /// reference's offset from half of the change in size.
+    refined: ?struct { picture: Picture, x: i64 = 0, y: i64 = 0 } = null,
+};
+
+/// A strip: how many strips further than the last, and its instances.
+const Strip = struct { step: i64, instances: []const Instance };
+
+const TextOptions = struct {
+    width: u32,
+    height: u32,
+    log_strips: u2 = 0,
+    /// 0 bottom left, 1 top left, 2 bottom right, 3 top right.
+    corner: u2 = 1,
+    transposed: bool = false,
+    operator: u2 = 0,
+    background: u1 = 0,
+    offset: i5 = 0,
+    refine: bool = false,
+    refinement: Refining = .{},
+    /// The first strip's start, in strips, negated as coded.
+    start: i64 = 0,
+};
+
+/// Codes instances into `e`, and draws what they should look like into
+/// `expected`: the rules of 6.4.5, said as where each box lies.
+fn putText(e: *Encoder, coders: *Coders, o: TextOptions, symbols: []const Picture, id_length: u5, strips: []const Strip, expected: ?Picture) !void {
+    const size = @as(i64, 1) << o.log_strips;
+    try coders.dt.put(e, o.start);
+    var strip: i64 = -o.start * size;
+    var first: i64 = 0;
+    for (strips) |one| {
+        try coders.dt.put(e, one.step);
+        strip += one.step * size;
+        // The far edge along the strip of the instance before.
+        var edge: i64 = undefined;
+        for (one.instances, 0..) |instance, i| {
+            var leading: i64 = undefined;
+            if (i == 0) {
+                try coders.fs.put(e, instance.s);
+                first += instance.s;
+                leading = first;
+            } else {
+                try coders.ds.put(e, instance.s);
+                leading = edge + instance.s + o.offset;
+            }
+            if (size > 1) try coders.it.put(e, instance.t);
+            try putId(e, &coders.ids, id_length, instance.id);
+            var picture = symbols[instance.id];
+            if (o.refine) {
+                try coders.ri.put(e, @intFromBool(instance.refined != null));
+                if (instance.refined) |r| {
+                    const wider = @as(i64, r.picture.width) - picture.width;
+                    const taller = @as(i64, r.picture.height) - picture.height;
+                    try coders.rdw.put(e, wider);
+                    try coders.rdh.put(e, taller);
+                    try coders.rdx.put(e, r.x);
+                    try coders.rdy.put(e, r.y);
+                    try putRefinement(e, &coders.refinement, o.refinement, r.picture, picture, @divFloor(wider, 2) + r.x, @divFloor(taller, 2) + r.y);
+                    picture = r.picture;
+                }
+            }
+            const along: i64 = if (o.transposed) picture.height else picture.width;
+            const across: i64 = if (o.transposed) picture.width else picture.height;
+            edge = leading + along - 1;
+            // The corner's place across the strip is the box's near or far
+            // side.
+            const corner_is_far = if (o.transposed) o.corner >= 2 else o.corner == 0 or o.corner == 2;
+            const side = strip + instance.t - if (corner_is_far) across - 1 else 0;
+            const left = if (o.transposed) side else leading;
+            const top = if (o.transposed) leading else side;
+            if (expected) |into| for (0..picture.height) |y| for (0..picture.width) |x| {
+                const px = left + @as(i64, @intCast(x));
+                const py = top + @as(i64, @intCast(y));
+                if (px < 0 or py < 0 or px >= into.width or py >= into.height) continue;
+                const at: usize = @intCast(py * into.width + px);
+                const over = picture.get(@intCast(x), @intCast(y));
+                into.pixels[at] = switch (o.operator) {
+                    0 => into.pixels[at] | over,
+                    1 => into.pixels[at] & over,
+                    2 => into.pixels[at] ^ over,
+                    3 => 1 ^ into.pixels[at] ^ over,
+                };
+            };
+        }
+        try coders.ds.put(e, null);
+    }
+}
+
+fn instanceCount(strips: []const Strip) u32 {
+    var out: u32 = 0;
+    for (strips) |strip| out += @intCast(strip.instances.len);
+    return out;
+}
+
+fn idLength(count: usize) u5 {
+    var out: u5 = 0;
+    while (@as(usize, 1) << out < count) out += 1;
+    return out;
+}
+
+const Built = struct { data: []const u8, expected: Picture };
+
+/// The data of a text region segment at the page's corner, and its bitmap.
+fn textData(a: Allocator, o: TextOptions, symbols: []const Picture, strips: []const Strip) !Built {
+    var out: std.ArrayList(u8) = .empty;
+    for ([_]u32{ o.width, o.height, 0, 0 }) |v| try int(a, &out, u32, v);
+    try out.append(a, 4);
+    var flags: u16 = @intFromBool(o.refine);
+    flags <<= 1;
+    flags |= @as(u16, o.log_strips) << 2 | @as(u16, o.corner) << 4 | @as(u16, @intFromBool(o.transposed)) << 6 |
+        @as(u16, o.operator) << 7 | @as(u16, o.background) << 9 | @as(u16, @as(u5, @bitCast(o.offset))) << 10;
+    if (o.refine) flags |= @as(u16, o.refinement.template) << 15;
+    try int(a, &out, u16, flags);
+    if (o.refine and o.refinement.template == 0) try atBytes(a, &out, &o.refinement.at);
+    try int(a, &out, u32, instanceCount(strips));
+    const expected: Picture = .{ .width = o.width, .height = o.height, .pixels = try a.alloc(u8, @as(usize, o.width) * o.height) };
+    @memset(expected.pixels, o.background);
+    var e = try Encoder.init(a);
+    var coders: Coders = .{};
+    try putText(&e, &coders, o, symbols, idLength(symbols.len), strips, expected);
+    try out.appendSlice(a, try e.finish());
+    return .{ .data = out.items, .expected = expected };
+}
+
+fn fourSymbols(a: Allocator) ![]const Picture {
+    return a.dupe(Picture, &.{ try shape(a, 5, 9, 1), try shape(a, 11, 4, 2), try shape(a, 1, 1, 3), try shape(a, 8, 8, 4) });
+}
+
+/// A dictionary of `fourSymbols`, as segment 1, in classes of heights that go
+/// down as well as up, with an empty one.
+fn fourDictionary(a: Allocator) ![]const u8 {
+    const s = try fourSymbols(a);
+    var states: [1 << 16]arith.State = @splat(0);
+    return segment(a, 1, 0, 1, "", try directDictionary(a, 0, &.{
+        .{ .height = 9, .symbols = s[0..1] }, .{ .height = 4, .symbols = s[1..2] }, .{ .height = 12, .symbols = &.{} },
+        .{ .height = 1, .symbols = s[2..3] }, .{ .height = 8, .symbols = s[3..4] },
+    }, &.{ 0, 4 }, 4, &states));
+}
+
+test "text regions: strips, corners, turning, operators and offsets" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const symbols = try fourSymbols(arena.allocator());
+    var round: u32 = 0;
+    for (0..4) |corner| for ([_]bool{ false, true }) |transposed| for (0..4) |log_strips| {
+        var inner = std.heap.ArenaAllocator.init(testing.allocator);
+        defer inner.deinit();
+        const a = inner.allocator();
+        round += 1;
+        const last: u32 = (@as(u32, 1) << @intCast(log_strips)) - 1;
+        const built = try textData(a, .{
+            .width = 47,
+            .height = 39,
+            .log_strips = @intCast(log_strips),
+            .corner = @intCast(corner),
+            .transposed = transposed,
+            .operator = @intCast(round / 3 % 4),
+            .background = @truncate(round),
+            .offset = ([_]i5{ 0, 3, -16, 15 })[round % 4],
+            .start = ([_]i64{ 0, 1, -1 })[round % 3],
+        }, symbols, &.{
+            .{ .step = 1, .instances = &.{ .{ .id = 0, .s = 2, .t = 0 }, .{ .id = 1, .s = 1, .t = last }, .{ .id = 2, .s = -3 }, .{ .id = 3, .s = 2 } } },
+            // Back again, partly off every side, and wholly off.
+            .{ .step = if (log_strips < 2) 17 else 4, .instances = &.{ .{ .id = 3, .s = -7 }, .{ .id = 3, .s = 25 }, .{ .id = 1, .s = 900 }, .{ .id = 0, .s = -950 } } },
+            .{ .step = -3, .instances = &.{.{ .id = 1, .s = 30, .t = last }} },
+        });
+        const bytes = try stream(a, &.{
+            try pageInfo(a, 47, 39, 0),
+            try fourDictionary(a),
+            try segment(a, 2, 6, 1, &.{1}, built.data),
+        });
+        expectImage(a, bytes, built.expected) catch |err| {
+            std.debug.print("corner {d} transposed {} strips {d}\n", .{ corner, transposed, log_strips });
+            return err;
+        };
+    };
+}
+
+/// A text region of one instance of each symbol in a row, in a page that holds
+/// them, as segment `number`.
+fn showAll(a: Allocator, number: u32, refers: []const u8, symbols: []const Picture) !Built {
+    var instances: std.ArrayList(Instance) = .empty;
+    var width: u32 = 2;
+    var height: u32 = 1;
+    for (symbols, 0..) |symbol, i| {
+        try instances.append(a, .{ .id = @intCast(i), .s = 2 });
+        width += symbol.width + 1;
+        height = @max(height, symbol.height);
+    }
+    const built = try textData(a, .{ .width = width, .height = height }, symbols, &.{.{ .step = 0, .instances = instances.items }});
+    return .{ .data = try segment(a, number, 6, 1, refers, built.data), .expected = built.expected };
+}
+
+test "dictionaries import symbols, export some, and may pass on their statistics" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const first = [_]Picture{ try shape(a, 6, 7, 10), try shape(a, 9, 7, 11), try shape(a, 0, 7, 12), try shape(a, 3, 7, 13) };
+    const more = [_]Picture{ try shape(a, 7, 7, 14), try shape(a, 7, 7, 15) };
+    for ([_]u2{ 0, 1, 2, 3 }) |template| {
+        const flags = @as(u16, template) << 10;
+        var states: [1 << 16]arith.State = @splat(0);
+        // The first keeps its statistics (bit 9), the second starts from them
+        // (bit 8), as the encoder does here.
+        const one = try directDictionary(a, flags | 0x200, &.{.{ .height = 7, .symbols = &first }}, &.{ 0, 4 }, 4, &states);
+        // Of 4 imported and 2 new: the second and fourth imported, and the
+        // last new one.
+        const two = try directDictionary(a, flags | 0x100, &.{.{ .height = 7, .symbols = &more }}, &.{ 1, 1, 1, 1, 1, 1 }, 3, &states);
+        const shown = try showAll(a, 3, &.{2}, &.{ first[1], first[3], more[1] });
+        const bytes = try stream(a, &.{
+            try pageInfo(a, shown.expected.width, shown.expected.height, 0),
+            try segment(a, 1, 0, 1, "", one),
+            try segment(a, 2, 0, 1, &.{1}, two),
+            shown.data,
+        });
+        try expectImage(a, bytes, shown.expected);
+    }
+}
+
+test "symbols made by refining one, and by gathering several" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = try fourSymbols(a);
+    for ([_]Refining{ .{}, .{ .template = 1 }, .{ .at = .{ .{ -5, -2 }, .{ 7, 4 } } } }) |refining| {
+        const alone = try shape(a, 13, 10, 21);
+        var all: std.ArrayList(Picture) = .empty;
+        try all.appendSlice(a, base);
+        try all.append(a, alone);
+        // Two together, the second refined from the one just made, in a box
+        // of 30 by 10.
+        const gathered: Picture = .{ .width = 30, .height = 10, .pixels = try a.alloc(u8, 300) };
+        @memset(gathered.pixels, 0);
+        const changed = try shape(a, 12, 10, 22);
+        // Of 4 imported and 2 new: ids of 3 bits.
+        var e = try Encoder.init(a);
+        var coders: Coders = .{};
+        try coders.height.put(&e, 10);
+        try coders.width.put(&e, 13);
+        try coders.count.put(&e, 1);
+        try putId(&e, &coders.ids, 3, 3);
+        try coders.rdx.put(&e, 2);
+        try coders.rdy.put(&e, -1);
+        try putRefinement(&e, &coders.refinement, refining, alone, base[3], 2, -1);
+        try coders.width.put(&e, 17);
+        try coders.count.put(&e, 2);
+        try putText(&e, &coders, .{ .width = 30, .height = 10, .refine = true, .refinement = refining }, all.items, 3, &.{.{ .step = 0, .instances = &.{
+            .{ .id = 0, .s = 1 },
+            .{ .id = 4, .s = 4, .refined = .{ .picture = changed, .x = -1, .y = 1 } },
+        } }}, gathered);
+        try coders.width.put(&e, null);
+        try coders.run.put(&e, 4);
+        try coders.run.put(&e, 2);
+        const flags: u16 = 2 | @as(u16, refining.template) << 12;
+        var data = try dictionaryHeader(a, flags, refining, 2, 2);
+        try data.appendSlice(a, try e.finish());
+        const shown = try showAll(a, 3, &.{2}, &.{ alone, gathered });
+        const bytes = try stream(a, &.{
+            try pageInfo(a, shown.expected.width, shown.expected.height, 0),
+            try fourDictionary(a),
+            try segment(a, 2, 0, 1, &.{1}, data.items),
+            shown.data,
+        });
+        try expectImage(a, bytes, shown.expected);
+    }
+}
+
+test "text regions with refined instances" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const symbols = try fourSymbols(a);
+    for ([_]Refining{ .{}, .{ .template = 1 }, .{ .at = .{ .{ 100, -90 }, .{ -128, 127 } } } }) |refining| {
+        for ([_]u2{ 0, 1, 3 }) |corner| {
+            const built = try textData(a, .{ .width = 60, .height = 30, .refine = true, .refinement = refining, .corner = corner }, symbols, &.{
+                .{
+                    .step = 14,
+                    .instances = &.{
+                        // Larger by odd and even amounts, smaller, and moved.
+                        .{ .id = 0, .s = 1, .refined = .{ .picture = try shape(a, 8, 12, 31), .x = 1, .y = -2 } },
+                        .{ .id = 3, .s = 2, .refined = .{ .picture = try shape(a, 5, 3, 32), .x = -3, .y = 4 } },
+                        .{ .id = 1, .s = 2 },
+                        .{ .id = 2, .s = 2, .refined = .{ .picture = try shape(a, 6, 6, 33) } },
+                        // Refined to nothing.
+                        .{ .id = 3, .s = 2, .refined = .{ .picture = try shape(a, 0, 6, 34) } },
+                        .{ .id = 3, .s = 2 },
+                    },
+                },
+            });
+            const bytes = try stream(a, &.{ try pageInfo(a, 60, 30, 0), try fourDictionary(a), try segment(a, 2, 7, 1, &.{1}, built.data) });
+            try expectImage(a, bytes, built.expected);
+        }
+    }
+}
+
+fn refinementData(a: Allocator, width: u32, height: u32, place: Place, refining: Refining, picture: Picture, reference: Picture) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for ([_]u32{ width, height, place.x, place.y }) |v| try int(a, &out, u32, v);
+    try out.append(a, place.operator);
+    try out.append(a, @as(u8, refining.template) | @as(u8, @intFromBool(refining.typical)) << 1);
+    if (refining.template == 0) try atBytes(a, &out, &refining.at);
+    var e = try Encoder.init(a);
+    var states: [1 << 13]arith.State = @splat(0);
+    try putRefinement(&e, &states, refining, picture, reference, 0, 0);
+    try out.appendSlice(a, try e.finish());
+    return out.items;
+}
+
+test "refinement regions, of a kept region and of the page" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rough = try shape(a, 40, 21, 41);
+    // Mostly like it, so that typical rows come and go.
+    const fine = try a.dupe(u8, rough.pixels);
+    for (0..40) |x| fine[9 * 40 + x] ^= @intFromBool(x % 3 == 0);
+    const better: Picture = .{ .width = 40, .height = 21, .pixels = fine };
+    const place: Place = .{ .x = 3, .y = 2, .operator = 4 };
+    for ([_]Refining{ .{}, .{ .template = 1 }, .{ .at = .{ .{ -3, 0 }, .{ 2, -5 } } } }) |base| {
+        for ([_]bool{ false, true }) |typical| {
+            var refining = base;
+            refining.typical = typical;
+            const expected: Picture = .{ .width = 50, .height = 25, .pixels = try a.alloc(u8, 50 * 25) };
+            @memset(expected.pixels, 0);
+            for (0..21) |y| @memcpy(expected.pixels[(y + 2) * 50 + 3 ..][0..40], better.pixels[y * 40 ..][0..40]);
+            const data = try refinementData(a, 40, 21, place, refining, better, rough);
+
+            // The page itself: drawn, then refined where it was drawn.
+            try expectImage(a, try stream(a, &.{
+                try pageInfo(a, 50, 25, 0), try region(a, 1, rough, place), try segment(a, 2, 42, 1, "", data),
+            }), expected);
+            // A kept generic region, refined in two steps: it stays off the
+            // page until the last.
+            const coded = try codeGeneric(a, rough, 0, false, nominal[0]);
+            const kept = try segment(a, 1, 36, 1, "", try genericData(a, 40, 21, place, 0, nominal[0], coded));
+            const same = try refinementData(a, 40, 21, place, refining, rough, rough);
+            try expectImage(a, try stream(a, &.{
+                try pageInfo(a, 50, 25, 0), kept, try segment(a, 2, 40, 1, &.{1}, same), try segment(a, 3, 43, 1, &.{2}, data),
+            }), expected);
+        }
+    }
+    // A kept text region, too.
+    const symbols = try fourSymbols(a);
+    const built = try textData(a, .{ .width = 40, .height = 21 }, symbols, &.{.{ .step = 3, .instances = &.{ .{ .id = 0, .s = 4 }, .{ .id = 3, .s = 5 } } }});
+    var data = try a.dupe(u8, built.data);
+    data[16] = 0;
+    const bytes = try stream(a, &.{
+        try pageInfo(a, 40, 21, 0),
+        try fourDictionary(a),
+        try segment(a, 2, 4, 1, &.{1}, data),
+        try segment(a, 3, 42, 1, &.{2}, try refinementData(a, 40, 21, .{}, .{}, better, built.expected)),
+    });
+    try expectImage(a, bytes, better);
+}
+
+test "dictionaries, text regions and refinements that break rules are refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const page = try pageInfo(a, 40, 21, 0);
+    const four = try fourDictionary(a);
+    const symbols = try fourSymbols(a);
+    var states: [1 << 16]arith.State = @splat(0);
+    const one = try directDictionary(a, 0, &.{.{ .height = 9, .symbols = symbols[0..1] }}, &.{ 0, 1 }, 1, &states);
+    const with = struct {
+        fn f(al: Allocator, data: []const u8, index: usize, value: u8) ![]const u8 {
+            const out = try al.dupe(u8, data);
+            out[index] = value;
+            return out;
+        }
+    }.f;
+    const plain_text = (try textData(a, .{ .width = 40, .height = 21 }, symbols, &.{.{ .step = 3, .instances = &.{.{ .id = 0, .s = 4 }} }})).data;
+    const rough = try shape(a, 40, 21, 41);
+    const kept = try segment(a, 1, 36, 1, "", try genericData(a, 40, 21, .{ .operator = 4 }, 0, nominal[0], try codeGeneric(a, rough, 0, false, nominal[0])));
+    const refine_data = try refinementData(a, 40, 21, .{ .operator = 4 }, .{}, rough, rough);
+
+    // Custom dictionary data: classes and runs as given.
+    const Raw = struct {
+        fn dictionary(al: Allocator, exported: u32, new: u32, values: []const struct { u8, ?i64 }) ![]const u8 {
+            var out = try dictionaryHeader(al, 0, .{}, exported, new);
+            var e = try Encoder.init(al);
+            var coders: Coders = .{};
+            var generic: [1 << 16]arith.State = @splat(0);
+            for (values) |v| switch (v[0]) {
+                'h' => try coders.height.put(&e, v[1]),
+                'w' => try coders.width.put(&e, v[1]),
+                'r' => try coders.run.put(&e, v[1]),
+                // A symbol's pixels: all 0, as many as the value says.
+                'p' => for (0..@intCast(v[1].?)) |_| try e.encode(&generic[0], 0),
+                else => unreachable,
+            };
+            try out.appendSlice(al, try e.finish());
+            return out.items;
+        }
+    };
+    const Case = struct { []const []const u8, jbig2.Error };
+    for ([_]Case{
+        // Dictionary flags and header.
+        .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 1, 1))}, error.Unsupported },
+        .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 1, 4))}, error.BadData },
+        .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 0, 0x10))}, error.BadData },
+        .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 0, 0x20))}, error.BadData },
+        .{ &.{try segment(a, 1, 0, 1, "", one[0..13])}, error.BadData },
+        // More exported than there are.
+        .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 13, 2))}, error.BadData },
+        // Heights and widths below nothing, and a height that is OOB.
+        .{ &.{try segment(a, 1, 0, 1, "", try Raw.dictionary(a, 1, 1, &.{.{ 'h', -1 }}))}, error.BadData },
+        .{ &.{try segment(a, 1, 0, 1, "", try Raw.dictionary(a, 1, 1, &.{ .{ 'h', 1 }, .{ 'w', -1 } }))}, error.BadData },
+        .{ &.{try segment(a, 1, 0, 1, "", try Raw.dictionary(a, 1, 1, &.{.{ 'h', null }}))}, error.BadData },
+        // A symbol more than the dictionary says.
+        .{ &.{try segment(a, 1, 0, 1, "", try Raw.dictionary(a, 1, 1, &.{ .{ 'h', 1 }, .{ 'w', 2 }, .{ 'p', 2 }, .{ 'w', 0 } }))}, error.BadData },
+        // Export runs: below nothing, past the end, OOB, and of the wrong sum.
+        .{ &.{try segment(a, 1, 0, 1, "", try Raw.dictionary(a, 1, 1, &.{ .{ 'h', 1 }, .{ 'w', 2 }, .{ 'p', 2 }, .{ 'w', null }, .{ 'r', -1 } }))}, error.BadData },
+        .{ &.{try segment(a, 1, 0, 1, "", try Raw.dictionary(a, 1, 1, &.{ .{ 'h', 1 }, .{ 'w', 2 }, .{ 'p', 2 }, .{ 'w', null }, .{ 'r', 2 } }))}, error.BadData },
+        .{ &.{try segment(a, 1, 0, 1, "", try Raw.dictionary(a, 1, 1, &.{ .{ 'h', 1 }, .{ 'w', 2 }, .{ 'p', 2 }, .{ 'w', null }, .{ 'r', null } }))}, error.BadData },
+        .{ &.{try segment(a, 1, 0, 1, "", try Raw.dictionary(a, 1, 1, &.{ .{ 'h', 1 }, .{ 'w', 2 }, .{ 'p', 2 }, .{ 'w', null }, .{ 'r', 1 } }))}, error.BadData },
+        .{ &.{try segment(a, 1, 0, 1, "", try Raw.dictionary(a, 0, 1, &.{ .{ 'h', 1 }, .{ 'w', 2 }, .{ 'p', 2 }, .{ 'w', null }, .{ 'r', 0 }, .{ 'r', 1 } }))}, error.BadData },
+        // Statistics: none to start from, none kept, and kept by other coding.
+        .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 0, 1))}, error.BadData },
+        .{ &.{ four, try segment(a, 2, 0, 1, &.{1}, try with(a, one, 0, 1)) }, error.BadData },
+        .{ &.{ try segment(a, 1, 0, 1, "", try with(a, one, 0, 2)), try segment(a, 2, 0, 1, &.{1}, try directDictionary(a, 0x400 | 0x100, &.{}, &.{ 0, 0, 0 }, 0, &states)) }, error.BadData },
+        // A dictionary that refers to what is no dictionary.
+        .{ &.{ try segment(a, 1, 62, 1, "", "\x20\x00\x00\x00"), try segment(a, 2, 0, 1, &.{1}, one) }, error.BadData },
+        // Text flags: Huffman, and a refinement template without refinement.
+        .{ &.{ four, try segment(a, 2, 6, 1, &.{1}, try with(a, plain_text, 18, 0x11)) }, error.Unsupported },
+        .{ &.{ four, try segment(a, 2, 6, 1, &.{1}, try with(a, plain_text, 17, 0x80)) }, error.BadData },
+        .{ &.{ four, try segment(a, 2, 6, 0, &.{}, plain_text) }, error.BadData },
+        // Instances and no symbols.
+        .{ &.{try segment(a, 1, 6, 1, "", plain_text)}, error.BadData },
+        // An ID of no symbol: of three symbols, the fourth.
+        .{ &.{ try segment(a, 1, 0, 1, "", try directDictionary(a, 0, &.{.{ .height = 9, .symbols = &.{ symbols[0], symbols[0], symbols[0] } }}, &.{ 0, 3 }, 3, &states)), try segment(a, 2, 6, 1, &.{1}, (try textData(a, .{ .width = 40, .height = 21 }, symbols, &.{.{ .step = 3, .instances = &.{.{ .id = 3, .s = 4 }} }})).data) }, error.BadData },
+        // Fewer instances claimed than the strip holds.
+        .{ &.{ four, try segment(a, 2, 6, 1, &.{1}, try with(a, (try textData(a, .{ .width = 40, .height = 21 }, symbols, &.{.{ .step = 3, .instances = &.{ .{ .id = 0, .s = 4 }, .{ .id = 0, .s = 4 } } }})).data, 22, 1)) }, error.BadData },
+        // Refinement flags and references.
+        .{ &.{ kept, try segment(a, 2, 42, 1, &.{1}, try with(a, refine_data, 17, 4)) }, error.BadData },
+        .{ &.{ kept, try segment(a, 2, 42, 1, &.{1}, refine_data[0..20]) }, error.BadData },
+        .{ &.{ kept, try segment(a, 2, 42, 0, &.{}, refine_data) }, error.BadData },
+        // RA1 where nothing is decoded yet.
+        .{ &.{ kept, try segment(a, 2, 42, 1, &.{1}, try with(a, try with(a, refine_data, 18, 0), 19, 0)) }, error.BadData },
+        // Two references, and one to a region that was not kept.
+        .{ &.{ kept, try segment(a, 2, 62, 1, "", "\x20\x00\x00\x00"), try segment(a, 3, 42, 1, &.{ 1, 2 }, refine_data) }, error.BadData },
+        .{ &.{ try region(a, 1, rough, .{}), try segment(a, 2, 42, 1, &.{1}, refine_data) }, error.BadData },
+        // Taken twice.
+        .{ &.{ kept, try segment(a, 2, 42, 1, &.{1}, refine_data), try segment(a, 3, 42, 1, &.{1}, refine_data) }, error.BadData },
+        // Not the kept region's place, size or operator.
+        .{ &.{ kept, try segment(a, 2, 42, 1, &.{1}, try refinementData(a, 40, 21, .{ .x = 1, .operator = 4 }, .{}, rough, rough)) }, error.BadData },
+        .{ &.{ kept, try segment(a, 2, 42, 1, &.{1}, try refinementData(a, 40, 21, .{}, .{}, rough, rough)) }, error.BadData },
+        // Of the page: only by replacing, only immediately, only inside it.
+        .{ &.{try segment(a, 1, 42, 1, "", try refinementData(a, 40, 21, .{}, .{}, rough, rough))}, error.BadData },
+        .{ &.{try segment(a, 1, 40, 1, "", refine_data)}, error.BadData },
+        .{ &.{try segment(a, 1, 42, 1, "", try refinementData(a, 40, 21, .{ .x = 1, .operator = 4 }, .{}, rough, rough))}, error.BadData },
+        .{ &.{try segment(a, 1, 42, 1, "", try refinementData(a, 40, 21, .{ .y = 1, .operator = 4 }, .{}, rough, rough))}, error.BadData },
+        .{ &.{try segment(a, 1, 42, 1, "", try refinementData(a, 40, 21, .{ .x = 0xFFFF_FFFF, .operator = 4 }, .{}, rough, rough))}, error.BadData },
+        // Kept generic regions refer to nothing.
+        .{ &.{ four, try segment(a, 2, 36, 1, &.{1}, refine_data) }, error.BadData },
+    }, 0..) |case, i| {
+        var parts: std.ArrayList([]const u8) = .empty;
+        try parts.append(a, page);
+        try parts.appendSlice(a, case[0]);
+        const result = jbig2.decode(a, "", try stream(a, parts.items), 40, 21, .{});
+        testing.expectError(case[1], result) catch |err| {
+            std.debug.print("case {d}\n", .{i});
+            return err;
+        };
+    }
+}
+
+test "limits on symbols, and on work that makes no pixels" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const symbols = try fourSymbols(a);
+    const built = try textData(a, .{ .width = 40, .height = 21 }, symbols, &.{.{ .step = 3, .instances = &.{.{ .id = 0, .s = 4 }} }});
+    const bytes = try stream(a, &.{ try pageInfo(a, 40, 21, 0), try fourDictionary(a), try segment(a, 2, 6, 1, &.{1}, built.data) });
+    _ = try jbig2.decode(a, "", bytes, 40, 21, .{ .max_symbols = 4 });
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", bytes, 40, 21, .{ .max_symbols = 3 }));
+    // Imports count too.
+    var states: [1 << 16]arith.State = @splat(0);
+    const more = try segment(a, 2, 0, 1, &.{1}, try directDictionary(a, 0, &.{.{ .height = 9, .symbols = symbols[0..1] }}, &.{ 0, 5 }, 5, &states));
+    const two = try stream(a, &.{ try pageInfo(a, 40, 21, 0), try fourDictionary(a), more });
+    _ = try jbig2.decode(a, "", two, 40, 21, .{ .max_symbols = 5 });
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", two, 40, 21, .{ .max_symbols = 4 }));
+    // The pixels of all symbols together, which are kept: 45, 44, 1 and 64.
+    _ = try jbig2.decode(a, "", try stream(a, &.{ try pageInfo(a, 12, 12, 0), try fourDictionary(a) }), 12, 12, .{ .max_pixels = 154 });
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", try stream(a, &.{ try pageInfo(a, 12, 12, 0), try fourDictionary(a) }), 12, 12, .{ .max_pixels = 153 }));
+
+    // Classes with no symbol, one after another, and export runs of nothing.
+    var classes = try dictionaryHeader(a, 0, .{}, 1, 1);
+    var e = try Encoder.init(a);
+    var coders: Coders = .{};
+    for (0..2000) |_| {
+        try coders.height.put(&e, 0);
+        try coders.width.put(&e, null);
+    }
+    try classes.appendSlice(a, try e.finish());
+    const endless = try stream(a, &.{ try pageInfo(a, 8, 8, 0), try segment(a, 1, 0, 1, "", classes.items) });
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", endless, 8, 8, .{ .max_work = 64 + (1 << 16) + (1 << 13) + 100 * 16 }));
+    var runs = try dictionaryHeader(a, 0, .{}, 0, 0);
+    var f = try Encoder.init(a);
+    var others: Coders = .{};
+    // With nothing to export, no run is needed: so one symbol, and runs of 0.
+    runs = try dictionaryHeader(a, 0, .{}, 0, 1);
+    try others.height.put(&f, 1);
+    try others.width.put(&f, 0);
+    try others.width.put(&f, null);
+    for (0..2000) |_| try others.run.put(&f, 0);
+    try runs.appendSlice(a, try f.finish());
+    const circling = try stream(a, &.{ try pageInfo(a, 8, 8, 0), try segment(a, 1, 0, 1, "", runs.items) });
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", circling, 8, 8, .{ .max_work = 64 + (1 << 16) + (1 << 13) + 100 * 16 }));
+
+    // Instances placed off the region cost something each.
+    var off: std.ArrayList(Instance) = .empty;
+    for (0..500) |_| try off.append(a, .{ .id = 2, .s = 5000 });
+    const away = try textData(a, .{ .width = 8, .height = 8 }, symbols, &.{.{ .step = 3, .instances = off.items }});
+    const crowd = try stream(a, &.{ try pageInfo(a, 8, 8, 0), try fourDictionary(a), try segment(a, 2, 6, 1, &.{1}, away.data) });
+    _ = try jbig2.decode(a, "", crowd, 8, 8, .{});
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", crowd, 8, 8, .{ .max_work = 86_000 }));
+}
+
 fn decodeOnce(gpa: Allocator, globals: []const u8, data: []const u8) !void {
     gpa.free(try jbig2.decode(gpa, globals, data, 157, 93, .{}));
 }
@@ -592,6 +1355,215 @@ test "decoding survives every allocation failing" {
     defer arena.deinit();
     const globals = try segment(arena.allocator(), 7, 62, 0, "", "\x20\x00\x00\x00");
     try testing.checkAllAllocationFailures(testing.allocator, decodeOnce, .{ globals, @as([]const u8, @embedFile("jbig2/generic.jb2")) });
+}
+
+test "rules that only well formed data can show to be kept" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const page = try pageInfo(a, 40, 21, 0);
+    const symbols = try fourSymbols(a);
+    var states: [1 << 16]arith.State = @splat(0);
+    const four = try fourDictionary(a);
+
+    // A segment of no page that refers to one of a page.
+    const note = "\x20\x00\x00\x00";
+    try testing.expectError(error.BadData, jbig2.decode(a, "", try stream(a, &.{ page, try segment(a, 1, 62, 0, &.{0}, note) }), 40, 21, .{}));
+    // A kept generic region that refers to something, otherwise in order.
+    const coded = try codeGeneric(a, symbols[0], 0, false, nominal[0]);
+    const generic = try genericData(a, 5, 9, .{}, 0, nominal[0], coded);
+    _ = try jbig2.decode(a, "", try stream(a, &.{ page, four, try segment(a, 2, 36, 1, "", generic) }), 40, 21, .{});
+    try testing.expectError(error.BadData, jbig2.decode(a, "", try stream(a, &.{ page, four, try segment(a, 2, 36, 1, &.{1}, generic) }), 40, 21, .{}));
+    // Far more exports than symbols: refused before room is made for them.
+    var many = try a.dupe(u8, (try directDictionary(a, 0, &.{.{ .height = 9, .symbols = symbols[0..1] }}, &.{ 0, 1 }, 1, &states)));
+    @memset(many[10..14], 0xFF);
+    try testing.expectError(error.BadData, jbig2.decode(a, "", try stream(a, &.{ page, try segment(a, 1, 0, 1, "", many) }), 40, 21, .{}));
+    // Statistics are taken only from a dictionary that kept them. The second
+    // is coded with them either way.
+    for ([_]u16{ 0x200, 0 }) |keep| {
+        @memset(&states, 0);
+        const one = try directDictionary(a, keep, &.{.{ .height = 9, .symbols = symbols[0..1] }}, &.{ 0, 1 }, 1, &states);
+        const two = try directDictionary(a, 0x100, &.{.{ .height = 9, .symbols = symbols[0..1] }}, &.{ 1, 1 }, 1, &states);
+        const result = jbig2.decode(a, "", try stream(a, &.{ page, try segment(a, 1, 0, 1, "", one), try segment(a, 2, 0, 1, &.{1}, two) }), 40, 21, .{});
+        if (keep != 0) {
+            _ = try result;
+        } else try testing.expectError(error.BadData, result);
+    }
+    // A region of no page, whose symbols are of no page.
+    @memset(&states, 0);
+    const global = try segment(a, 1, 0, 0, "", try directDictionary(a, 0, &.{.{ .height = 9, .symbols = symbols[0..1] }}, &.{ 0, 1 }, 1, &states));
+    const one_instance = (try textData(a, .{ .width = 40, .height = 21 }, symbols[0..1], &.{.{ .step = 3, .instances = &.{.{ .id = 0, .s = 4 }} }})).data;
+    _ = try jbig2.decode(a, global, try stream(a, &.{ page, try segment(a, 2, 6, 1, &.{1}, one_instance) }), 40, 21, .{});
+    try testing.expectError(error.BadData, jbig2.decode(a, global, try stream(a, &.{ page, try segment(a, 2, 6, 0, &.{1}, one_instance) }), 40, 21, .{}));
+
+    // The bit that says an instance is refined is 0 or 1.
+    var text: std.ArrayList(u8) = .empty;
+    for ([_]u32{ 40, 21, 0, 0 }) |v| try int(a, &text, u32, v);
+    try text.appendSlice(a, &.{ 4, 0x80, 0x12 });
+    try int(a, &text, u32, 1);
+    var e = try Encoder.init(a);
+    var coders: Coders = .{};
+    try coders.dt.put(&e, 0);
+    try coders.dt.put(&e, 0);
+    try coders.fs.put(&e, 0);
+    try putId(&e, &coders.ids, 2, 0);
+    try coders.ri.put(&e, 2);
+    try coders.ds.put(&e, null);
+    try text.appendSlice(a, try e.finish());
+    try testing.expectError(error.BadData, jbig2.decode(a, "", try stream(a, &.{ page, four, try segment(a, 2, 6, 1, &.{1}, text.items) }), 40, 21, .{}));
+
+    // Strips that walk further than any page: each step is the largest.
+    var walk: std.ArrayList(Strip) = .empty;
+    for (0..40) |_| try walk.append(a, .{ .step = 0xFFFF_FFFF, .instances = &.{.{ .id = 2, .s = 0 }} });
+    const far = try textData(a, .{ .width = 40, .height = 21, .log_strips = 3 }, symbols, walk.items);
+    try testing.expectError(error.BadData, jbig2.decode(a, "", try stream(a, &.{ page, four, try segment(a, 2, 6, 1, &.{1}, far.data) }), 40, 21, .{}));
+}
+
+/// One dictionary of one symbol, made by refining the first of `fourSymbols`.
+fn refinedDictionary(a: Allocator, flags: u16, id: u32, picture: Picture, reference: Picture, refinement: []arith.State) ![]const u8 {
+    var data = try dictionaryHeader(a, 2 | flags, .{}, 1, 1);
+    var e = try Encoder.init(a);
+    var coders: Coders = .{};
+    @memcpy(&coders.refinement, refinement);
+    try coders.height.put(&e, picture.height);
+    try coders.width.put(&e, picture.width);
+    try coders.count.put(&e, 1);
+    // Four imported and one new: 3 bits.
+    try putId(&e, &coders.ids, 3, id);
+    try coders.rdx.put(&e, 0);
+    try coders.rdy.put(&e, 0);
+    try putRefinement(&e, &coders.refinement, .{}, picture, reference, 0, 0);
+    try coders.width.put(&e, null);
+    try coders.run.put(&e, 4);
+    try coders.run.put(&e, 1);
+    try data.appendSlice(a, try e.finish());
+    @memcpy(refinement, &coders.refinement);
+    return data.items;
+}
+
+test "statistics of refinement are passed on too, and refined symbols are checked" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const symbols = try fourSymbols(a);
+    const picture = try shape(a, 24, 16, 51);
+    var refinement: [1 << 13]arith.State = @splat(0);
+    // Refers to the four, then to the first of these two, which keeps what it
+    // learnt. The imports of the second are the first's export alone.
+    const one = try refinedDictionary(a, 0x200, 3, picture, symbols[3], &refinement);
+    var data = try dictionaryHeader(a, 2 | 0x100, .{}, 1, 1);
+    var e = try Encoder.init(a);
+    var coders: Coders = .{};
+    @memcpy(&coders.refinement, &refinement);
+    try coders.height.put(&e, 16);
+    try coders.width.put(&e, 24);
+    try coders.count.put(&e, 1);
+    try putId(&e, &coders.ids, 1, 0);
+    try coders.rdx.put(&e, 0);
+    try coders.rdy.put(&e, 0);
+    try putRefinement(&e, &coders.refinement, .{}, picture, picture, 0, 0);
+    try coders.width.put(&e, null);
+    try coders.run.put(&e, 1);
+    try coders.run.put(&e, 1);
+    try data.appendSlice(a, try e.finish());
+    const shown = try showAll(a, 4, &.{3}, &.{picture});
+    const bytes = try stream(a, &.{
+        try pageInfo(a, shown.expected.width, shown.expected.height, 0),
+        try fourDictionary(a),
+        try segment(a, 2, 0, 1, &.{1}, one),
+        try segment(a, 3, 0, 1, &.{2}, data.items),
+        shown.data,
+    });
+    try expectImage(a, bytes, shown.expected);
+
+    // A symbol that is not made yet: the fifth ID, of four.
+    @memset(&refinement, 0);
+    const early = try refinedDictionary(a, 0, 4, picture, symbols[3], &refinement);
+    const bad = try stream(a, &.{ try pageInfo(a, 40, 21, 0), try fourDictionary(a), try segment(a, 2, 0, 1, &.{1}, early) });
+    try testing.expectError(error.BadData, jbig2.decode(a, "", bad, 40, 21, .{}));
+}
+
+/// The least `max_work` with which `bytes` decode.
+fn leastWork(a: Allocator, bytes: []const u8, width: u32, height: u32) !u64 {
+    var low: u64 = 0;
+    var high: u64 = 1 << 24;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (jbig2.decode(a, "", bytes, width, height, .{ .max_work = middle })) |_| {
+            high = middle;
+        } else |err| {
+            try testing.expectEqual(error.TooLarge, err);
+            low = middle + 1;
+        }
+    }
+    return low;
+}
+
+test "what each step of decoding costs" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const picture = try Picture.init(a, 8, 8, checks);
+    // The page; a generic region with its statistics, and drawn; a refinement
+    // of the page with its own, and drawn.
+    const refined = try stream(a, &.{
+        try pageInfo(a, 8, 8, 0),
+        try region(a, 1, picture, .{}),
+        try segment(a, 2, 42, 1, "", try refinementData(a, 8, 8, .{ .operator = 4 }, .{}, picture, picture)),
+    });
+    try testing.expectEqual(64 + (64 + (1 << 16) + 64) + (64 + (1 << 13) + 16 + 64), try leastWork(a, refined, 8, 8));
+
+    // The page; a dictionary with its statistics, one class, one symbol of 45
+    // pixels and two runs.
+    var states: [1 << 16]arith.State = @splat(0);
+    const symbols = try fourSymbols(a);
+    const dictionary = try segment(a, 1, 0, 1, "", try directDictionary(a, 0, &.{.{ .height = 9, .symbols = symbols[0..1] }}, &.{ 0, 1 }, 1, &states));
+    const defined = 64 + (1 << 16) + (1 << 13) + 16 + (45 + 16) + 2 * 16;
+    try testing.expectEqual(defined, try leastWork(a, try stream(a, &.{ try pageInfo(a, 8, 8, 0), dictionary }), 8, 8));
+
+    // And a text region: its pixels, contexts and the import, an instance
+    // that draws 5 by 8 of its pixels, a refined one of 6 by 7 that draws 3
+    // by 7, and the region drawn.
+    const built = try textData(a, .{ .width = 8, .height = 8, .refine = true }, symbols[0..1], &.{.{ .step = 0, .instances = &.{
+        .{ .id = 0, .s = 0 },
+        .{ .id = 0, .s = 1, .refined = .{ .picture = try shape(a, 6, 7, 5) } },
+    } }});
+    const text = try stream(a, &.{ try pageInfo(a, 8, 8, 0), dictionary, try segment(a, 2, 6, 1, &.{1}, built.data) });
+    try testing.expectEqual(defined + 1 + (64 + 1 + (1 << 13)) + (16 + 40) + (16 + 42 + 21) + 64, try leastWork(a, text, 8, 8));
+}
+
+test "limits on the pixels of each kind of region, and on symbols referred to" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const page = try pageInfo(a, 8, 8, 0);
+    const symbols = try fourSymbols(a);
+    var states: [1 << 16]arith.State = @splat(0);
+    const dictionary = try segment(a, 1, 0, 1, "", try directDictionary(a, 0, &.{.{ .height = 9, .symbols = symbols[0..1] }}, &.{ 0, 1 }, 1, &states));
+    const limits: jbig2.Limits = .{ .max_pixels = 64 };
+    // A refinement, before it is seen not to be on the page.
+    const picture = try Picture.init(a, 8, 8, checks);
+    var data = try a.dupe(u8, try refinementData(a, 8, 8, .{ .operator = 4 }, .{}, picture, picture));
+    data[3] = 9;
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", try stream(a, &.{ page, try segment(a, 1, 42, 1, "", data) }), 8, 8, limits));
+    // A text region, and a refined instance in one, with the one symbol's 45.
+    const wide = try textData(a, .{ .width = 9, .height = 8 }, symbols[0..1], &.{});
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", try stream(a, &.{ page, dictionary, try segment(a, 2, 6, 1, &.{1}, wide.data) }), 8, 8, limits));
+    for ([_]u32{ 8, 9 }) |side| {
+        const built = try textData(a, .{ .width = 8, .height = 8, .refine = true }, symbols[0..1], &.{.{ .step = 0, .instances = &.{
+            .{ .id = 0, .s = 0, .refined = .{ .picture = try shape(a, side, 8, 5) } },
+        } }});
+        const result = jbig2.decode(a, "", try stream(a, &.{ page, dictionary, try segment(a, 2, 6, 1, &.{1}, built.data) }), 8, 8, limits);
+        if (side == 8) {
+            _ = try result;
+        } else try testing.expectError(error.TooLarge, result);
+    }
+    // Two dictionaries referred to, of more symbols together than allowed.
+    @memset(&states, 0);
+    const other = try segment(a, 2, 0, 1, "", try directDictionary(a, 0, &.{.{ .height = 9, .symbols = symbols[0..1] }}, &.{ 0, 1 }, 1, &states));
+    const both = try textData(a, .{ .width = 8, .height = 8 }, symbols[0..2], &.{});
+    const bytes = try stream(a, &.{ page, dictionary, other, try segment(a, 3, 6, 1, &.{ 1, 2 }, both.data) });
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", bytes, 8, 8, .{ .max_symbols = 1 }));
 }
 
 test "changed and cut streams are decoded or refused, without harm" {
@@ -612,5 +1584,30 @@ test "changed and cut streams are decoded or refused, without harm" {
         const length = if (r.uintLessThan(u8, 4) == 0) r.uintLessThan(usize, data.len) else data.len;
         _ = jbig2.decode(arena.allocator(), data[0..r.uintLessThan(usize, 8)], data[0..length], 157, 93, limits) catch {};
         _ = jbig2.decode(arena.allocator(), "", data[0..length], 157, 93, limits) catch {};
+    }
+}
+
+test "changed symbol and refinement streams are decoded or refused, without harm" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var random = std.Random.DefaultPrng.init(0x7412);
+    const r = random.random();
+    const limits: jbig2.Limits = .{ .max_pixels = 1 << 18, .max_work = 1 << 20, .max_symbols = 1 << 10 };
+    const seeds = [_][2][]const u8{
+        .{ annex_h_globals, annex_h_page },
+        .{ @embedFile("jbig2/symbols.jb2"), @embedFile("jbig2/text.jb2") },
+    };
+    for (0..3000) |i| {
+        _ = arena.reset(.retain_capacity);
+        var parts = [2][]u8{
+            try arena.allocator().dupe(u8, seeds[i % 2][0]),
+            try arena.allocator().dupe(u8, seeds[i % 2][1]),
+        };
+        for (0..1 + r.uintLessThan(usize, 3)) |_| {
+            const part = &parts[r.uintLessThan(usize, 2)];
+            const at = r.uintLessThan(usize, part.len);
+            part.*[at] = if (r.boolean()) r.int(u8) else part.*[at] ^ (@as(u8, 1) << r.int(u3));
+        }
+        _ = jbig2.decode(arena.allocator(), parts[0], parts[1], 37, 8, limits) catch {};
     }
 }

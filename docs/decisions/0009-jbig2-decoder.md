@@ -123,22 +123,56 @@ decided again when steps 1 to 3 are done.
 3. Keep ITU's package out of the repository and use it only locally for conformance
    tests? (Proposed: yes.)
 
-## Progress
+## As built (2026-11-29): steps 1 to 3
 
-**Step 1 is built** (2026-11-29): `src/jbig2.zig` and `src/jbig2_arith.zig`: segment
-headers, page information, extensions, the arithmetic decoder and generic regions by
-every template. `image.decode` does not call it yet: that comes with step 2, since few
-files can be decoded before then.
+`src/jbig2.zig` and `src/jbig2_arith.zig`, and `image.decode` uses them. The decoder is
+written from the text of T.88; neither ITU's sample software nor another decoder's source
+was read.
 
-- The arithmetic decoder gives the test sequence of H.2.
-- Of ITU's 10 conformance streams, the one that needs no more than step 1
-  (`F01_200_TT10`) decodes identically to its bitmap. The other nine are refused as
-  unsupported.
-- Two streams from `jbig2enc`, with and without typical prediction, decode to the bitmap
-  they were made from. Templates 1 to 3 and moved adaptive pixels are tested with the
-  tests' own encoder, which writes H.2 too, and its own description of the templates.
-  **So for those, no outside data has been decoded yet.**
-- Each safeguard was removed in turn: a test fails for each but one. Without the check
-  that returns early for a region of no pixels, the tests still pass, taking a minute
-  longer in Debug: such a region can have 4,294,967,295 rows.
-- 2.1 million changed and cut streams, in ReleaseSafe: no crash.
+- **The sense of the bits:** ISO 32000-1 7.4.7 does not say it. A sample is 0 where
+  JBIG2 says 1 (black), as Poppler has it; rendering confirmed black text.
+- `DisplayList.omissions.jbig2` is no longer set: the interpreter does not decode, and a
+  flag for any JBIG2 image would now mislead.
+- A page marked as possibly coloured is `Unsupported`, even without a coloured segment.
+- Unsupported data, in a mask too, goes to the caller's codec.
+
+### Checked
+
+- **The standard's own data:** the arithmetic decoder's test sequence (H.2), and page 3
+  of the example datastream (H.1: refinement, aggregation, a refined instance), whose
+  bytes the tests quote. Poppler decodes that page to the same bytes.
+- **Another encoder:** streams from `jbig2enc`: generic regions, with and without
+  typical prediction, back to the bitmap they came from; symbols and text, to the bytes
+  Poppler decodes them to (`jbig2enc`'s symbol coding is lossy).
+- **The tests' own encoder,** with its own description of the templates and of where text
+  instances go: templates 1 to 3, moved adaptive pixels, every corner, turned text,
+  strips, operators, retained statistics, refinement in both templates. For what only
+  this reaches, no outside data has been decoded.
+- **The books:** the sample described above, at most 10 pages of each file, compared with
+  Poppler image by image. Of 3,490 JBIG2 images, **3,460 are the same pixels and none
+  differs** (691 with every bit turned, where `pdfimages` writes them so; presumably
+  stencil masks, which was not confirmed). 20 are refused as unsupported (halftones, one
+  file). **10 are refused as too large** (one file): its globals hold 576 dictionaries
+  with about 957,000 symbols, which one image has decoded whole. With the limits raised
+  it matches Poppler, after 1.3 billion units of work and 2.0 GB of memory.
+- **ITU's conformance streams** (run locally, not committed): `F01_200_TT10` is
+  identical. TT1, TT2 and `F01_200_TT9` need Huffman or MMR coding, and TT8 sets the
+  colour flag of its page: unsupported. **TT3 to TT7 give `BadData`.** Poppler 26.01
+  fails on TT3 to TT8, reading too many exported symbols from a dictionary, and MuPDF
+  1.27 warns the same on TT3 and TT4 (the others were not tried with it). Why the
+  streams fail is not known.
+- Each safeguard was removed in turn: a test fails for each, with three exceptions that
+  show in time only. Without the early return for a region of no pixels the tests take a
+  minute longer; without the cost of a class of heights or of an export run they do not
+  end. Two checks that others made redundant were removed.
+- About 4 million changed and cut streams in ReleaseSafe on the finished decoder (and 2
+  million on step 1 alone): no crash.
+
+### Open
+
+- **The limits and shared globals.** To decode files like the one above would take
+  higher limits for work and symbol pixels, and some 2 GB for one image. Storing symbols
+  as packed bits would cut the memory, perhaps to a few hundred MB; the work stays, for
+  every page, unless a caller can keep decoded globals. A decision for the maintainer.
+- **Step 4** (Huffman, MMR, halftones): to be decided, as agreed. The sample shows one
+  file of 255 that needs any of it.

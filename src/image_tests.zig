@@ -20,7 +20,13 @@ fn decodeFirst(a: Allocator, objs: []const []const u8, fill: []const u8) !pdf.im
     for (r.list.commands) |c| if (c == .image) {
         const res = try pdf.image.decode(&r.doc, a, c.image);
         switch (res) {
-            .pixels => |p| return .{ .width = p.width, .height = p.height, .rgba = try a.dupe(u8, p.rgba) },
+            .pixels => |p| return .{
+                .width = p.width,
+                .height = p.height,
+                .rgba = try a.dupe(u8, p.rgba),
+                // The codec's name is all that outlives the document.
+                .pending_mask = if (p.pending_mask) |mask| .{ .codec = .{ .name = try a.dupe(u8, mask.codec.name), .data = "", .parms = .{} }, .dict = .{} } else null,
+            },
             .codec => return error.TestUnexpectedResult,
         }
     };
@@ -427,4 +433,102 @@ test "ICCBased follows /N, and masks given as streams apply, inverted ones too" 
     }, "");
     try testing.expectEqual(@as(u8, 255), soft.rgba[3]);
     try testing.expectEqual(@as(u8, 255 - 0x40), soft.rgba[7]);
+}
+
+/// The result of decoding the first image of a page that shows object 5.
+fn jbig2Result(a: Allocator, objects: []const []const u8) !pdf.image.Result {
+    const bytes = try it.page(a, "q 10 0 0 10 0 0 cm /Im0 Do Q", "/XObject << /Im0 5 0 R >>", objects, "");
+    const r = try it.render(bytes);
+    defer it.done(r);
+    for (r.list.commands) |c| if (c == .image) {
+        return switch (try pdf.image.decode(&r.doc, a, c.image)) {
+            .pixels => |p| .{ .pixels = .{ .width = p.width, .height = p.height, .rgba = try a.dupe(u8, p.rgba) } },
+            .codec => |codec| .{ .codec = .{ .name = try a.dupe(u8, codec.name), .data = try a.dupe(u8, codec.data), .parms = .{} } },
+        };
+    };
+    return error.TestUnexpectedResult;
+}
+
+fn streamBody(a: Allocator, data: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "<< /Length {d} >>\nstream\n{s}\nendstream", .{ data.len, data });
+}
+
+const jbig2_image = "/Width 611 /Height 237 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 6 0 R >>";
+
+test "a JBIG2 image with globals is decoded, black where JBIG2 says 1" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = @embedFile("jbig2/text.jb2");
+    const globals = try streamBody(a, @embedFile("jbig2/symbols.jb2"));
+    // Poppler's bitmap of the same data, in which 1 is black.
+    const reference = @embedFile("jbig2/text_poppler.pbm")["P4\n611 237\n".len..];
+    for ([_]bool{ false, true }) |inverted| {
+        // JBIG2 gives one bit for each pixel, whatever the dictionary says.
+        const dict = if (inverted) jbig2_image ++ " /Decode [1 0]" else "/Width 611 /Height 237 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 6 0 R >>";
+        const result = try jbig2Result(a, &.{ try imageBody(a, dict, text), globals });
+        const px = result.pixels;
+        try testing.expectEqual(@as(u32, 611), px.width);
+        for (0..237) |y| for (0..611) |x| {
+            const black = reference[y * 77 + x / 8] >> @intCast(7 - x % 8) & 1 != 0;
+            try testing.expectEqual(@as(u8, if (black != inverted) 0 else 255), px.rgba[(y * 611 + x) * 4]);
+        };
+    }
+}
+
+test "JBIG2 that cannot be decoded goes to the caller, or is an error" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const globals = try streamBody(a, @embedFile("jbig2/symbols.jb2"));
+    // A segment of custom tables, which the decoder lacks.
+    const tables = "\x00\x00\x00\x09\x35\x00\x01\x00\x00\x00\x00";
+    const unsupported = try jbig2Result(a, &.{ try imageBody(a, jbig2_image, tables), globals });
+    try testing.expectEqualStrings("JBIG2Decode", unsupported.codec.name);
+    try testing.expectEqualStrings(tables, unsupported.codec.data);
+    // In the globals just the same.
+    const lacking = try jbig2Result(a, &.{ try imageBody(a, jbig2_image, @embedFile("jbig2/text.jb2")), try streamBody(a, "\x00\x00\x00\x00\x35\x00\x00\x00\x00\x00\x00") });
+    try testing.expectEqualStrings("JBIG2Decode", lacking.codec.name);
+
+    try testing.expectError(error.BadImage, jbig2Result(a, &.{try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", "x")}));
+    // Without its globals, and with globals that are no stream, or still coded.
+    try testing.expectError(error.BadImage, jbig2Result(a, &.{try imageBody(a, "/Width 611 /Height 237 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode", @embedFile("jbig2/text.jb2"))}));
+    try testing.expectError(error.BadImage, jbig2Result(a, &.{ try imageBody(a, jbig2_image, @embedFile("jbig2/text.jb2")), "(symbols)" }));
+    // The globals' own bytes, said to need a further codec.
+    const coded = try std.fmt.allocPrint(a, "<< /Filter /DCTDecode /Length {d} >>\nstream\n{s}\nendstream", .{ @embedFile("jbig2/symbols.jb2").len, @embedFile("jbig2/symbols.jb2") });
+    try testing.expectError(error.BadImage, jbig2Result(a, &.{ try imageBody(a, jbig2_image, @embedFile("jbig2/text.jb2")), coded }));
+    // A page larger than any image may be.
+    const huge = "\x00\x00\x00\x00\x30\x00\x01\x00\x00\x00\x13\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+    try testing.expectError(error.TooBig, jbig2Result(a, &.{try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", huge)}));
+}
+
+test "a JBIG2 stencil mask is applied, and one that cannot be decoded is left to the caller" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A JBIG2 page of 4 by 2 for a mask of 8 by 2. The page is black or white,
+    // and so is what lies outside it. JBIG2's black paints.
+    const base = "/Width 8 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask 6 0 R";
+    for ([_]struct { u8, u8 }{ .{ 4, 255 }, .{ 0, 0 } }) |case| {
+        const information = try std.fmt.allocPrint(a, "\x00\x00\x00\x00\x30\x00\x01\x00\x00\x00\x13\x00\x00\x00\x04\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00{c}\x00\x00", .{case[0]});
+        const px = try decodeFirst(a, &.{
+            try imageBody(a, base, "0123456789abcdef"),
+            try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", information),
+        }, "");
+        for (0..16) |i| try testing.expectEqual(case[1], px.rgba[i * 4 + 3]);
+    }
+
+    const tables = "\x00\x00\x00\x00\x35\x00\x01\x00\x00\x00\x00";
+    const waiting = try decodeFirst(a, &.{
+        try imageBody(a, base, "0123456789abcdef"),
+        try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", tables),
+    }, "");
+    try testing.expectEqualStrings("JBIG2Decode", waiting.pending_mask.?.codec.name);
+    // A damaged mask is left out.
+    const opaque_ = try decodeFirst(a, &.{
+        try imageBody(a, base, "0123456789abcdef"),
+        try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", "x"),
+    }, "");
+    try testing.expect(opaque_.pending_mask == null);
+    for (0..16) |i| try testing.expectEqual(@as(u8, 255), opaque_.rgba[i * 4 + 3]);
 }

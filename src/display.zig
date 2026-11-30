@@ -248,7 +248,8 @@ pub const Omissions = packed struct(u16) {
     text_clip: bool = false,
     /// A visible annotation or form field without an appearance: not drawn.
     no_appearance: bool = false,
-    /// A JBIG2 image, which the library cannot decode.
+    /// **No longer set,** and kept so that code naming it still builds.
+    /// `image.decode` reads most JBIG2; its result says when it cannot.
     jbig2: bool = false,
     /// Characters for which no Unicode text is known: they cannot be searched.
     no_unicode: bool = false,

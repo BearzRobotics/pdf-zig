@@ -32,6 +32,7 @@
 | `write.zig`, `annot.zig`, `outline.zig`, `form.zig` | Changes to a file, appended to it |
 | `compose.zig`, `compose_form.zig`, `compose_outline.zig`, `compose_pack.zig` | A new document from blank pages and pages of other documents: forms, bookmarks, and the compact output |
 | `image.zig` | Image samples to RGBA; masks; hand-off to a JPEG/JPX codec |
+| `jbig2.zig`, `jbig2_arith.zig` | JBIG2 decoding (ITU-T T.88): arithmetic coding only (decision 0009) |
 | `ccitt.zig` | CCITT fax decoding (T.4, T.6), used for images and their masks |
 | `spans.zig` | Overlapping ranges (CMaps, CID widths) made disjoint, later definitions winning |
 
@@ -293,6 +294,23 @@ the time it is judged at, which gives its revocation, and at its token's own tim
 32 document and 8 signature time stamps are looked at, and each document one means
 hashing the bytes it covers.
 
+## JBIG2
+
+`jbig2.decode` takes the globals and one image's data, as PDF holds them, and gives packed
+bits (1 is black, JBIG2's sense; `image.decode` turns them to PDF's). It depends only on
+an allocator and `jbig2.Limits`.
+
+- **Hostile input:** every size and count is checked before memory is asked for; segments
+  refer only to earlier ones; nothing recurses on what the file says; and **work is
+  counted** (pixels decoded and combined, and a charge for each symbol, instance, class of
+  heights, export run and set of statistics), since a few bytes can ask for any amount.
+  Safety checks stay on in every build mode.
+- **Memory:** one byte for each pixel, and symbols are kept. Some books share one set of
+  symbols between all their pages, which each image then decodes whole: such a file can
+  exceed the default limits (`TooLarge`).
+- **Errors:** `Unsupported` for what is not built, so that a caller's codec can take
+  over; `BadData` for broken rules.
+
 ## Signing
 
 `sign.sign` writes the file followed by an incremental update that signs it (ISO 32000-1
@@ -433,9 +451,11 @@ smaller raised or lowered pieces join the nearest one within half a font size.
 - Vertical writing (`WMode 1`) is read horizontally; predefined CMaps other than
   Identity are treated as the identity (CIDs equal codes), so CJK text without
   `/ToUnicode` has no Unicode.
-- Image codecs: DCT, JPX and JBIG2 data is not decoded (`image.decode` returns it with the
+- Image codecs: DCT and JPX data is not decoded (`image.decode` returns it with the
   codec name, for the viewer to decode and pass to `image.fromSamples`; a mask in one of
-  them is reported as `Pixels.pending_mask`). JBIG2 has no decoder.
+  them is reported as `Pixels.pending_mask`). Of JBIG2, Huffman and MMR coding, halftones,
+  colour and the template of 12 adaptive pixels are not decoded, and are handed on the
+  same way.
 - Text clipping modes (4 to 7) and `d1` colour suppression in Type 3 glyphs.
 - Symbol and ZapfDingbats built-in encodings and widths (a typical width is used);
   MacExpertEncoding; `a_b` ligature glyph names.

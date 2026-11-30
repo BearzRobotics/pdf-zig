@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
-//! The arithmetic decoder of JBIG2 (ITU-T T.88 (08/2018), annex E).
+//! The arithmetic decoder of JBIG2 (ITU-T T.88 (08/2018), annex E) and its
+//! integer decoding procedures (annex A).
 
 const std = @import("std");
 
@@ -111,6 +112,42 @@ pub const Decoder = struct {
         return out;
     }
 };
+
+/// The contexts of one integer decoding procedure (`IAx`).
+pub const Integers = struct {
+    states: [512]State = @splat(0),
+
+    /// A value, or null for OOB (A.2).
+    pub fn decode(self: *Integers, decoder: *Decoder) ?i64 {
+        var previous: u32 = 1;
+        const negative = self.bit(decoder, &previous) == 1;
+        // How many 1 bits lead says how long the value is and where its
+        // range starts (table A.1).
+        var class: usize = 0;
+        while (class < 5 and self.bit(decoder, &previous) == 1) class += 1;
+        const lengths = [6]u6{ 2, 4, 6, 8, 12, 32 };
+        const bases = [6]i64{ 0, 4, 20, 84, 340, 4436 };
+        var value: i64 = 0;
+        for (0..lengths[class]) |_| value = (value << 1) | self.bit(decoder, &previous);
+        value += bases[class];
+        if (!negative) return value;
+        return if (value == 0) null else -value;
+    }
+
+    fn bit(self: *Integers, decoder: *Decoder, previous: *u32) u1 {
+        const out = decoder.decode(&self.states[previous.*]);
+        const next = (previous.* << 1) | out;
+        previous.* = if (previous.* < 256) next else (next & 511) | 256;
+        return out;
+    }
+};
+
+/// A symbol ID of `length` bits (IAID, A.3). `states` has `1 << length`.
+pub fn symbolId(decoder: *Decoder, states: []State, length: u5) u32 {
+    var previous: u32 = 1;
+    for (0..length) |_| previous = (previous << 1) | decoder.decode(&states[previous]);
+    return previous - (@as(u32, 1) << length);
+}
 
 test "the test sequence for the arithmetic decoder (H.2)" {
     const coded = [_]u8{

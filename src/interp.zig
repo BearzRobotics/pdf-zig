@@ -1104,15 +1104,6 @@ const Run = struct {
     /// Records what about image `st` cannot be passed on or decoded.
     fn noteImage(self: *Run, st: object.Stream) void {
         const doc_ = self.doc();
-        if (doc_.get(st.dict, "Filter")) |filter| {
-            const names: []const Object = switch (filter) {
-                .array => |arr| arr,
-                else => &.{filter},
-            };
-            for (names) |item| {
-                if (std.mem.eql(u8, doc_.resolve(item).asName() orelse "", "JBIG2Decode")) self.r.omissions.jbig2 = true;
-            }
-        }
         if (doc_.get(st.dict, "SMask")) |mask| if (mask.asDict()) |d| {
             if (d.has("Matte")) self.r.omissions.matte = true;
         };

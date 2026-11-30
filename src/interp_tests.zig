@@ -976,7 +976,8 @@ test "a display list says what it leaves out or approximates" {
         .{ "/F Do", "/XObject << /F 5 0 R >>", &.{group}, "", .{} },
         .{ "/G gs /F Do", "/ExtGState << /G << /ca 0.5 >> >> /XObject << /F 5 0 R >>", &.{group}, "", .{ .group = true } },
         .{ "BT /F1 9 Tf 7 Tr (A) Tj ET", helv, &.{helv_obj}, "", .{ .text_clip = true } },
-        .{ "/I Do", "/XObject << /I 5 0 R >>", &.{jbig2}, "", .{ .jbig2 = true } },
+        // JBIG2 is decoded with the image, which says when it cannot be.
+        .{ "/I Do", "/XObject << /I 5 0 R >>", &.{jbig2}, "", .{} },
         .{ "/I Do", "/XObject << /I 5 0 R >>", &.{ matte, soft }, "", .{ .matte = true } },
         .{ "", "", &.{}, "/Annots [<< /Subtype /Widget /Rect [1 1 9 9] >>]", .{ .no_appearance = true } },
         // Links have nothing to show, and hidden or empty ones are not missed.

@@ -4,9 +4,17 @@
 
 ### New
 
-- New module `jbig2`, a JBIG2 decoder being built (decision 0009). So far it decodes only
-  generic regions with arithmetic coding, and says `error.Unsupported` for the rest.
-  **`image.decode` does not use it yet.**
+- New module `jbig2`: a JBIG2 decoder (decision 0009) for arithmetic coding: generic and
+  refinement regions, symbol dictionaries and text regions.
+
+### Changed behaviour
+
+- **`image.decode` now decodes JBIG2** and returns pixels, where it returned `.codec`
+  before. JBIG2 that uses Huffman or MMR coding, halftones, colour or the template of 12
+  adaptive pixels still returns `.codec`. Damaged data gives `error.BadImage`, and data
+  past a limit `error.TooBig`, **even where another decoder would manage it.** JBIG2
+  masks are applied the same way.
+- `DisplayList.omissions.jbig2` is no longer set. The field is still there.
 
 ## 0.8.0 (2026-11-29)
 

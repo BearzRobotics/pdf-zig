@@ -87,7 +87,7 @@ The viewer needs to add these. None needs new drawing code.
 | (0.5.0) **Add:** stamps | `draw.Canvas` sized with `page.displaySize()`, `draw.Stamp.place(page, &canvas, .over or .under)`, then `finish` before `upd.write` | Watermarks and page numbers. For OCR results, one invisible `textWith` per word with `fit_width` (for text beyond WinAnsi, an embedded font that has the characters (0.6.0); right-to-left and shaped scripts still need OCRmyPDF). `.under` is hidden on scans. Handle `draw.StampError` |
 | (0.6.0) **Add:** forms and text boxes in any left-to-right script | `form.setTextWith`, `setChoicesWith`, `resetWith`, `annot.addFreeTextWith`, `setContentsWith` with a `form.Typeface` (`truetype.Font` and one `draw.Embedder` per update; call `finish` before `upd.write`) | When what the user types is not all in WinAnsi (`draw.Font.covers` on a built-in font says), fill with a font that has it (`.covers` again); the viewer chooses the font. Handle `MissingGlyph`, `FontNotForForms`, `BadFont`, and `write.Error.UnfinishedFonts`. Editing a text box made this way needs the typeface again |
 | (0.6.0) Text in any left-to-right script on drawn pages and stamps | `truetype.Font.init`, then `draw.Font{ .embedded = &font }` | Offer a TrueType font where text goes beyond Western European (`font.covers`). For OCR text layers in those scripts, a font that has the characters is needed. `compose.Error` and `draw.StampError` have the new `BadFont` |
-| (0.5.0) Say why a page may look wrong | `DisplayList.omissions`: a flag for each thing left out or approximated | Name the ones that change what is seen (`soft_mask`, `group`, `shading`, `no_appearance`, `jbig2`, `text_clip`) in the notice. `no_unicode` only affects search and copy |
+| (0.5.0) Say why a page may look wrong | `DisplayList.omissions`: a flag for each thing left out or approximated | Name the ones that change what is seen (`soft_mask`, `group`, `shading`, `no_appearance`, `text_clip`) in the notice (`jbig2` is set only up to 0.8.0; see below). `no_unicode` only affects search and copy |
 | Clickable links | `link.list(arena, &doc, list, page)`: rectangle in user space, and a page, a URI, a named action or `unsupported` | Hit-test with the inverse of `baseMatrix`, as annotations are. **A URI is untrusted:** open only schemes you choose (`http`, `https`, `mailto`), show the address, and ask first. Never run `file:` or anything else |
 | Extract, delete, reorder, merge, split, rotate pages | `compose.Builder` | See below |
 
@@ -202,12 +202,21 @@ Rules for the interface:
   user agrees that the new file will have **no password**.
 - Form fields from merged files may be renamed (`name_2`).
 
-### JBIG2
+### JBIG2 (after 0.8.0, not yet released)
 
-A survey found JBIG2 images in 13% of a sample of books. pdf-zig does not decode them
-yet (`docs/ROADMAP.md`, stage 4). `src/pdfrender/render.zig` read `/JBIG2Globals` at
-`161b555`, so the viewer may handle them already: check with a scanned file, and keep
-whatever it does until pdf-zig can decode them.
+pdf-zig now decodes most JBIG2 itself. **`image.decode` returns pixels for it**, where
+it returned `.codec` before. What to check in the viewer:
+
+- It still returns `.codec` (name `JBIG2Decode`) for Huffman or MMR coding, halftones,
+  colour and one rare template. Keep whatever `src/pdfrender/render.zig` does for that
+  (it read `/JBIG2Globals` at `161b555`).
+- `error.BadImage` and `error.TooBig` now come for JBIG2 too, and the viewer gets no
+  data to try itself. Show that the image could not be drawn. If a file that the viewer
+  used to show gives `TooBig` (a book that shares one huge set of symbols between its
+  pages can), report it to pdf-zig.
+- Decoding takes time and memory: not on the UI thread.
+- `DisplayList.omissions.jbig2` is no longer set. Remove any notice that rests on it.
+- Pending masks (`Pixels.pending_mask`) now come for JBIG2 only in the cases above.
 
 ## 4. Display list changes: drawing work
 
@@ -246,7 +255,7 @@ work; the viewer will need an interface for each. Details follow here as they ar
 3. **Signatures:** listing is in 0.7.0; checking and signing are in 0.8.0 (section 3).
    **Which certificates to trust is the application's decision.** Never show "valid" for
    anything less than a full check.
-4. **Scans:** JBIG2 decoding is planned inside pdf-zig. JPEG and JPX stay with the
+4. **Scans:** pdf-zig decodes most JBIG2 (section 3, not yet released). JPEG and JPX stay with the
    viewer's codecs.
 
 Later: Chinese, Japanese and Korean character data will be an **optional module** that

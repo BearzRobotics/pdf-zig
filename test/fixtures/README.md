@@ -51,4 +51,6 @@ progressive), `jpeg_gray.jpg` (5 by 7, 60 % gray) and `jpeg_cmyk.jpg` (CMYK, whi
 `draw.Image.fromJpeg` refuses) were drawn and encoded with ImageMagick.
 
 `jbig2/` holds JBIG2 streams made by `jbig2/make.py` with `jbig2enc`, from bitmaps that the
-script draws.
+script draws, and `text_poppler.pbm`, what Poppler decodes the symbol-coded one to
+(`jbig2enc`'s symbol coding is lossy). `src/jbig2_tests.zig` also quotes the bytes of one
+page of the example in annex H of ITU-T T.88.
