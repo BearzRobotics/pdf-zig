@@ -208,3 +208,24 @@ Compared with Poppler, at most 10 pages of each: of 6,588 images, **6,558 are th
 pixels and none differs** (3,779 of them with every bit turned in what `pdfimages`
 writes). 20 are unsupported (halftones, one file) and 10 past the default limits (one
 file). This replaces the numbers under "As built". The decision to put step 4 off stands.
+
+### Speed (2026-12-01)
+
+The scan survey found JBIG2 slow: 85 of 2,000 files had a decode over a second, measured
+in ReleaseSafe with four files at once. Timed one image at a time in ReleaseFast, on 204
+images of 40 sampled files, the slowest was 271 ms (3,585 by 4,664 pixels) and nearly all
+the time was in working out each pixel's context from its neighbours.
+
+- **The change:** where the adaptive pixels are at their nominal places, as nearly always,
+  a context is three runs of pixels from the two rows above and the row itself. Rows from
+  the third on keep them as three windows that take one new pixel at a step. Other
+  adaptive pixels, and the first two rows, use the general code as before. Safety checks
+  are unchanged.
+- **Result:** the three slowest of the 204 went from 271, 193 and 155 ms to 72, 65 and
+  43. The output is the same bytes on all 204 images, and the Poppler comparison and the
+  tests above hold. The tests now move one coordinate of an adaptive pixel at a time.
+- **Tried and dropped:** shifting the arithmetic decoder's registers several bits at a
+  time. It made no measurable difference.
+- **Not done:** a profile of the rest (`perf` is not allowed on the development machine
+  and Valgrind cannot run Zig's allocator there, so time was split by timers); one byte
+  for each pixel is still used.

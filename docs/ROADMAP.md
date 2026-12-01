@@ -135,7 +135,7 @@ reviewed by someone else before they are called ready.
 | Item | Size | Notes |
 |---|---|---|
 | JBIG2 decoding | L | arithmetic coding built; see below |
-| What else the survey finds in scanned files | | measured (below); **decoding speed is open** |
+| What else the survey finds in scanned files | | measured (below); decoding speed improved |
 
 JPEG, JPX and CCITT scans work today (the viewer's codec decodes the first two).
 
@@ -157,7 +157,9 @@ renderer here,** except JBIG2 (decision 0009).
 - 21 files, and 7 more with text, cut scans into pieces.
 - **Speed:** 508 files had a JBIG2 image or mask that took over 250 ms to decode, 85 over
   1 s and 2 over 4 s; CCITT took over 250 ms in 14. Measured in ReleaseSafe with four
-  files at once, so one alone may be faster. **The decoder has not been optimised.**
+  files at once, so one alone may be faster. Timed alone in an optimised build, the
+  slowest of 204 images took 271 ms, and **3.7 times less after the first speed-up**
+  (decision 0009).
 - **A correction:** JBIG2 is in about **30%** of the sample's files, not the 13% of the
   first survey, which did not see masks.
 

@@ -839,6 +839,21 @@ const Generic = struct {
         }
     };
 
+    /// Whether the adaptive pixels are where table 5 puts them.
+    fn nominal(self: Generic) bool {
+        const places = [4][4][2]i8{
+            .{ .{ 3, -1 }, .{ -3, -1 }, .{ 2, -2 }, .{ -2, -2 } },
+            .{ .{ 3, -1 }, .{ 0, 0 }, .{ 0, 0 }, .{ 0, 0 } },
+            .{ .{ 2, -1 }, .{ 0, 0 }, .{ 0, 0 }, .{ 0, 0 } },
+            .{ .{ 2, -1 }, .{ 0, 0 }, .{ 0, 0 }, .{ 0, 0 } },
+        };
+        const count: usize = if (self.template == 0) 4 else 1;
+        for (self.at[0..count], places[self.template][0..count]) |pixel, place| {
+            if (pixel.x != place[0] or pixel.y != place[1]) return false;
+        }
+        return true;
+    }
+
     /// How many contexts the template has.
     fn contexts(self: Generic) u32 {
         return switch (self.template) {
@@ -997,6 +1012,7 @@ fn contextOf(bitmap: Bitmap, params: Generic, x: i64, y: i64) u16 {
 /// The generic region decoding procedure with arithmetic coding (6.2.5).
 /// `bitmap` is all zeros.
 fn decodeGeneric(decoder: *arith.Decoder, states: []arith.State, params: Generic, bitmap: Bitmap) void {
+    const nominal = params.nominal();
     var typical: u1 = 0;
     for (0..bitmap.height) |y| {
         if (params.typical) {
@@ -1007,10 +1023,82 @@ fn decodeGeneric(decoder: *arith.Decoder, states: []arith.State, params: Generic
                 continue;
             }
         }
+        // The first two rows, and any with adaptive pixels elsewhere, are
+        // done pixel by pixel from their definition.
+        if (nominal and y >= 2) {
+            switch (params.template) {
+                inline 0...3 => |t| decodeRowNominal(t, decoder, states, bitmap, y),
+            }
+            continue;
+        }
         for (0..bitmap.width) |x| {
             const context = contextOf(bitmap, params, @intCast(x), @intCast(y));
             bitmap.pixels[y * bitmap.width + x] = decoder.decode(&states[context]);
         }
+    }
+}
+
+/// One row, with the adaptive pixels where they are nominally (table 5). The
+/// context is then three runs of pixels, one from each of the rows `y - 2`,
+/// `y - 1` and `y`, so it is kept as three windows that each take one new
+/// pixel at a step: the same context as `contextOf` makes.
+fn decodeRowNominal(comptime template: u2, decoder: *arith.Decoder, states: []arith.State, bitmap: Bitmap, y: usize) void {
+    // How far each window reaches to the right of the pixel, and how wide it
+    // is: the row two up, the row one up, and this row's earlier pixels.
+    const reach2: usize = switch (template) {
+        0 => 2,
+        1 => 2,
+        2 => 1,
+        3 => 0,
+    };
+    const wide2: u5 = switch (template) {
+        0 => 5,
+        1 => 4,
+        2 => 3,
+        3 => 0,
+    };
+    const reach1: usize = switch (template) {
+        0, 1 => 3,
+        2, 3 => 2,
+    };
+    const wide1: u5 = switch (template) {
+        0 => 7,
+        1 => 6,
+        2 => 5,
+        3 => 6,
+    };
+    const wide0: u5 = switch (template) {
+        0 => 4,
+        1 => 3,
+        2 => 2,
+        3 => 4,
+    };
+    const mask2: u16 = (@as(u16, 1) << wide2) - 1;
+    const mask1: u16 = (@as(u16, 1) << wide1) - 1;
+    const mask0: u16 = (@as(u16, 1) << wide0) - 1;
+
+    const width = bitmap.width;
+    const row = bitmap.pixels[y * width ..][0..width];
+    const above = bitmap.pixels[(y - 1) * width ..][0..width];
+    const above2 = bitmap.pixels[(y - 2) * width ..][0..width];
+    // The pixels to the right of the first, which are in the windows at the
+    // start.
+    var w2: u16 = 0;
+    var w1: u16 = 0;
+    var w0: u16 = 0;
+    for (0..@min(reach2 + 1, width)) |i| w2 |= @as(u16, above2[i]) << @intCast(reach2 - i);
+    for (0..@min(reach1 + 1, width)) |i| w1 |= @as(u16, above[i]) << @intCast(reach1 - i);
+    for (0..width) |x| {
+        const context: u16 = if (template == 3)
+            (w1 << 4) | w0
+        else
+            (w2 << (wide1 + wide0)) | (w1 << wide0) | w0;
+        const bit = decoder.decode(&states[context]);
+        row[x] = bit;
+        const next = x + 1;
+        if (template != 3) w2 = ((w2 << 1) | (if (next + reach2 < width) above2[next + reach2] else 0)) & mask2;
+        w1 = ((w1 << 1) | (if (next + reach1 < width) above[next + reach1] else 0)) & mask1;
+        w0 = ((w0 << 1) | bit) & mask0;
     }
 }
 

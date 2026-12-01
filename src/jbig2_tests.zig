@@ -291,7 +291,15 @@ test "every template, with typical prediction or not, wherever its adaptive pixe
         for (0..4) |t| {
             const template: u2 = @intCast(t);
             for ([_]bool{ false, true }) |typical| {
-                for ([_][]const [2]i8{ nominal[template], moved[0..nominal[template].len], others[0..nominal[template].len] }) |at| {
+                // Only one coordinate of the first adaptive pixel off its place.
+                var only_x: [4][2]i8 = undefined;
+                var only_y: [4][2]i8 = undefined;
+                const used = nominal[template].len;
+                @memcpy(only_x[0..used], nominal[template]);
+                @memcpy(only_y[0..used], nominal[template]);
+                only_x[0][0] += 1;
+                only_y[0][1] -= 1;
+                for ([_][]const [2]i8{ nominal[template], moved[0..nominal[template].len], others[0..nominal[template].len], only_x[0..used], only_y[0..used] }) |at| {
                     const coded = try codeGeneric(a, picture, template, typical, at);
                     const flags = @as(u8, template) << 1 | @as(u8, @intFromBool(typical)) << 3;
                     const bytes = try stream(a, &.{
