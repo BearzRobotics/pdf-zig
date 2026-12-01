@@ -1,7 +1,7 @@
 # 0009: Decoding JBIG2
 
 Status: **accepted** by the maintainer, 2026-11-29 ("yes to all three" of the questions
-at the end). Being built. The maintainer had decided that pdf-zig gets its own decoder
+at the end). Steps 1 to 3 are built and released in 0.9.0. The maintainer had decided that pdf-zig gets its own decoder
 (docs/ROADMAP.md, stage 4); this says how.
 
 ## Problem

@@ -168,7 +168,7 @@ renderer here,** except JBIG2 (decision 0009).
 **Decided (the maintainer, 2026-11-29): pdf-zig gets its own JBIG2 decoder.** The input
 is hostile and the format's decoders have a record of serious flaws, so it needs limits
 on size and work, bounds checks that stay in every build mode, and fuzzing. The design is
-`docs/decisions/0009-jbig2-decoder.md` (accepted; **steps 1 to 3 are built**, not yet released; step 4 is put off), which also records that the
+`docs/decisions/0009-jbig2-decoder.md` (accepted; **steps 1 to 3 are in 0.9.0**; step 4 is put off), which also records that the
 current T.88 and ITU's conformance data can be had, and what the sampled books use: in
 598 with JBIG2 (corrected count), only arithmetic coding, mostly symbol dictionaries with
 text regions.
@@ -286,7 +286,7 @@ keeps what 0003 lists.
 | 0.6.0 | Stage 2: creating documents (released; carrying information over is still open) |
 | 0.7.0 | Stage 3, step S1: listing signatures (released) |
 | 0.8.0 | The rest of stage 3: verifying (S2 and S3) and **creating** signatures, with the flatten fix (released) |
-| 0.9.0 | Stage 4: scans |
+| 0.9.0 | Stage 4: scans: JBIG2 decoding (released 2026-12-01) |
 | after that | Stage 5: Asian text |
 | after that | Stage 6: leftovers |
 | later | The items after stage 6, in their order |
