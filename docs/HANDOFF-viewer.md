@@ -7,7 +7,7 @@ what changed in the library and **which features the viewer needs to add**.
 Work on pdf-zig does not change viewer code: it only records here what the viewer needs.
 
 **This file is kept up to date by whoever changes pdf-zig:** anything that needs work in
-the viewer is added here in the same commit. Last updated 2026-11-29, for pdf-zig 0.8.0.
+the viewer is added here in the same commit. Last updated 2026-12-01, for pdf-zig 0.9.0.
 
 Read `dkde`'s own `ai/AGENTS.md` and docs first. Its rules govern that repository. Do not
 push or release unless asked. The maintainer is "they" if a pronoun is needed. For this
@@ -87,7 +87,7 @@ The viewer needs to add these. None needs new drawing code.
 | (0.5.0) **Add:** stamps | `draw.Canvas` sized with `page.displaySize()`, `draw.Stamp.place(page, &canvas, .over or .under)`, then `finish` before `upd.write` | Watermarks and page numbers. For OCR results, one invisible `textWith` per word with `fit_width` (for text beyond WinAnsi, an embedded font that has the characters (0.6.0); right-to-left and shaped scripts still need OCRmyPDF). `.under` is hidden on scans. Handle `draw.StampError` |
 | (0.6.0) **Add:** forms and text boxes in any left-to-right script | `form.setTextWith`, `setChoicesWith`, `resetWith`, `annot.addFreeTextWith`, `setContentsWith` with a `form.Typeface` (`truetype.Font` and one `draw.Embedder` per update; call `finish` before `upd.write`) | When what the user types is not all in WinAnsi (`draw.Font.covers` on a built-in font says), fill with a font that has it (`.covers` again); the viewer chooses the font. Handle `MissingGlyph`, `FontNotForForms`, `BadFont`, and `write.Error.UnfinishedFonts`. Editing a text box made this way needs the typeface again |
 | (0.6.0) Text in any left-to-right script on drawn pages and stamps | `truetype.Font.init`, then `draw.Font{ .embedded = &font }` | Offer a TrueType font where text goes beyond Western European (`font.covers`). For OCR text layers in those scripts, a font that has the characters is needed. `compose.Error` and `draw.StampError` have the new `BadFont` |
-| (0.5.0) Say why a page may look wrong | `DisplayList.omissions`: a flag for each thing left out or approximated | Name the ones that change what is seen (`soft_mask`, `group`, `shading`, `no_appearance`, `text_clip`) in the notice (`jbig2` is set only up to 0.8.0; see below). `no_unicode` only affects search and copy |
+| (0.5.0) Say why a page may look wrong | `DisplayList.omissions`: a flag for each thing left out or approximated | Name the ones that change what is seen (`soft_mask`, `group`, `shading`, `no_appearance`, `text_clip`) in the notice (`jbig2` is set only up to 0.8.0; see the JBIG2 section). `no_unicode` only affects search and copy |
 | Clickable links | `link.list(arena, &doc, list, page)`: rectangle in user space, and a page, a URI, a named action or `unsupported` | Hit-test with the inverse of `baseMatrix`, as annotations are. **A URI is untrusted:** open only schemes you choose (`http`, `https`, `mailto`), show the address, and ask first. Never run `file:` or anything else |
 | Extract, delete, reorder, merge, split, rotate pages | `compose.Builder` | See below |
 
@@ -202,7 +202,7 @@ Rules for the interface:
   user agrees that the new file will have **no password**.
 - Form fields from merged files may be renamed (`name_2`).
 
-### JBIG2 (after 0.8.0, not yet released)
+### JBIG2 (0.9.0)
 
 pdf-zig now decodes most JBIG2 itself. **`image.decode` returns pixels for it**, where
 it returned `.codec` before. What to check in the viewer:
@@ -235,6 +235,7 @@ catch-all at `161b555`, so a new command should stop the build. Keep it that way
 | 0.6.0 | No new drawing command | none |
 | 0.7.0 | No new drawing command | none |
 | 0.8.0 | No new drawing command | none |
+| 0.9.0 | No new drawing command | none |
 
 **Planned, not built** (`docs/ROADMAP.md`; shapes will change):
 
@@ -258,7 +259,7 @@ work; the viewer will need an interface for each. Details follow here as they ar
 3. **Signatures:** listing is in 0.7.0; checking and signing are in 0.8.0 (section 3).
    **Which certificates to trust is the application's decision.** Never show "valid" for
    anything less than a full check.
-4. **Scans:** pdf-zig decodes most JBIG2 (section 3, not yet released). JPEG and JPX stay with the
+4. **Scans:** pdf-zig decodes most JBIG2 (0.9.0, section 3). JPEG and JPX stay with the
    viewer's codecs.
 
 Later: Chinese, Japanese and Korean character data will be an **optional module** that

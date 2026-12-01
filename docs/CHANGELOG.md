@@ -1,11 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-01)
+
+Stage 4, scans: pdf-zig decodes JBIG2 itself. **The decoder is new code for hostile data,
+and nobody but its author has reviewed it.** No existing public function or error set
+changed; behaviour did (below).
 
 ### New
 
 - New module `jbig2`: a JBIG2 decoder (decision 0009) for arithmetic coding: generic and
-  refinement regions, symbol dictionaries and text regions.
+  refinement regions, symbol dictionaries and text regions. It is written from ITU-T
+  T.88 (08/2018), with limits on size and work.
+- `examples/pdfsurvey` examines scanned pages: it decodes every image and mask on them
+  and counts the results and slow decodings (the `scan:` words).
 
 ### Changed behaviour
 
@@ -15,6 +22,15 @@
   `.codec`: such data has not been screened, and may have been made to use up time or
   memory. Damaged data gives `error.BadImage`. JBIG2 masks are handled the same way.
 - `DisplayList.omissions.jbig2` is no longer set. The field is still there.
+
+### Tested
+
+On the JBIG2 images of a sample of 2,000 books (30% of them have JBIG2, many only as masks
+of layered scans), at most 10 pages of each: 6,558 of 6,588 images are the same pixels as
+Poppler decodes, **none differs**; 20 need halftones, which are not decoded, and 10 are
+past the default limits. A decode takes about 40 to 75 ms for a page of 10 to 17
+megapixels (one image at a time, ReleaseFast on one machine). Details and what was not
+checked, including ITU's conformance streams, are in decision 0009.
 
 ## 0.8.0 (2026-11-29)
 
