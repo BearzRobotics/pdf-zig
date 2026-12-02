@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **Vertical writing** (decision 0010, step A): a composite font with a vertical CMap
+  (`Identity-V`, a name ending in `V`, or `/WMode 1`) is placed as the standard says
+  (9.4.4): glyphs run down, `/DW2` and `/W2` give the vertical metrics and the position
+  vector, and `Tc`, `Tw`, `TJ` and `Tz` act as in 9.3 and 9.4. Text extraction reads such
+  runs in columns, from the right to the left, each from the top down, and the boxes of
+  `text.layout` follow the glyphs.
+
+### Changed behaviour
+
+- **`display.Glyph` has new fields:** `y`, `advance_y`, `origin_x` and `origin_y`, and
+  `display.Text` has `vertical`. For vertical text a viewer must draw each glyph at
+  `(x, y)` of the run, where `y` was always 0. All have defaults, so horizontal text is as it was.
+- `DisplayList.omissions.vertical_text` is no longer set. The field is still there.
+- A `/W` or `/W2` list that reaches its limit of 200,000 entries now stops being read
+  altogether; before, later entries of other kinds were still read.
+
 ## 0.9.0 (2026-12-01)
 
 Stage 4, scans: pdf-zig decodes JBIG2 itself. **The decoder is new code for hostile data,

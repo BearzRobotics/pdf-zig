@@ -184,6 +184,23 @@ Rules for the interface:
   signature, never one without the stamp.
 - Do not call the PAdES option conformant: that has not been checked.
 
+### Vertical writing (after 0.9.0, not yet released)
+
+Fonts with a vertical CMap are now placed vertically (`Text.vertical`):
+
+- **Draw every glyph at `(glyph.x, glyph.y)`** of the run, in text space like `x`, where
+  `y` was always 0. Nothing else changes for horizontal text. A glyph drawn from the
+  font's own outlines needs only this.
+- A glyph's `advance_y` is its vertical displacement in em units (negative downward),
+  and `origin_x` and `origin_y` its position vector. **If you draw another font's glyph
+  for it** (the font is not embedded), place it by the pen, not by `(x, y)`, which is
+  where the original glyph's horizontal origin lies: pen = `(x + origin_x * size, y +
+  origin_y * size)`, and centre the substitute glyph on it.
+- `omissions.vertical_text` is no longer set: remove any notice that rests on it.
+- Selection and search boxes from `text.layout` already follow vertical glyphs. Text
+  comes out one column after another, right to left, and **a page that mixes vertical
+  and horizontal text gives all of one direction first** (the horizontal first).
+
 ### Page operations
 
 `compose.Builder` writes a **new** document; it never changes the open one. Read

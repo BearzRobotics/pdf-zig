@@ -956,7 +956,10 @@ const Run = struct {
         const size = self.gs.size;
         var glyphs: std.ArrayList(display.Glyph) = .empty;
         var tmp: std.ArrayList(font_mod.Font.Glyph) = .empty;
+        // The pen: along the run, `x` in horizontal writing and `y` in vertical.
         var x: f64 = 0;
+        var y: f64 = 0;
+        const vertical = f.vertical and f.isComposite();
         for (items) |item| switch (item) {
             .string => |s| {
                 tmp.clearRetainingCapacity();
@@ -964,20 +967,45 @@ const Run = struct {
                 if (tmp.items.len > self.r.options.max_glyphs -| self.r.produced.glyphs) return error.LimitExceeded;
                 self.r.produced.glyphs += tmp.items.len;
                 for (tmp.items) |g| {
-                    try glyphs.append(self.a, .{ .code = g.code, .cid = g.cid, .x = x, .advance = g.advance, .text = g.text });
-                    x += (g.advance * size + self.gs.tc + (if (g.is_space) self.gs.tw else 0)) * self.gs.th;
+                    const extra = self.gs.tc + (if (g.is_space) self.gs.tw else 0);
+                    if (vertical) {
+                        // The glyph's horizontal origin lies the position
+                        // vector before the pen (9.7.4.3, 9.4.4). `Th` scales
+                        // the shape and not this offset, as Poppler and MuPDF
+                        // have it; the advance along the run is not scaled.
+                        try glyphs.append(self.a, .{
+                            .code = g.code,
+                            .cid = g.cid,
+                            .x = -g.origin_x * size,
+                            .y = y - g.origin_y * size,
+                            .advance = g.advance,
+                            .advance_y = g.advance_y,
+                            .origin_x = g.origin_x,
+                            .origin_y = g.origin_y,
+                            .text = g.text,
+                        });
+                        // ty = w1 * Tfs + Tc + Tw (9.4.4)
+                        y += g.advance_y * size + extra;
+                    } else {
+                        try glyphs.append(self.a, .{ .code = g.code, .cid = g.cid, .x = x, .advance = g.advance, .text = g.text });
+                        x += (g.advance * size + extra) * self.gs.th;
+                    }
                 }
             },
-            .integer, .real => x -= (item.asNum() orelse 0) / 1000.0 * size * self.gs.th,
+            // A number in a TJ array moves the pen against the writing direction (9.4.3).
+            .integer, .real => if (vertical) {
+                y -= (item.asNum() orelse 0) / 1000.0 * size;
+            } else {
+                x -= (item.asNum() orelse 0) / 1000.0 * size * self.gs.th;
+            },
             else => {},
         };
         if (glyphs.items.len == 0) {
             // Numbers in a TJ array move the position even without strings.
-            self.tm = Matrix.translate(x, 0).mul(self.tm);
+            self.tm = Matrix.translate(x, y).mul(self.tm);
             return;
         }
         if (self.gs.mode >= 4) self.r.omissions.text_clip = true;
-        if (f.vertical) self.r.omissions.vertical_text = true;
         for (glyphs.items) |g| if (g.text.len == 0) {
             self.r.omissions.no_unicode = true;
         };
@@ -990,6 +1018,7 @@ const Run = struct {
                 .font = f,
                 .size = size,
                 .mode = if (f.subtype == .type3) 3 else self.gs.mode,
+                .vertical = vertical,
                 .h_scale = self.gs.th,
                 .rise = self.gs.rise,
                 .tm = run_tm,
@@ -1004,7 +1033,7 @@ const Run = struct {
         }
         // Modes 3 and 7 neither fill nor stroke (table 106).
         if (f.subtype == .type3 and self.r.options.graphics and self.gs.mode != 3 and self.gs.mode != 7) try self.type3Run(f, glyphs.items, run_tm);
-        self.tm = Matrix.translate(x, 0).mul(self.tm);
+        self.tm = Matrix.translate(x, y).mul(self.tm);
     }
 
     /// Type 3 glyphs are content streams run with the font matrix (9.6.5).

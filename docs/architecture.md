@@ -449,9 +449,8 @@ smaller raised or lowered pieces join the nearest one within half a font size.
 - Soft masks and transparency groups: alpha values and blend-mode names are passed on;
   masks are not. (Soft masks of images are applied.)
 - Visibility expressions (`/VE`) of optional content are not evaluated.
-- Vertical writing (`WMode 1`) is read horizontally; predefined CMaps other than
-  Identity are treated as the identity (CIDs equal codes), so CJK text without
-  `/ToUnicode` has no Unicode.
+- Predefined CMaps other than Identity are treated as the identity (CIDs equal codes),
+  so CJK text without `/ToUnicode` has no Unicode (decision 0010, steps B and C).
 - Image codecs: DCT and JPX data is not decoded (`image.decode` returns it with the
   codec name, for the viewer to decode and pass to `image.fromSamples`; a mask in one of
   them is reported as `Pixels.pending_mask`). Of JBIG2, Huffman and MMR coding, halftones,

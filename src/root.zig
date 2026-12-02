@@ -90,6 +90,7 @@ test {
     _ = @import("trust_tests.zig");
     _ = @import("sign.zig");
     _ = @import("sign_tests.zig");
+    _ = @import("vertical_tests.zig");
     _ = @import("jbig2.zig");
     _ = @import("jbig2_tests.zig");
     _ = @import("font_embed.zig");

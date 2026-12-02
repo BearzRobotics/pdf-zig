@@ -156,8 +156,23 @@ pub const Glyph = struct {
     /// Offset of the glyph origin from the start of the run in text space
     /// (already multiplied by font size and horizontal scale).
     x: f64,
-    /// Advance in em units.
+    /// The same across the run: always 0 in horizontal writing. In vertical
+    /// writing (`Text.vertical`) the glyphs of a run are one below another, and
+    /// `x` and `y` both already have the position vector taken off (9.7.4.3):
+    /// **draw every glyph at (x, y).**
+    y: f64 = 0,
+    /// Advance in em units: the width `w0`.
     advance: f64,
+    /// The vertical displacement `w1` in em units, negative downward; 0 in
+    /// horizontal writing.
+    advance_y: f64 = 0,
+    /// In vertical writing, the position vector in em units: from the glyph's
+    /// horizontal origin `(x, y)` to its vertical one, which is where the pen
+    /// was. A viewer that draws another font's glyph places it by the pen:
+    /// `(x + origin_x * size, y + origin_y * size)`: horizontal scaling
+    /// does not scale this vector (Poppler and MuPDF agree).
+    origin_x: f64 = 0,
+    origin_y: f64 = 0,
     /// Unicode text, UTF-8, possibly empty.
     text: []const u8,
 };
@@ -168,6 +183,8 @@ pub const Text = struct {
     size: f64,
     /// Text rendering mode 0..7 (9.3.6); 3 is invisible (still extractable).
     mode: u8,
+    /// The font writes vertically: see `Glyph.y`.
+    vertical: bool = false,
     /// Horizontal scaling (1 = 100%) and rise (9.3.2, 9.3.7).
     h_scale: f64,
     rise: f64,

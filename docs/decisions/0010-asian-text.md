@@ -199,3 +199,48 @@ adapts.
 3. **Maps:** table 118's names and their `usecmap` bases, **and** whatever PDF 2.0 adds once
    read; no UTF-8, UTF-32, Manga or Identity-UTF16 (proposed)?
 4. **The display list:** `Glyph.y` and `Text.vertical`, as above?
+
+## As built
+
+### Step A: vertical writing (2026-12-02)
+
+`src/font.zig` (`/DW2`, `/W2`, `Font.verticalMetrics`), `src/interp.zig` (placement),
+`src/display.zig` (the new fields), `src/text.zig` (columns), `src/vertical_tests.zig`.
+It follows the proposal, with these points that the text did not say:
+
+- **`Glyph` also has `origin_x` and `origin_y`,** the position vector, so that a viewer
+  that draws another font's glyph can place it by the pen: pen = `(x + origin_x * size,
+  y + origin_y * size)`. Text extraction uses the pen to put glyphs in columns.
+- **`Tz` does not scale the position vector.** The standard says that horizontal scaling
+  applies to "the horizontal coordinate in text space", which could also mean the vector
+  (so the scaled glyph stays centred on its column). **Poppler and MuPDF both leave the
+  vector alone** (same ink boxes in a test page with `Tz 75`), so pdf-zig does: files are
+  drawn against what readers do. The shape is scaled; the advance is not (9.4.4).
+- **A page that mixes vertical and horizontal text** is read one direction at a time: the
+  existing rule that groups glyphs by writing direction, now with downward as one. Poppler
+  orders by position instead. Left as it is.
+- A `/W` or `/W2` list that reaches 200,000 entries now stops the whole parse (it stopped
+  only the inner list before, so later entries of other kinds were still read).
+
+**Checked:**
+
+- The tests (`src/vertical_tests.zig`): the `/W2` example of 9.7.4.3, the defaults of
+  `/DW2`, the formulas of 9.4.4 with `Tc`, `Tz` and `TJ` (and 9.3.2: a negative `Tc`
+  widens vertical text), which fonts are vertical, columns and boxes, a rotated page, and
+  hostile `/DW2` and `/W2` (short, mistyped, 400-digit numbers, reversed ranges, 200,000
+  entries and more).
+- **Against Poppler and MuPDF** (`test/tools/verticalcheck.py`): a page with DejaVu Sans
+  embedded as a CIDFont, drawn by each; the ink of each column lies within a pixel at 144
+  dpi, with a `/W2` entry for one glyph, `Tc`, `Tz` and a `TJ` number. Poppler's text for
+  the same page has the same columns in the same order.
+- Each safeguard removed in turn: a test fails for each of 29, after tests were added for
+  the ones that first slipped through (the limit on a list, the pen position, a glyph with
+  no vertical advance, and numbers that do not fit a float).
+- **The collection:** 86 of its 30,126 files have a vertical composite font (compared
+  with Poppler's `pdftotext -raw`, characters only, at most 10 pages of each, counts
+  only). In 84 the characters differ, and what differs is Japanese text that Poppler
+  extracts and pdf-zig does not (hiragana, katakana, punctuation): **fonts without
+  `ToUnicode`, which steps B and C are for.** What pdf-zig extracts and Poppler does not
+  is small: bullets, soft hyphens, middle dots, a few full stops. **The order of vertical
+  text in real files is therefore not yet compared;** it needs the Unicode of step C.
+- Debug tests pass. The full set (all build modes, musl) runs before the release.

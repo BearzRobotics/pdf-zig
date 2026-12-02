@@ -159,6 +159,10 @@ fn collect(a: Allocator, items: *std.ArrayList(Item), t: display.Text, base: dis
     const em = t.size * emScale(t.font);
     for (t.glyphs) |g| {
         if (g.text.len == 0) continue;
+        if (t.vertical) {
+            try collectVertical(a, items, t, g, to_page, em);
+            continue;
+        }
         const p0 = to_page.apply(g.x, t.rise);
         const p1 = to_page.apply(g.x + g.advance * t.size * t.h_scale, t.rise);
         // Size on the page: the length of the image of the unit y vector, (c, d),
@@ -191,6 +195,50 @@ fn collect(a: Allocator, items: *std.ArrayList(Item), t: display.Text, base: dis
             .box = box,
         });
     }
+}
+
+/// A glyph of vertical writing. It writes along the pen's way down, so it is
+/// measured in the frame of that direction: columns are what horizontal text
+/// calls lines, and the frame's `across` axis runs leftward on an upright page,
+/// which puts the rightmost column first, as such text is read.
+fn collectVertical(a: Allocator, items: *std.ArrayList(Item), t: display.Text, g: display.Glyph, to_page: display.Matrix, em: f64) Allocator.Error!void {
+    // Where the pen was, and where it goes next.
+    const pen_x = g.x + g.origin_x * t.size;
+    const pen_y = g.y + g.origin_y * t.size + t.rise;
+    const next_y = pen_y + (if (g.advance_y != 0) g.advance_y else -1) * t.size;
+    const p0 = to_page.apply(pen_x, pen_y);
+    const p1 = to_page.apply(pen_x, next_y);
+    const vscale = @sqrt(to_page.c * to_page.c + to_page.d * to_page.d);
+    // The glyph's own box: its width across, and the run of the pen down.
+    const right = g.x + g.advance * t.size * t.h_scale;
+    var box: Rect = undefined;
+    const first = to_page.apply(g.x, pen_y);
+    box = .{ .x0 = first.x, .y0 = first.y, .x1 = first.x, .y1 = first.y };
+    for ([_]display.Point{ to_page.apply(right, pen_y), to_page.apply(right, next_y), to_page.apply(g.x, next_y) }) |corner| {
+        box = .{ .x0 = @min(box.x0, corner.x), .y0 = @min(box.y0, corner.y), .x1 = @max(box.x1, corner.x), .y1 = @max(box.y1, corner.y) };
+    }
+    const angle = verticalAngle(to_page, if (g.advance_y != 0) g.advance_y else -1);
+    const radians = @as(f64, @floatFromInt(angle)) * std.math.pi / 180.0;
+    const along: display.Point = .{ .x = @cos(radians), .y = @sin(radians) };
+    const across: display.Point = .{ .x = -along.y, .y = along.x };
+    try items.append(a, .{
+        .angle = angle,
+        .x0 = p0.x * along.x + p0.y * along.y,
+        .x1 = p1.x * along.x + p1.y * along.y,
+        .y = p0.x * across.x + p0.y * across.y,
+        .size = @abs(em * vscale),
+        .text = g.text,
+        .box = box,
+    });
+}
+
+/// The direction the pen moves in vertical writing, in whole degrees clockwise
+/// on the page: the image of the text space vector `(0, advance)`.
+fn verticalAngle(to_page: display.Matrix, advance_y: f64) u16 {
+    const sign: f64 = if (advance_y < 0) -1 else 1;
+    const degrees = std.math.atan2(sign * to_page.d, sign * to_page.c) * 180.0 / std.math.pi;
+    if (!std.math.isFinite(degrees)) return 0;
+    return @intFromFloat(@mod(@round(degrees), 360.0));
 }
 
 /// What a font size of 1 is in em heights: 1, but for a Type 3 font the height

@@ -40,6 +40,10 @@ pub const Program = struct {
 
 const WidthRange = struct { first: u32, last: u32, w: f64 };
 
+/// Vertical metrics of a run of CIDs (`/W2`, 9.7.4.3), in thousandths of an em:
+/// the vertical displacement `w1` and the position vector `(vx, vy)`.
+const VerticalRange = struct { first: u32, last: u32, w1: f64, vx: f64, vy: f64 };
+
 pub const Font = struct {
     /// Object number of the font dictionary, or 0.
     num: u32 = 0,
@@ -72,6 +76,11 @@ pub const Font = struct {
     vertical: bool = false,
     dw: f64 = 1000,
     cid_widths: []const WidthRange = &.{},
+    /// `/DW2` (9.7.4.3): the vertical component of the position vector and the
+    /// vertical displacement, in thousandths of an em; the default is [880 -1000].
+    dw2: [2]f64 = .{ 880, -1000 },
+    /// `/W2`, made disjoint and sorted.
+    cid_vertical: []const VerticalRange = &.{},
     /// `/CIDToGIDMap` stream data, two bytes per CID; null is the identity.
     cid_to_gid: ?object.Stream = null,
     cid_subtype: []const u8 = "",
@@ -279,6 +288,12 @@ pub const Font = struct {
         if (cf.get("FontDescriptor")) |fd| self.loadDescriptor(doc, doc.resolve(fd));
         if (doc.getNum(cf, "DW")) |dw| self.dw = dw;
         if (doc.getArray(cf, "W")) |w| try self.parseW(doc, w);
+        if (doc.getArray(cf, "DW2")) |d| if (d.len >= 2) {
+            const v = doc.resolve(d[0]).asNum();
+            const w1 = doc.resolve(d[1]).asNum();
+            if (v != null and w1 != null and std.math.isFinite(v.?) and std.math.isFinite(w1.?)) self.dw2 = .{ v.?, w1.? };
+        };
+        if (doc.getArray(cf, "W2")) |w| try self.parseW2(doc, w);
         if (doc.get(cf, "CIDToGIDMap")) |m| if (m == .stream) {
             self.cid_to_gid = m.stream;
         };
@@ -289,7 +304,7 @@ pub const Font = struct {
         const a = doc.arena.allocator();
         var out: std.ArrayList(WidthRange) = .empty;
         var i: usize = 0;
-        while (i < w.len) {
+        entries: while (i < w.len) {
             const first = doc.resolve(w[i]).asInt() orelse {
                 i += 1;
                 continue;
@@ -302,7 +317,7 @@ pub const Font = struct {
                     // A CID past the 32-bit range names no glyph.
                     const c = std.math.cast(u32, @max(0, first) +| @as(i64, @intCast(k))) orelse break;
                     try out.append(a, .{ .first = c, .last = c, .w = wv });
-                    if (out.items.len > 200_000) break;
+                    if (out.items.len > 200_000) break :entries;
                 }
                 i += 2;
             } else if (next.asInt()) |last| {
@@ -320,6 +335,80 @@ pub const Font = struct {
         for (pieces, widths) |piece, *slot| slot.* = .{ .first = piece.lo, .last = piece.hi, .w = out.items[piece.source].w };
         self.cid_widths = widths;
     }
+
+    /// `/W2` (9.7.4.3): `c [w1 vx vy w1 vx vy ...]` or `c_first c_last w1 vx vy`.
+    fn parseW2(self: *Font, doc: *Document, w: []const Object) Allocator.Error!void {
+        const a = doc.arena.allocator();
+        var out: std.ArrayList(VerticalRange) = .empty;
+        const number = struct {
+            fn f(d: *Document, o: Object) ?f64 {
+                const v = d.resolve(o).asNum() orelse return null;
+                return if (std.math.isFinite(v)) v else null;
+            }
+        }.f;
+        var i: usize = 0;
+        entries: while (i < w.len) {
+            const first = doc.resolve(w[i]).asInt() orelse {
+                i += 1;
+                continue;
+            };
+            if (i + 1 >= w.len) break;
+            const next = doc.resolve(w[i + 1]);
+            if (next.asArray()) |list| {
+                var k: usize = 0;
+                while (k + 2 < list.len) : (k += 3) {
+                    const w1 = number(doc, list[k]) orelse continue;
+                    const vx = number(doc, list[k + 1]) orelse continue;
+                    const vy = number(doc, list[k + 2]) orelse continue;
+                    // A CID past the 32-bit range names no glyph.
+                    const c = std.math.cast(u32, @max(0, first) +| @as(i64, @intCast(k / 3))) orelse break;
+                    try out.append(a, .{ .first = c, .last = c, .w1 = w1, .vx = vx, .vy = vy });
+                    if (out.items.len > 200_000) break :entries;
+                }
+                i += 2;
+            } else if (next.asInt()) |last| {
+                if (i + 4 >= w.len) break;
+                const w1 = number(doc, w[i + 2]);
+                const vx = number(doc, w[i + 3]);
+                const vy = number(doc, w[i + 4]);
+                if (w1 != null and vx != null and vy != null) {
+                    try out.append(a, .{ .first = std.math.lossyCast(u32, first), .last = std.math.lossyCast(u32, last), .w1 = w1.?, .vx = vx.?, .vy = vy.? });
+                    if (out.items.len > 200_000) break :entries;
+                }
+                i += 5;
+            } else i += 1;
+        }
+        // Made disjoint so that a lookup is one search; later entries win.
+        const spans = try a.alloc(spans_mod.Span, out.items.len);
+        for (out.items, spans, 0..) |r, *span, k| span.* = .{ .lo = r.first, .hi = r.last, .source = @intCast(k) };
+        const pieces = try spans_mod.disjoint(a, spans);
+        const ranges = try a.alloc(VerticalRange, pieces.len);
+        for (pieces, ranges) |piece, *slot| {
+            const r = out.items[piece.source];
+            slot.* = .{ .first = piece.lo, .last = piece.hi, .w1 = r.w1, .vx = r.vx, .vy = r.vy };
+        }
+        self.cid_vertical = ranges;
+    }
+
+    /// The vertical metrics of a CID, as fractions of an em: the vertical
+    /// displacement `w1` (negative moves down) and the position vector, from
+    /// the glyph's horizontal origin to its vertical one. Without a `/W2` entry
+    /// the vector is half the width across and `/DW2`'s `v` up (9.7.4.3).
+    pub fn verticalMetrics(self: *const Font, cid: u32) Vertical {
+        var lo: usize = 0;
+        var hi: usize = self.cid_vertical.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (self.cid_vertical[mid].first <= cid) lo = mid + 1 else hi = mid;
+        }
+        if (lo > 0 and cid <= self.cid_vertical[lo - 1].last) {
+            const r = self.cid_vertical[lo - 1];
+            return .{ .w1 = r.w1 * 0.001, .vx = r.vx * 0.001, .vy = r.vy * 0.001 };
+        }
+        return .{ .w1 = self.dw2[1] * 0.001, .vx = self.cidWidth(cid) * 0.0005, .vy = self.dw2[0] * 0.001 };
+    }
+
+    pub const Vertical = struct { w1: f64, vx: f64, vy: f64 };
 
     fn cidWidth(self: *const Font, cid: u32) f64 {
         // Binary search for the last range starting at or before `cid`.
@@ -343,8 +432,14 @@ pub const Font = struct {
         len: u8,
         /// CID (composite fonts); equals `code` for simple fonts.
         cid: u32,
-        /// Advance in em units (multiply by the font size).
+        /// Advance in em units (multiply by the font size). Horizontal: `w0`.
         advance: f64,
+        /// In a vertical font, the vertical displacement `w1` in em units (it is
+        /// negative where the next glyph is lower) and the position vector from
+        /// the glyph's horizontal origin to its vertical one. Zero otherwise.
+        advance_y: f64 = 0,
+        origin_x: f64 = 0,
+        origin_y: f64 = 0,
         /// Code 32 in a one-byte code: word spacing applies (9.3.3).
         is_space: bool,
         /// Unicode text in UTF-8 (may be empty if unknown). Borrowed from the arena.
@@ -363,6 +458,12 @@ pub const Font = struct {
                 for (s[pos .. pos + len]) |b| code = (code << 8) | b;
                 const cid = if (self.cid_map) |m| (m.cid(code, len) orelse 0) else code;
                 g = .{ .code = code, .len = len, .cid = cid, .advance = self.cidWidth(cid) * 0.001, .is_space = len == 1 and code == 32, .text = "" };
+                if (self.vertical) {
+                    const v = self.verticalMetrics(cid);
+                    g.advance_y = v.w1;
+                    g.origin_x = v.vx;
+                    g.origin_y = v.vy;
+                }
                 pos += len;
             } else {
                 const code: u32 = s[pos];
