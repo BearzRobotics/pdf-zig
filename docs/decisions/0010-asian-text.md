@@ -1,0 +1,197 @@
+# 0010: Asian text and vertical writing
+
+Status: **proposed** (2026-12-01). Nothing is built. It is stage 5 of `docs/ROADMAP.md`,
+which the maintainer put after stage 4: this follows 0009 (JBIG2), and stage 6 follows it.
+
+## What the maintainer has said
+
+- Stage 5 is Asian text, after scans (2026-11-28). The data of Chinese, Japanese and Korean
+  character maps is **an optional module** (roadmap, answer 3).
+- The library comes first and DKDE will adapt to it (2026-11-30): a change to the display
+  list is fine if `docs/HANDOFF-viewer.md` says what the viewer must do.
+- The library stays LGPL-2.0-or-later (2026-12-01). Data under Adobe's BSD-3-Clause may be
+  shipped with it, and **its notice goes with it.**
+
+## Problem
+
+What pdf-zig does today (`src/font.zig`, `src/interp.zig`, `src/text.zig`):
+
+- A composite font whose `/Encoding` is a **predefined CMap** other than `Identity-H` and
+  `Identity-V` is read as if every code were its own CID. Two-byte codes happen to work
+  for the Unicode maps; Shift-JIS, EUC, Big Five and GBK codes give the wrong CIDs, widths
+  and glyphs.
+- **Vertical writing** (`WMode 1`, named by a CMap ending in `V` or an embedded one) is
+  placed horizontally. `/W2` and `/DW2` are not read. `omissions.vertical_text` says so.
+- Unicode comes from `/ToUnicode` only. A font with none, which is how Chinese, Japanese
+  and Korean fonts that are not embedded are usually written, has no text: it cannot be
+  searched or copied, and a viewer cannot pick a substitute font from it.
+- A CMap that says `usecmap` is not followed.
+
+## What the collection shows
+
+All 30,126 files of the maintainer's collection, at most 10 pages of each, counted with
+Poppler's `pdffonts` and `pdftotext` (2026-12-01; only counts were kept); and a sample of
+2,000 with `pdfsurvey`:
+
+| Found | Files |
+|---|---|
+| A composite font | 6,970 (23.1%), nearly all `Identity-H` over Latin text |
+| `Identity-V` | 84 (0.28%) |
+| Chinese, Japanese or Korean text | 166 (0.55%) |
+| **A predefined CMap** | **15 (0.05%)**: all with fonts that are not embedded and no `ToUnicode` |
+| Of those: a Unicode map (UCS2 or UTF16), Big Five, Shift-JIS, vertical | 11, 8, 3, 2 (names can overlap) |
+| A composite font without `ToUnicode` | 374 (1.2%) |
+| In the sample of 2,000: a Chinese, Japanese or Korean font, vertical writing | 3 each, none a predefined CMap |
+
+So for this collection the stage is **rare**, and what exists is mostly vertical writing
+and fonts not embedded. The design is for PDF files in general, which come from Asian
+publishers more than books do.
+
+## What the standard says
+
+ISO 32000-1:2008, read 2026-12-01:
+
+- **9.7.5.2, table 118:** the predefined CMaps by name, for Chinese (Simplified and
+  Traditional), Japanese and Korean, each a horizontal (`-H`) and a vertical (`-V`) form.
+  `UCS2` names are UCS-2 and `UTF16` names UTF-16BE, both big-endian.
+  *PDF 2.0 (ISO 32000-2) may add names: it has not been read.*
+- **9.7.4.3:** vertical metrics. `DW2 [v w1]` (default `[880 -1000]`) gives the vertical
+  component of the **position vector** and of the **displacement vector**; the position
+  vector's horizontal part is half the glyph's width. `W2` gives them per CID, as
+  `c [w1 vx vy ...]` or `c_first c_last w1 vx vy`. The glyph is drawn so that its vertical
+  origin, the horizontal origin plus the position vector, is where the text position is.
+- **9.4.4:** after a glyph, `ty = (w1 - Tj/1000) * Tfs + Tc + Tw` in vertical mode, and
+  `tx = 0`. Horizontal scaling `Th` scales the glyph's shape, not the advance.
+- **9.10.2:** for a composite font with a predefined CMap (not Identity) **or whose CIDFont
+  uses Adobe-GB1, -CNS1, -Japan1 or -Korea1:** the code goes to a CID by the font's CMap,
+  and the CID to Unicode by the CMap `<Registry>-<Ordering>-UCS2`.
+  `ToUnicode` has priority over this.
+
+## Sources of data
+
+Both are Adobe's, under **BSD-3-Clause**, with a notice that must be kept:
+
+- [`adobe-type-tools/cmap-resources`](https://github.com/adobe-type-tools/cmap-resources),
+  release `20231115`: the CMaps from code to CID, per collection (`Adobe-Japan1-7/CMap/`
+  and so on, 67 files for Japan1). Also `Adobe-KR-9`, `Adobe-Manga1-0` and
+  `Adobe-Identity-0`, which are not in table 118.
+- [`adobe-type-tools/mapping-resources-pdf`](https://github.com/adobe-type-tools/mapping-resources-pdf),
+  `pdf2unicode/`: `Adobe-CNS1-UCS2`, `Adobe-GB1-UCS2`, `Adobe-Japan1-UCS2`,
+  `Adobe-Korea1-UCS2` and `Adobe-KR-UCS2`: the CID to Unicode CMaps that 9.10.2 names.
+- For comparison only: **Poppler** and **MuPDF** read the same data from `poppler-data`
+  (12 MB as text on the development machine, about 385,000 map entries) and their own.
+
+## Proposal
+
+Three steps, each worth releasing alone. **A needs no data,** and `Identity-V`, which is
+the more common in the collection, needs only A.
+
+### A. Vertical writing (core)
+
+- **Font:** read `/W2` and `/DW2`; `Font` gets the vertical metrics of a CID (`w1`, `vx`,
+  `vy`), the default `[880 -1000]` and `vx = w0 / 2`. A vertical font is one whose
+  `/Encoding` is a CMap named `...-V` or whose CMap stream says `/WMode 1`. Both are read
+  now; neither is acted on.
+- **Placement** (`interp.zig`): per 9.4.4, with `tx = 0`. `Tc` and `Tw` go into `ty` and
+  `Th` does not scale the advance. A `TJ` adjustment moves along `y`.
+- **Display list:** `display.Glyph` gains **`y`**, where `x` is already: the offset of the
+  glyph's horizontal origin from the run's start, in text space, **with the position
+  vector taken off** (`x = -vx*size*th/1000`, `y = running ty - vy*size/1000`). `Text`
+  gains `vertical`. A viewer that draws every glyph at `(x, y)` is right for both modes;
+  today it assumes `y = 0`. `omissions.vertical_text` is no longer set.
+- **Text** (`text.zig`): a vertical run writes downward: its glyphs form **columns that
+  are read from the right to the left**, each from the top down. The extractor already
+  groups by writing direction in whole degrees; a vertical run is the new case of a
+  direction that does not match the glyphs' own. Boxes for selection follow the glyphs.
+
+### B. Predefined CMaps (data module)
+
+- **An interface** like the verifier's and the judge's: `cmap.Provider`, a program's or
+  module's answer to "the CMap of this name", with `Document.Options.cmaps` to give it. It
+  returns static data, so nothing is copied. Without one, behaviour is today's and
+  **`omissions.cmap` says** that a predefined CMap was read as the identity.
+- **`pdf_cjk`,** an optional module behind `-Dcjk=true`, is such a provider. It holds
+  **table 118's names and the CMaps they `usecmap`,** and no more: not the UTF-8 and
+  UTF-32 variants, which no PDF may name, and not `Adobe-Manga1` or `-KR` unless the PDF
+  2.0 table lists them (to read).
+- **Where the bytes come from:** `build.zig` fetches `cmap-resources` as a **lazy
+  dependency** pinned by hash, and a small generator, written in Zig and using
+  `cmap.parse`, turns the text CMaps into one packed table. **No blob goes into git,** and
+  the release archive stays small. A program that builds with `-Dcjk=true` needs the
+  fetch once (`zig fetch` caches it).
+- **The packed form:** entries of fixed size, sorted, so a lookup is a binary search over
+  static memory and needs no allocation: per CMap its code space ranges, then runs of
+  `(first code, last code, first CID)`, and the name of the CMap it `usecmap`s. Eight
+  bytes an entry would make the whole about 3 MB (385,000 entries; **an estimate, to be
+  measured**). The vertical CMaps are short: they add to their horizontal ones.
+- **`usecmap`** is followed in embedded CMaps and in these, to a depth of 8, without a
+  cycle. An embedded CMap that names a predefined one gets it from the provider.
+- **Notice:** Adobe's `LICENSE.md` is part of the module's package and its documentation,
+  as its terms require.
+
+### C. Unicode, and what viewers need to pick a font
+
+- `pdf_cjk` also holds `Adobe-*-UCS2` (the generator reads them from
+  `mapping-resources-pdf`, a second lazy dependency).
+- `Font.glyphs` fills `Glyph.text` as 9.10.2 says: `ToUnicode` first, then
+  code to CID to Unicode, for a predefined CMap **or** a descendant in one of the four
+  collections (which finds Unicode for `Identity-H` fonts of those collections too).
+- `Font` gets **`collection`**: registry, ordering and supplement from `/CIDSystemInfo`,
+  and whether the font is embedded, so that a viewer can choose a system font for
+  `Adobe-Japan1` and draw by `Glyph.text`.
+
+### Not in this stage
+
+- Choosing and drawing a substitute font: the viewer's, from `collection` and `text`.
+- Shaping, ruby, line breaking, word breaks for search, and Unicode folding of full-width
+  and half-width forms (a viewer's search can do the last).
+- Right-to-left text (roadmap: first test real files).
+- Embedding CFF and OpenType fonts (stage 2's list).
+
+## Limits and safety
+
+Embedded CMaps and `/W2` come from the file: both keep their limits (`CMap.max_entries`,
+`max_spaces`, the length of `/W` and `/W2`), a `usecmap` chain has a depth, and a loop is
+refused. Vertical metrics that are not finite numbers are the default. The packed data is
+ours and trusted, but lookups check their bounds in every build mode like everything else.
+
+## Testing
+
+- **Differential, over whole code spaces:** a generated PDF for each predefined CMap holds
+  every code of its code space in a string, with a font that is not embedded. Poppler's
+  `pdftotext` and MuPDF's `mutool` give the Unicode they find for each code; pdf-zig's
+  must agree wherever they agree with each other, and the rest is looked at by hand. This
+  tests the map data, the CID to Unicode step and the code length rules at once.
+- **From the standard:** the `W2` example of 9.7.4.3 (CID 120 at `(0, -1000)` with
+  position vector `(250, 772)`), the default `DW2`, and the `ty` formula.
+- **Positions:** vertical text with known metrics, against `pdftotext -bbox` for the
+  boxes and the columns' order, and the real files of the collection with vertical text.
+- **The collection:** the 15 files with predefined CMaps and the 84 with `Identity-V`,
+  compared with Poppler's text.
+- Each safeguard removed in turn, every allocation failing, fuzzing of `/W2` and of CMaps
+  with `usecmap`, all build modes and musl, as in 0009.
+
+## Alternatives
+
+| Option | For | Against |
+|---|---|---|
+| **A module that builds its data from Adobe's release** (proposed) | no blob in git; small archive; the generator is tested | the build needs a fetch with `-Dcjk=true`; the generator is code to keep |
+| Commit the packed table | builds offline | about 3 MB in git for good, and again at each Adobe update |
+| The caller supplies CMap files | no data to ship | every program must find and keep 12 MB; they differ |
+| Always built in | nothing to enable | about 3 MB in every program, for 0.05% of this collection |
+
+## Viewer work (for `docs/HANDOFF-viewer.md`)
+
+- **A:** draw every glyph at `(x, y)`; the display list gains `Glyph.y` and `Text.vertical`.
+- **B and C:** build with the module if Asian text matters; pick a system font by
+  `Font.collection` where the font is not embedded, and draw by `Glyph.text`; show
+  `omissions.cmap` where the module is not there.
+
+## Questions for the maintainer
+
+1. **Data:** build the module's data from Adobe's release as a lazy dependency (proposed),
+   or commit the packed table?
+2. **Order:** A, then B, then C (proposed), each released alone, or all three in one release?
+3. **Maps:** table 118's names and their `usecmap` bases, **and** whatever PDF 2.0 adds once
+   read; no UTF-8, UTF-32, Manga or Identity-UTF16 (proposed)?
+4. **The display list:** `Glyph.y` and `Text.vertical`, as above?

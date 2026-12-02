@@ -184,6 +184,8 @@ The options that were weighed:
 
 ## Stage 5: Asian text
 
+Design: `docs/decisions/0010-asian-text.md` (**proposed**).
+
 The maintainer's decision (2026-11-28): this follows stage 4, and the stages are done
 **in order**. The items are under "Text" below: predefined CJK CMaps with their data as
 an optional module, and vertical writing. What else the stage takes in is to be settled
