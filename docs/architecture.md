@@ -431,11 +431,11 @@ smaller raised or lowered pieces join the nearest one within half a font size.
 
 ## Not supported
 
-- Verifying signatures: only integrity, through `pdf_openssl` or a program's own backend
-  (decision 0006, step S2). CAdES is not checked for conformance to its profiles.
-  Chains, revocation and verified time stamps (S3), and creating signatures, are not
-  supported. Whether changes after
-  signing are permitted is not judged.
+- Signatures (decisions 0006 to 0008, `pdf_openssl`): the checks follow those decisions,
+  **not PAdES validation** (ETSI EN 319 102-1, not read), and CAdES is not checked for
+  conformance to its profiles. Nothing is fetched, so revocation rests on data at hand.
+  Whether changes after signing are permitted is not judged. Not built: long-term
+  signatures (B-LT, B-LTA), Ed25519 signing, and the chain limit of RFC 5035.
 - In new documents: encryption.
 - Embedding fonts with CFF outlines (`.otf`) or from collections (`.ttc`), and text
   shaping.
