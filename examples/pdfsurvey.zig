@@ -5,6 +5,7 @@
 //! text, names or other content of the file. Long files are sampled: the first
 //! pages and others spread over the rest.
 //!
+//! Words that start with `font:` describe composite (Type 0) fonts that text uses.
 //! Words that start with `scan:` are about pages that are scans only: there
 //! every image is also decoded, and its mask, as a viewer would, and the words
 //! say what came of it and whether it was slow.
@@ -77,7 +78,7 @@ fn survey(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, doc: *pdf.Do
         if (renderer.render(gpa, page)) |rendered| {
             var dl = rendered;
             defer dl.deinit();
-            if (try onPage(a, &dl, found)) try onScan(io, gpa, a, doc, &dl, found);
+            if (try onPage(a, doc, &dl, found)) try onScan(io, gpa, a, doc, &dl, found);
         } else |err| try found.put(a, try std.fmt.allocPrint(a, "page-error:{t}", .{err}), {});
         var links_arena = std.heap.ArenaAllocator.init(gpa);
         defer links_arena.deinit();
@@ -145,8 +146,49 @@ fn share(dl: *const display.DisplayList, image: display.Image) f64 {
     return @abs(m.a * m.d - m.b * m.c) / (dl.width * dl.height);
 }
 
+/// What a composite font is made of, and so what reading it would take.
+fn compositeFont(a: std.mem.Allocator, doc: *pdf.Document, t: display.Text, found: *Found) !void {
+    const font = t.font;
+    try found.put(a, "font:type0", {});
+    const map: []const u8 = if (font.predefined_cmap.len > 0)
+        try std.fmt.allocPrint(a, "predefined:{s}", .{font.predefined_cmap})
+    else if (font.cid_map != null) "embedded" else "identity";
+    try found.put(a, try std.fmt.allocPrint(a, "font:cmap:{s}", .{map}), {});
+    if (font.vertical) try found.put(a, "font:vertical", {});
+    const has_unicode = font.to_unicode != null;
+    if (!has_unicode) try found.put(a, "font:no-tounicode", {});
+    try found.put(a, try std.fmt.allocPrint(a, "font:program:{t}", .{font.program.kind}), {});
+    if (font.cid_to_gid != null) try found.put(a, "font:cidtogid-stream", {});
+    var ordering: []const u8 = "unknown";
+    if (font.num != 0) descendant: {
+        const dict = doc.getObject(font.num).asDict() orelse break :descendant;
+        const list = doc.getArray(dict, "DescendantFonts") orelse break :descendant;
+        if (list.len == 0) break :descendant;
+        const cid = doc.resolve(list[0]).asDict() orelse break :descendant;
+        try found.put(a, try std.fmt.allocPrint(a, "font:descendant:{s}", .{font.cid_subtype}), {});
+        const info = doc.getDict(cid, "CIDSystemInfo") orelse break :descendant;
+        const value = doc.get(info, "Ordering") orelse break :descendant;
+        if (value == .string) {
+            ordering = "other";
+            for ([_][]const u8{ "Japan1", "GB1", "CNS1", "Korea1", "Identity", "Japan2", "KR" }) |known| {
+                if (std.mem.eql(u8, value.string, known)) ordering = known;
+            }
+        }
+        if (cid.has("W2") or cid.has("DW2")) try found.put(a, "font:vertical-metrics", {});
+    }
+    try found.put(a, try std.fmt.allocPrint(a, "font:ordering:{s}", .{ordering}), {});
+    const cjk = !std.mem.eql(u8, ordering, "Identity") and !std.mem.eql(u8, ordering, "unknown") and !std.mem.eql(u8, ordering, "other");
+    if (cjk) {
+        try found.put(a, "font:cjk", {});
+        if (font.program.kind == .none) try found.put(a, "font:cjk-not-embedded", {});
+        if (!has_unicode) try found.put(a, "font:cjk-no-tounicode", {});
+        if (font.predefined_cmap.len > 0) try found.put(a, "font:cjk-predefined", {});
+        if (font.predefined_cmap.len > 0 and !has_unicode) try found.put(a, "font:cjk-predefined-no-tounicode", {});
+    }
+}
+
 /// Whether the page is a scan.
-fn onPage(a: std.mem.Allocator, dl: *const display.DisplayList, found: *Found) !bool {
+fn onPage(a: std.mem.Allocator, doc: *pdf.Document, dl: *const display.DisplayList, found: *Found) !bool {
     inline for (@typeInfo(display.Omissions).@"struct".field_names) |name| {
         if (name[0] != '_') {
             if (@field(dl.omissions, name)) try found.put(a, "omits:" ++ name, {});
@@ -157,8 +199,11 @@ fn onPage(a: std.mem.Allocator, dl: *const display.DisplayList, found: *Found) !
     var covered = false;
     var together: f64 = 0;
     for (dl.commands) |command| switch (command) {
-        .text => |t| if (t.glyphs.len > 2) {
-            if (t.mode == 3 or t.mode == 7) invisible = true else visible = true;
+        .text => |t| {
+            if (t.glyphs.len > 2) {
+                if (t.mode == 3 or t.mode == 7) invisible = true else visible = true;
+            }
+            if (t.font.isComposite()) try compositeFont(a, doc, t, found);
         },
         .image => |image| {
             const codec = codecName(image.stream.dict);

@@ -241,6 +241,15 @@ installs here are about 12 MB as text; packed they would be much smaller (not me
 Choices: a separate module that a program opts into (proposed), always built in, or
 loaded by the caller from files.
 
+**What the collection shows (2026-12-01).** All 30,126 files, at most 10 pages of each,
+counted with Poppler's `pdffonts` and `pdftotext`; only counts were kept. A composite
+font is in 23% of the files, almost all `Identity-H` with Latin text, and 374 (1.2%) have
+one without `ToUnicode`. Chinese, Japanese or Korean text is in 166 files (0.55%). **A
+predefined CMap is used by 15 files (0.05%), all with fonts that are not embedded and no
+`ToUnicode`:** 11 by a Unicode map, 8 by Big Five, 3 by Shift-JIS, 2 vertical. 84 files
+use `Identity-V`. A sample of 2,000 found 3 files with CJK fonts and 3 with vertical
+writing. So for this collection the stage is rare: its worth is for files elsewhere.
+
 ### Around the page
 
 | Item | Size |
@@ -268,15 +277,28 @@ These are independent and cheap. Any of them can move ahead if the viewer needs 
 A damaged file can already be rewritten by importing its pages into a new document, which
 keeps what 0003 lists.
 
-## Not planned
+## Stage 7: the rest of the standard
 
-| Item | Why |
+The maintainer's decision (2026-12-01): what was "not planned" can be done once the stages
+above are through. **Each item needs its own design first,** and none is committed to yet.
+The question for each is whether pdf-zig does it, or reads and hands it to the viewer.
+
+| Item | Notes |
 |---|---|
-| Running JavaScript | A large attack surface in files that are treated as hostile |
-| XFA forms | A separate form technology, large; to my knowledge deprecated in PDF 2.0 (not checked) |
-| Decoding JPEG and JPX | The viewer's codec does it |
-| A colour management engine | The viewer can use a library for the profiles it is handed |
-| Redaction | Removing content safely means rewriting content streams and pruning resources. A half-done version is worse than none. It needs its own proposal |
+| **JavaScript** (form calculations, validation and formatting; actions) | The maintainer does **not** want to write an engine, and is open to an existing one that is simple to build. Candidates, none chosen: QuickJS or its fork QuickJS-ng (C, MIT, small, memory and time limits; pdf.js runs PDF scripts in it), MuJS (C, smaller, older JavaScript; MuPDF's). Bun is not one: it is a runtime built on WebKit's JavaScriptCore, which is large C++. The engine is the smaller part: the larger is Acrobat's object model (`app`, `doc`, `event`, `util`, fields). A sandbox without files or network, and limits on memory and time, are required: such scripts are hostile input |
+| Actions | Read them all and report them as data; the viewer runs them. Which ones pdf-zig could run itself (`ResetForm`, `Hide`, `SetOCGState`) is for the design |
+| Playing media: sound, movies, screen, 3D and rich media | pdf-zig lists them and hands out the embedded stream and its type and options; the viewer plays them (the maintainer: ffmpeg and the like) |
+| XFA forms | A separate form technology, large; deprecated in PDF 2.0 (not checked) |
+| Decoding JPEG and JPX | Today the viewer's codec does it. JPEG is the smaller task; JPX is large, like JBIG2 was. "Can we roll it ourselves?" first |
+| A colour management engine | A large task; the viewer can use a library for the profiles it is handed meanwhile |
+| Redaction | Needs its own proposal: removing content safely means rewriting content streams and pruning resources, and a half-done version is worse than none |
+| Document structure extras | Page transitions, thumbnails, article threads, portfolios, document parts, associated files |
+| Print production | Trapping, OPI, printer's marks, PDF/X |
+| Standards profiles | Checking, and then creating, PDF/A and PDF/UA files |
+
+Before the designs, a chapter-by-chapter table of the standard against pdf-zig (supported,
+partly, planned, not yet considered) would replace the lists in this file and in
+`docs/architecture.md`.
 
 ## Proposed releases
 
@@ -289,6 +311,6 @@ keeps what 0003 lists.
 | 0.9.0 | Stage 4: scans: JBIG2 decoding (released 2026-12-01) |
 | after that | Stage 5: Asian text |
 | after that | Stage 6: leftovers |
-| later | The items after stage 6, in their order |
+| later | The items after stage 6, in their order, then stage 7 |
 
 Version numbers are a guess; a stage may need more than one release.
