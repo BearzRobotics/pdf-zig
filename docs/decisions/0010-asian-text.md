@@ -1,7 +1,7 @@
 # 0010: Asian text and vertical writing
 
-Status: **proposed** (2026-12-01). Nothing is built. It is stage 5 of `docs/ROADMAP.md`,
-which the maintainer put after stage 4: this follows 0009 (JBIG2), and stage 6 follows it.
+Status: **accepted** by the maintainer, 2026-12-01, with the answers under "Questions". Being
+built. It is stage 5 of `docs/ROADMAP.md`, which follows 0009 (JBIG2); stage 6 follows it.
 
 ## What the maintainer has said
 
@@ -187,7 +187,11 @@ ours and trusted, but lookups check their bounds in every build mode like everyt
   `Font.collection` where the font is not embedded, and draw by `Glyph.text`; show
   `omissions.cmap` where the module is not there.
 
-## Questions for the maintainer
+## Questions for the maintainer (settled 2026-12-01)
+
+**Answers:** 1. as proposed. 2. **A, B and C in one release.** 3. as proposed. 4. yes. And:
+viewer code is not changed here; the library is made as good as it can be and the viewer
+adapts.
 
 1. **Data:** build the module's data from Adobe's release as a lazy dependency (proposed),
    or commit the packed table?
