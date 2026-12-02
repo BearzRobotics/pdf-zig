@@ -69,10 +69,15 @@ pub const Font = struct {
     to_unicode: ?cmap_mod.CMap = null,
 
     // Composite fonts (Type0).
-    /// Code to CID map from an embedded CMap; null means the 2-byte identity.
-    cid_map: ?cmap_mod.CMap = null,
-    /// Name of a predefined CMap other than Identity (CIDs then equal the codes).
+    /// Code to CID map from an embedded or predefined CMap, with those it adds
+    /// to; null means the 2-byte identity.
+    cid_map: ?cmap_mod.Mapping = null,
+    /// Name of a predefined CMap other than Identity.
     predefined_cmap: []const u8 = "",
+    /// The font's CMap, or one that it adds to, could not be found: a predefined
+    /// one with no provider (`Document.Options.cmaps`) or an unknown name. Codes
+    /// are then read as CIDs where there is no entry.
+    cmap_missing: bool = false,
     vertical: bool = false,
     dw: f64 = 1000,
     cid_widths: []const WidthRange = &.{},
@@ -268,12 +273,26 @@ pub const Font = struct {
         const a = doc.arena.allocator();
         if (doc.get(dict, "Encoding")) |e| switch (e) {
             .name => |n| {
-                if (!std.mem.startsWith(u8, n, "Identity")) self.predefined_cmap = n;
                 self.vertical = n.len > 0 and n[n.len - 1] == 'V';
+                if (!std.mem.startsWith(u8, n, "Identity")) {
+                    self.predefined_cmap = n;
+                    if (doc.options.cmaps) |provider| {
+                        if (provider.find(n)) |fixed| {
+                            const m = try cmap_mod.resolve(a, .{ .fixed = fixed }, provider);
+                            self.cid_map = m;
+                            self.cmap_missing = m.missing;
+                            if (m.wmode == 1) self.vertical = true;
+                        } else self.cmap_missing = true;
+                    } else self.cmap_missing = true;
+                }
             },
             .stream => |s| {
                 const data = doc.streamData(s) catch "";
-                self.cid_map = try cmap_mod.parse(a, data);
+                const parsed = try cmap_mod.parse(a, data);
+                const m = try cmap_mod.resolve(a, .{ .parsed = parsed }, doc.options.cmaps);
+                self.cid_map = m;
+                self.cmap_missing = m.missing;
+                self.vertical = m.wmode == 1;
                 if (doc.getInt(s.dict, "WMode")) |wm| self.vertical = wm == 1;
             },
             else => {},

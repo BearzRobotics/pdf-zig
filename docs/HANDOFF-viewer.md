@@ -201,6 +201,14 @@ Fonts with a vertical CMap are now placed vertically (`Text.vertical`):
   comes out one column after another, right to left, and **a page that mixes vertical
   and horizontal text gives all of one direction first** (the horizontal first).
 
+### Predefined CMaps (after 0.9.0, not yet released)
+
+- Pass `.cmaps = @import("pdf_cjk").provider()` in `Document.Options` (build with the
+  `cjk` option) so that fonts with `90ms-RKSJ-H`, `UniJIS-UCS2-H` and the like are read.
+  **Carry `pdf_cjk.notice()` (Adobe's BSD-3-Clause text) with your licences.**
+- `omissions.cmap` is set when a font's CMap was not found: show it as you do other
+  omissions. Glyph `cid`s are now right for these fonts; their Unicode comes with step C.
+
 ### Page operations
 
 `compose.Builder` writes a **new** document; it never changes the open one. Read

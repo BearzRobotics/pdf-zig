@@ -3,6 +3,13 @@
     .fingerprint = 0xef0db8ce2595b1f,
     .version = "0.9.0",
     .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
+    .dependencies = .{
+        .cmap_resources = .{
+            .url = "https://github.com/adobe-type-tools/cmap-resources/archive/refs/tags/20231115.tar.gz",
+            .hash = "N-V-__8AAI0bGAHTeqgbcas-fh55CtWy0tUtRND4u-cGALt_",
+            // Adobe's CMaps (BSD-3-Clause), read only by `-Dcjk=true`.
+            .lazy = true,
+        },
+    },
     .paths = .{ "build.zig", "build.zig.zon", "src", "examples", "ai", "docs", "test", "LICENSE", "README.md" },
 }

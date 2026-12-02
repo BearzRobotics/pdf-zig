@@ -11,6 +11,13 @@
   runs in columns, from the right to the left, each from the top down, and the boxes of
   `text.layout` follow the glyphs.
 
+- **Predefined CMaps** (step B): `Document.Options.cmaps` takes a `cmap.Provider`, and
+  the optional module `pdf_cjk` (`-Dcjk=true`) is one, with the CMaps of ISO 32000-1
+  table 118, made at build time from Adobe's `cmap-resources` (BSD-3-Clause; fetched only
+  with the option). Fonts with these CMaps then get the right code lengths, CIDs and
+  widths. `usecmap` and `/WMode` are read in every CMap. `omissions.cmap` says when a
+  font's CMap could not be found (its codes are then read as CIDs, as before).
+
 ### Changed behaviour
 
 - **`display.Glyph` has new fields:** `y`, `advance_y`, `origin_x` and `origin_y`, and

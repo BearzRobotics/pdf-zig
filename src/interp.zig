@@ -1009,6 +1009,7 @@ const Run = struct {
         for (glyphs.items) |g| if (g.text.len == 0) {
             self.r.omissions.no_unicode = true;
         };
+        if (f.cmap_missing) self.r.omissions.cmap = true;
         const run_tm = self.tm;
         // A Type 3 font draws its glyphs as the paths of their procedures
         // (`type3Run`). The run is also emitted as invisible text (mode 3) so

@@ -244,3 +244,36 @@ It follows the proposal, with these points that the text did not say:
   is small: bullets, soft hyphens, middle dots, a few full stops. **The order of vertical
   text in real files is therefore not yet compared;** it needs the Unicode of step C.
 - Debug tests pass. The full set (all build modes, musl) runs before the release.
+
+### Step B: predefined CMaps (2026-12-02)
+
+`src/cmap.zig` (`Provider`, `Packed`, `Mapping`, `resolve`, `pack`), `src/font.zig`,
+`src/document.zig` (`Options.cmaps`), `src/cjk/` (module `pdf_cjk`), `build.zig`,
+`src/predefined_tests.zig`, `src/cjk/cjk_tests.zig`. As proposed, with these points:
+
+- **`usecmap` and `/WMode`** are now read from every CMap, embedded ones too. An embedded
+  CMap may add to a predefined one (it finds it through the provider). A font is vertical
+  if its CMap says `/WMode 1`, or its name ends in `V` as before.
+- **A chain of CMaps** (`Mapping`) holds at most 9 (`max_chain` 8 beyond the first); a
+  name met twice, a name the provider does not have, or no provider ends it with
+  `missing` set. The first CMap with an entry wins, and the code space is that of all.
+- **`Document.Options.cmaps`** is the provider; without it (or with a name it lacks) the
+  codes are read as CIDs as before, and **`omissions.cmap`** is set. `Font.cmap_missing`
+  says it of one font.
+- **`pdf_cjk`** (`-Dcjk=true`) holds the 59 CMaps of table 118 and those they add to
+  (about 1 MB). `src/cjk/generate.zig` reads Adobe's `cmap-resources` 20231115, a lazy
+  dependency fetched only with the option, and writes the data at build time; nothing of
+  Adobe's is in the repository. Codes of each length are stored as sorted runs
+  (`first code, span, first CID`) and found by binary search without allocating.
+  CIDs past 65535 are dropped, since no glyph has one. **Adobe's licence text
+  (BSD-3-Clause) is in the data and `pdf_cjk.notice()` returns it: a program that includes
+  the module must carry it.**
+- Not in the data, as decided: UTF-8, UTF-32, Manga and Identity-UTF16 CMaps, and
+  `Identity-H` and `-V` (they need none).
+
+**Checked:** `zig build test -Dcjk=true` compares the data with a parse of Adobe's own
+text, for every one- and two-byte code of every name in table 118 (with its chain), and
+the ends of every longer range; spot values taken from the files; the vertical maps differ
+from the horizontal in a small number of codes. Fonts, chains, loops, missing names and
+the omission are tested with a provider of the tests' own. Debug tests pass; the full
+set runs before the release.

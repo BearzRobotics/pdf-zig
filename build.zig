@@ -38,6 +38,42 @@ pub fn build(b: *std.Build) void {
         });
     } else null;
 
+    // The predefined CMaps of Chinese, Japanese and Korean fonts, from Adobe's
+    // `cmap-resources` (BSD-3-Clause), which is fetched only when this is set.
+    // A dependent asks for it with the same option and imports `pdf_cjk`.
+    const with_cjk = b.option(bool, "cjk", "Build pdf_cjk, the predefined CMaps of Chinese, Japanese and Korean fonts, from Adobe's cmap-resources (fetched when set)") orelse false;
+    var cmap_resources_path: ?std.Build.LazyPath = null;
+    const cjk_mod: ?*std.Build.Module = if (with_cjk) cjk: {
+        const resources = b.lazyDependency("cmap_resources", .{}) orelse break :cjk null;
+        cmap_resources_path = resources.path("");
+        // The generator runs where the build does, whatever the target.
+        const cmap_host = b.createModule(.{
+            .root_source_file = b.path("src/cmap.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        });
+        const generator = b.addExecutable(.{
+            .name = "generate_cjk",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/cjk/generate.zig"),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+                .imports = &.{.{ .name = "cmap", .module = cmap_host }},
+            }),
+        });
+        const run = b.addRunArtifact(generator);
+        run.addDirectoryArg(resources.path(""));
+        const data = run.addOutputFileArg("cjk.bin");
+        const module = b.addModule("pdf_cjk", .{
+            .root_source_file = b.path("src/cjk/cjk.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "pdf", .module = mod }},
+        });
+        module.addAnonymousImport("cjk.bin", .{ .root_source_file = data });
+        break :cjk module;
+    } else null;
+
     // A small program for trying the library out: `zig build` then `zig-out/bin/pdfinfo FILE`.
     const pdfinfo = b.addExecutable(.{
         .name = "pdfinfo",
@@ -215,6 +251,20 @@ pub fn build(b: *std.Build) void {
     }
     const unit = b.addTest(.{ .root_module = mod });
     test_step.dependOn(&b.addRunArtifact(unit).step);
+
+    if (cjk_mod) |cjk| {
+        // The data against Adobe's text.
+        const cjk_options = b.addOptions();
+        cjk_options.addOptionPathDirectory("cmap_resources", cmap_resources_path.?);
+        const cjk_tests = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("src/cjk/cjk_tests.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{ .{ .name = "pdf", .module = mod }, .{ .name = "pdf_cjk", .module = cjk } },
+        }) });
+        cjk_tests.root_module.addOptions("build_options", cjk_options);
+        test_step.dependOn(&b.addRunArtifact(cjk_tests).step);
+    }
 
     if (openssl_mod) |backend| {
         // The files and expected answers that every verification backend shares.

@@ -14,6 +14,7 @@ const crypt = @import("crypt.zig");
 const color = @import("color.zig");
 const function = @import("function.zig");
 const font = @import("font.zig");
+const cmap = @import("cmap.zig");
 const Object = object.Object;
 const Dict = object.Dict;
 const Ref = object.Ref;
@@ -34,6 +35,10 @@ pub const Options = struct {
     max_sections: usize = 4096,
     /// The user password of an encrypted file (the empty password opens most).
     password: []const u8 = "",
+    /// Where the predefined CMaps of Chinese, Japanese and Korean fonts come
+    /// from (ISO 32000-1 table 118): `pdf_cjk` is one. Without it such a font
+    /// is read as if each code were its CID, and `omissions.cmap` says so.
+    cmaps: ?cmap.Provider = null,
 };
 
 pub const Error = error{

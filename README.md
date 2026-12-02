@@ -128,6 +128,11 @@ exe.root_module.addImport("pdf_openssl", dep.module("pdf_openssl"));
 const report = try pdf.verify.check(arena, &doc, s, @import("pdf_openssl").verifier());
 ```
 
+The optional module `pdf_cjk` (`-Dcjk=true`, fetches Adobe's CMap resources, BSD-3-Clause)
+holds the predefined CMaps of Chinese, Japanese and Korean fonts. Pass
+`.cmaps = @import("pdf_cjk").provider()` to `Document.open`, and carry `pdf_cjk.notice()`
+with your licences.
+
 A second, separate step asks whether the signer's certificate leads to someone **you**
 trust. pdf-zig has no list of its own and does not read the system's:
 

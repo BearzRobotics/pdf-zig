@@ -3,9 +3,14 @@
 //! character codes to Unicode text, and embedded CID maps from codes to CIDs.
 //!
 //! Only the operators that carry data are read: `codespacerange`, `bfchar`,
-//! `bfrange`, `cidchar`, `cidrange` and `notdefrange` (ignored). `usecmap` and
-//! the predefined CJK maps are not followed; `Identity-H` and `Identity-V` are
-//! handled by the caller.
+//! `bfrange`, `cidchar`, `cidrange` and `notdefrange` (ignored), the name that
+//! `usecmap` takes and `/WMode`. `Identity-H` and `Identity-V` are handled by
+//! the caller.
+//!
+//! **The predefined CMaps** of ISO 32000-1 table 118 are data that pdf-zig does
+//! not hold itself: a program passes a `Provider` (decision 0010; `pdf_cjk` is
+//! one), which gives them as `Packed`, static and sorted, so that a lookup
+//! allocates nothing. A `Mapping` puts a CMap and those it `usecmap`s together.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -13,6 +18,34 @@ const object = @import("object.zig");
 const spans_mod = @import("spans.zig");
 
 pub const CodeSpace = struct { lo: u32, hi: u32, bytes: u8 };
+
+/// How many bytes the next code at `s` takes, from these code space ranges
+/// (9.7.6.2), or `default` if there are none.
+pub fn codeLengthIn(spaces: []const CodeSpace, s: []const u8, default: u8) u8 {
+    if (spaces.len == 0) return @min(default, @as(u8, @intCast(@min(s.len, 255))));
+    var best: u8 = 0;
+    var best_matched: usize = 0;
+    for (spaces) |sp| {
+        // Each byte lies within the range of the bytes at its place
+        // (9.7.6.2): <8140> <9FFC> does not take 82 20.
+        var matched: usize = 0;
+        while (matched < sp.bytes and matched < s.len) : (matched += 1) {
+            const shift: u5 = @intCast(8 * (sp.bytes - 1 - matched));
+            const lo: u8 = @truncate(sp.lo >> shift);
+            const hi: u8 = @truncate(sp.hi >> shift);
+            if (s[matched] < lo or s[matched] > hi) break;
+        }
+        if (matched == sp.bytes) return sp.bytes;
+        // No valid code so far. The one to consume is as long as those of
+        // the range that matches the most bytes, the shortest of equals;
+        // with no byte matching, that is the shortest of all (9.7.6.3).
+        if (best == 0 or matched > best_matched or (matched == best_matched and sp.bytes < best)) {
+            best = sp.bytes;
+            best_matched = matched;
+        }
+    }
+    return @min(best, @as(u8, @intCast(@min(s.len, 255))));
+}
 
 /// A run of codes `lo..=hi` of `bytes` bytes. For a Unicode map `dst` is the
 /// UTF-16 text of code `first`; later codes add to its last unit. For a CID map
@@ -31,6 +64,10 @@ const Range = struct {
 pub const CMap = struct {
     spaces: []const CodeSpace = &.{},
     ranges: []const Range = &.{},
+    /// The name of the CMap that this one adds to (`usecmap`), or empty.
+    use: []const u8 = "",
+    /// `/WMode`: 1 for vertical writing.
+    wmode: u8 = 0,
 
     /// Largest number of entries read from one CMap.
     pub const max_entries = 1 << 20;
@@ -41,29 +78,7 @@ pub const CMap = struct {
     /// How many bytes the next code at `s` takes: from the code space ranges
     /// (9.7.6.2), or `default` if none matches.
     pub fn codeLength(self: CMap, s: []const u8, default: u8) u8 {
-        if (self.spaces.len == 0) return @min(default, @as(u8, @intCast(@min(s.len, 255))));
-        var best: u8 = 0;
-        var best_matched: usize = 0;
-        for (self.spaces) |sp| {
-            // Each byte lies within the range of the bytes at its place
-            // (9.7.6.2): <8140> <9FFC> does not take 82 20.
-            var matched: usize = 0;
-            while (matched < sp.bytes and matched < s.len) : (matched += 1) {
-                const shift: u5 = @intCast(8 * (sp.bytes - 1 - matched));
-                const lo: u8 = @truncate(sp.lo >> shift);
-                const hi: u8 = @truncate(sp.hi >> shift);
-                if (s[matched] < lo or s[matched] > hi) break;
-            }
-            if (matched == sp.bytes) return sp.bytes;
-            // No valid code so far. The one to consume is as long as those of
-            // the range that matches the most bytes, the shortest of equals;
-            // with no byte matching, that is the shortest of all (9.7.6.3).
-            if (best == 0 or matched > best_matched or (matched == best_matched and sp.bytes < best)) {
-                best = sp.bytes;
-                best_matched = matched;
-            }
-        }
-        return @min(best, @as(u8, @intCast(@min(s.len, 255))));
+        return codeLengthIn(self.spaces, s, default);
     }
 
     fn find(self: CMap, code: u32, bytes: u8) ?*const Range {
@@ -153,6 +168,11 @@ pub fn parse(a: Allocator, src: []const u8) Allocator.Error!CMap {
     var section: enum { none, space, bfchar, bfrange, cidchar, cidrange } = .none;
     var pending: [3]object.Object = undefined;
     var npending: usize = 0;
+    // The last name outside a section, which `usecmap` takes, and `/WMode`'s number.
+    var last_name: []const u8 = "";
+    var use: []const u8 = "";
+    var wmode: u8 = 0;
+    var wmode_next = false;
 
     while (true) {
         p.skipWs();
@@ -170,7 +190,20 @@ pub fn parse(a: Allocator, src: []const u8) Allocator.Error!CMap {
                 };
                 continue;
             };
-            if (section == .none) continue;
+            if (section == .none) {
+                switch (o) {
+                    .name => |n| {
+                        last_name = n;
+                        wmode_next = std.mem.eql(u8, n, "WMode");
+                    },
+                    .integer => |v| {
+                        if (wmode_next) wmode = if (v == 1) 1 else 0;
+                        wmode_next = false;
+                    },
+                    else => wmode_next = false,
+                }
+                continue;
+            }
             // `[ ... ]` arrays appear as the destination of bfrange.
             pending[npending % 3] = o;
             npending += 1;
@@ -228,6 +261,7 @@ pub fn parse(a: Allocator, src: []const u8) Allocator.Error!CMap {
         while (p.pos < p.src.len and object.isRegular(p.src[p.pos])) p.pos += 1;
         const word = p.src[start..p.pos];
         npending = 0;
+        if (std.mem.eql(u8, word, "usecmap")) use = last_name;
         if (std.mem.eql(u8, word, "begincodespacerange")) section = .space;
         if (std.mem.eql(u8, word, "beginbfchar")) section = .bfchar;
         if (std.mem.eql(u8, word, "beginbfrange")) section = .bfrange;
@@ -236,7 +270,7 @@ pub fn parse(a: Allocator, src: []const u8) Allocator.Error!CMap {
         if (std.mem.startsWith(u8, word, "end")) section = .none;
         if (std.mem.eql(u8, word, "beginnotdefchar") or std.mem.eql(u8, word, "beginnotdefrange")) section = .none;
     }
-    return .{ .spaces = spaces.items, .ranges = try disjointRanges(a, ranges.items) };
+    return .{ .spaces = spaces.items, .ranges = try disjointRanges(a, ranges.items), .use = use, .wmode = wmode };
 }
 
 /// The ranges as `find` needs them: sorted by code length, and within one
@@ -255,6 +289,184 @@ fn disjointRanges(a: Allocator, defined: []const Range) Allocator.Error![]const 
         }
     }
     return out.items;
+}
+
+/// The predefined CMaps are data that a program or module keeps: a
+/// `Provider` answers "the CMap of this name" (table 118), or null. **What it
+/// returns must outlive every document.**
+pub const Provider = struct {
+    ptr: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// Names the provider in reports. It must outlive them.
+        name: []const u8,
+        find: *const fn (ptr: *anyopaque, name: []const u8) ?Packed,
+    };
+
+    pub fn find(self: Provider, name: []const u8) ?Packed {
+        return self.vtable.find(self.ptr, name);
+    }
+};
+
+/// A code space range as stored: `bytes` bytes, bytes in `lo` to `hi` each.
+pub const PackedSpace = extern struct { lo: u32, hi: u32, bytes: u32 };
+
+/// A run of codes `lo` to `lo + span`, of CIDs from `cid` on.
+pub const PackedRun = extern struct { lo: u32, span: u16, cid: u16 };
+
+/// A CID map held as static, sorted data, so that lookups allocate nothing.
+pub const Packed = struct {
+    /// The CMap that this one adds to, by name, or empty (`usecmap`).
+    use: []const u8 = "",
+    wmode: u8 = 0,
+    spaces: []align(1) const PackedSpace = &.{},
+    /// The runs of codes of 1, 2, 3 and 4 bytes, each sorted by `lo` and disjoint.
+    runs: [4][]align(1) const PackedRun = .{ &.{}, &.{}, &.{}, &.{} },
+
+    pub fn cid(self: Packed, code: u32, bytes: u8) ?u32 {
+        if (bytes < 1 or bytes > 4) return null;
+        const runs = self.runs[bytes - 1];
+        // The last run starting at or before the code.
+        var lo: usize = 0;
+        var hi: usize = runs.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (runs[mid].lo <= code) lo = mid + 1 else hi = mid;
+        }
+        if (lo == 0) return null;
+        const run = runs[lo - 1];
+        const offset = code - run.lo;
+        if (offset > run.span) return null;
+        return @as(u32, run.cid) + offset;
+    }
+};
+
+/// The CID runs of a parsed CID map, one slice for each code length of 1 to 4,
+/// for a `Packed`: adjacent codes with adjacent CIDs are one run, and a run
+/// that is too long for a `u16` span is cut. For a tool that makes the data.
+pub fn pack(a: Allocator, m: CMap) Allocator.Error![4][]PackedRun {
+    var out: [4]std.ArrayList(PackedRun) = .{ .empty, .empty, .empty, .empty };
+    for (m.ranges) |r| {
+        if (r.bytes < 1 or r.bytes > 4 or r.dst.len == 0) continue;
+        const list = &out[r.bytes - 1];
+        // The CID of the first code of this piece, and its end: no CID is past 65535.
+        var code: u64 = r.lo;
+        var cid: u64 = @as(u64, r.dst[0]) + (r.lo - r.first);
+        while (code <= r.hi and cid <= 65535) {
+            const room = @min(@as(u64, r.hi) - code, 65535 - cid);
+            const span: u64 = @min(room, 65535);
+            const next: PackedRun = .{ .lo = @intCast(code), .span = @intCast(span), .cid = @intCast(cid) };
+            if (list.items.len > 0) {
+                const last = &list.items[list.items.len - 1];
+                const end = @as(u64, last.lo) + last.span;
+                if (end + 1 == next.lo and @as(u64, last.cid) + last.span + 1 == next.cid and @as(u64, last.span) + 1 + next.span <= 65535) {
+                    last.span += next.span + 1;
+                    code += span + 1;
+                    cid += span + 1;
+                    continue;
+                }
+            }
+            try list.append(a, next);
+            code += span + 1;
+            cid += span + 1;
+        }
+    }
+    return .{ out[0].items, out[1].items, out[2].items, out[3].items };
+}
+
+/// The code space ranges of a parsed CMap, as stored in a `Packed`.
+pub fn packSpaces(a: Allocator, m: CMap) Allocator.Error![]PackedSpace {
+    const out = try a.alloc(PackedSpace, m.spaces.len);
+    for (m.spaces, out) |sp, *slot| slot.* = .{ .lo = sp.lo, .hi = sp.hi, .bytes = sp.bytes };
+    return out;
+}
+
+/// One of the CMaps of a `Mapping`.
+pub const Layer = union(enum) {
+    parsed: CMap,
+    fixed: Packed,
+
+    fn cid(self: Layer, code: u32, bytes: u8) ?u32 {
+        return switch (self) {
+            .parsed => |m| m.cid(code, bytes),
+            .fixed => |m| m.cid(code, bytes),
+        };
+    }
+};
+
+/// A CMap with the ones it adds to: the first layer that has an entry wins
+/// (`usecmap`), and the code space is that of them all.
+pub const Mapping = struct {
+    layers: []const Layer,
+    spaces: []const CodeSpace,
+    /// 1 if the first CMap writes vertically.
+    wmode: u8 = 0,
+    /// A CMap that this one adds to could not be found.
+    missing: bool = false,
+
+    pub fn codeLength(self: Mapping, s: []const u8, default: u8) u8 {
+        return codeLengthIn(self.spaces, s, default);
+    }
+
+    pub fn cid(self: Mapping, code: u32, bytes: u8) ?u32 {
+        for (self.layers) |layer| if (layer.cid(code, bytes)) |c| return c;
+        return null;
+    }
+};
+
+/// How many CMaps `usecmap` may chain.
+pub const max_chain = 8;
+
+/// `first` with the CMaps it adds to, found through `provider`. A name that
+/// cannot be found, or a chain that is too long or loops, ends it with
+/// `missing` set.
+pub fn resolve(a: Allocator, first: Layer, provider: ?Provider) Allocator.Error!Mapping {
+    var layers: std.ArrayList(Layer) = .empty;
+    var spaces: std.ArrayList(CodeSpace) = .empty;
+    var missing = false;
+    var current = first;
+    var names: [max_chain][]const u8 = undefined;
+    var seen: usize = 0;
+    while (true) {
+        try layers.append(a, current);
+        switch (current) {
+            .parsed => |m| try spaces.appendSlice(a, m.spaces),
+            .fixed => |m| for (m.spaces) |sp| {
+                if (sp.bytes < 1 or sp.bytes > 4) continue;
+                try spaces.append(a, .{ .lo = sp.lo, .hi = sp.hi, .bytes = @intCast(sp.bytes) });
+            },
+        }
+        const use = switch (current) {
+            .parsed => |m| m.use,
+            .fixed => |m| m.use,
+        };
+        if (use.len == 0) break;
+        // Not twice, and not without end.
+        var again = false;
+        for (names[0..seen]) |name| if (std.mem.eql(u8, name, use)) {
+            again = true;
+        };
+        if (again or seen == max_chain) {
+            missing = true;
+            break;
+        }
+        names[seen] = use;
+        seen += 1;
+        const next = (provider orelse {
+            missing = true;
+            break;
+        }).find(use) orelse {
+            missing = true;
+            break;
+        };
+        current = .{ .fixed = next };
+    }
+    const wmode: u8 = switch (first) {
+        .parsed => |m| m.wmode,
+        .fixed => |m| m.wmode,
+    };
+    return .{ .layers = layers.items, .spaces = spaces.items, .wmode = wmode, .missing = missing };
 }
 
 test "ToUnicode: bfchar, bfrange, array form, ligature text" {
@@ -513,4 +725,163 @@ test "random programs made of real operators are parsed and looked up safely" {
     }
     // The programs do define something.
     try std.testing.expect(mapped > 100);
+}
+
+const TestProvider = struct {
+    maps: []const struct { name: []const u8, map: Packed },
+
+    fn find(ptr: *anyopaque, name: []const u8) ?Packed {
+        const self: *TestProvider = @ptrCast(@alignCast(ptr));
+        for (self.maps) |m| if (std.mem.eql(u8, m.name, name)) return m.map;
+        return null;
+    }
+
+    fn provider(self: *TestProvider) Provider {
+        return .{ .ptr = self, .vtable = &.{ .name = "test", .find = find } };
+    }
+};
+
+test "usecmap and WMode are read from a CMap" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try parse(a, "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /Base-H usecmap /CMapName /X def /WMode 1 def 1 begincidchar <41> 7 endcidchar endcmap");
+    try std.testing.expectEqualStrings("Base-H", m.use);
+    try std.testing.expectEqual(@as(u8, 1), m.wmode);
+    const plain = try parse(a, "/WMode 0 def 1 begincidchar <41> 7 endcidchar");
+    try std.testing.expectEqualStrings("", plain.use);
+    try std.testing.expectEqual(@as(u8, 0), plain.wmode);
+    // A name before the word is the one taken, and WMode takes only its number.
+    const odd = try parse(a, "/Other (x) /Real usecmap /WMode (y) 1");
+    try std.testing.expectEqualStrings("Real", odd.use);
+    try std.testing.expectEqual(@as(u8, 0), odd.wmode);
+}
+
+test "static CMaps: runs of codes, mixed lengths, and a CMap added to another" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A base: one-byte 20 to 7E from CID 1, and two-byte 8140 to 817E from 633.
+    const base_spaces = [_]PackedSpace{ .{ .lo = 0x00, .hi = 0x80, .bytes = 1 }, .{ .lo = 0x8140, .hi = 0xFEFE, .bytes = 2 } };
+    const base_one = [_]PackedRun{.{ .lo = 0x20, .span = 0x5E, .cid = 1 }};
+    const base_two = [_]PackedRun{ .{ .lo = 0x8140, .span = 0x3E, .cid = 633 }, .{ .lo = 0x8200, .span = 16, .cid = 1000 } };
+    var base_runs: [4][]align(1) const PackedRun = .{ &base_one, &base_two, &.{}, &.{} };
+    _ = &base_runs;
+    // A vertical one: a different CID for 0x8141, and nothing else.
+    const over_two = [_]PackedRun{.{ .lo = 0x8141, .span = 0, .cid = 7791 }};
+    var provider: TestProvider = .{ .maps = &.{.{ .name = "Base-H", .map = .{ .spaces = &base_spaces, .runs = .{ &base_one, &base_two, &.{}, &.{} } } }} };
+    const over: Packed = .{ .use = "Base-H", .wmode = 1, .runs = .{ &.{}, &over_two, &.{}, &.{} } };
+    const m = try resolve(a, .{ .fixed = over }, provider.provider());
+    try std.testing.expect(!m.missing);
+    try std.testing.expectEqual(@as(u8, 1), m.wmode);
+    try std.testing.expectEqual(@as(usize, 2), m.layers.len);
+    // The first layer wins.
+    try std.testing.expectEqual(@as(?u32, 7791), m.cid(0x8141, 2));
+    try std.testing.expectEqual(@as(?u32, 633), m.cid(0x8140, 2));
+    try std.testing.expectEqual(@as(?u32, 635), m.cid(0x8142, 2));
+    try std.testing.expectEqual(@as(?u32, 1016), m.cid(0x8210, 2));
+    try std.testing.expectEqual(@as(?u32, null), m.cid(0x8211, 2));
+    try std.testing.expectEqual(@as(?u32, 1), m.cid(0x20, 1));
+    try std.testing.expectEqual(@as(?u32, 0x5F), m.cid(0x7E, 1));
+    try std.testing.expectEqual(@as(?u32, null), m.cid(0x7F, 1));
+    try std.testing.expectEqual(@as(?u32, null), m.cid(0x20, 2));
+    try std.testing.expectEqual(@as(?u32, null), m.cid(0x20, 5));
+    try std.testing.expectEqual(@as(?u32, null), m.cid(0x20, 0));
+    // The code space is the base's, and the string is cut where it says.
+    try std.testing.expectEqual(@as(u8, 1), m.codeLength("\x41\x42", 2));
+    try std.testing.expectEqual(@as(u8, 2), m.codeLength("\x81\x41", 2));
+    // A parsed CMap in front of a static one.
+    const parsed = try parse(a, "/Base-H usecmap 1 begincidchar <8142> 9000 endcidchar");
+    const both = try resolve(a, .{ .parsed = parsed }, provider.provider());
+    try std.testing.expectEqual(@as(?u32, 9000), both.cid(0x8142, 2));
+    try std.testing.expectEqual(@as(?u32, 633), both.cid(0x8140, 2));
+}
+
+test "a CMap that cannot be completed is marked, and chains are bounded" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // No provider, an unknown name, a loop, and a chain of nine.
+    const named = try parse(a, "/Nowhere usecmap 1 begincidchar <41> 7 endcidchar");
+    const none = try resolve(a, .{ .parsed = named }, null);
+    try std.testing.expect(none.missing);
+    try std.testing.expectEqual(@as(?u32, 7), none.cid(0x41, 1));
+    var empty: TestProvider = .{ .maps = &.{} };
+    try std.testing.expect((try resolve(a, .{ .parsed = named }, empty.provider())).missing);
+
+    var loop: TestProvider = .{ .maps = &.{ .{ .name = "A", .map = .{ .use = "B" } }, .{ .name = "B", .map = .{ .use = "A" } } } };
+    const looping = try resolve(a, .{ .fixed = .{ .use = "A" } }, loop.provider());
+    try std.testing.expect(looping.missing);
+    try std.testing.expectEqual(@as(usize, 3), looping.layers.len);
+
+    var chain: TestProvider = .{ .maps = &.{
+        .{ .name = "M1", .map = .{ .use = "M2" } }, .{ .name = "M2", .map = .{ .use = "M3" } },
+        .{ .name = "M3", .map = .{ .use = "M4" } }, .{ .name = "M4", .map = .{ .use = "M5" } },
+        .{ .name = "M5", .map = .{ .use = "M6" } }, .{ .name = "M6", .map = .{ .use = "M7" } },
+        .{ .name = "M7", .map = .{ .use = "M8" } }, .{ .name = "M8", .map = .{ .use = "M9" } },
+        .{ .name = "M9", .map = .{} },
+    } };
+    // The first and eight more: M9 is the ninth, past the limit.
+    const long = try resolve(a, .{ .fixed = .{ .use = "M1" } }, chain.provider());
+    try std.testing.expect(long.missing);
+    try std.testing.expectEqual(@as(usize, max_chain + 1), long.layers.len);
+    // Seven are fine: the chain ends at M8's end.
+    const fits = try resolve(a, .{ .fixed = .{ .use = "M3" } }, chain.provider());
+    try std.testing.expect(!fits.missing);
+}
+
+test "a static CMap's runs are bounded by their span" {
+    const run = [_]PackedRun{.{ .lo = 0xFFFF_FF00, .span = 0xFFFF, .cid = 0xFFFF }};
+    const m: Packed = .{ .runs = .{ &.{}, &.{}, &.{}, &run } };
+    // The end of the code range and of the CID range do not overflow.
+    try std.testing.expectEqual(@as(?u32, 0xFFFF + 0xFF), m.cid(0xFFFF_FFFF, 4));
+    try std.testing.expectEqual(@as(?u32, 0xFFFF), m.cid(0xFFFF_FF00, 4));
+    try std.testing.expectEqual(@as(?u32, null), m.cid(0xFFFF_FEFF, 4));
+}
+
+test "packing a CID map keeps every code's CID, and merges neighbours" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try parse(a,
+        \\2 begincodespacerange <00> <7F> <8140> <FEFE> endcodespacerange
+        \\3 begincidrange <20> <40> 1 <41> <5A> 34 <5C> <7E> 100 endcidrange
+        \\2 begincidchar <8140> 633 <8141> 634 endcidchar
+        \\2 begincidrange <8142> <817E> 635 <8200> <9FFF> 60000 endcidrange
+        \\1 begincidrange <01020300> <010203FF> 300 endcidrange
+        \\1 begincidchar <0000> 9 endcidchar
+    );
+    const runs = try pack(a, m);
+    const packed_map: Packed = .{ .runs = .{ runs[0], runs[1], runs[2], runs[3] } };
+    // 20 to 5A is one run (5C to 7E the other), and 0000, 8140 to 817E and 8200 on
+    // make three of two bytes: the neighbours were merged.
+    try std.testing.expectEqual(@as(usize, 2), runs[0].len);
+    try std.testing.expectEqual(@as(usize, 3), runs[1].len);
+    // Every code of every length agrees with the map it came from.
+    for (0..0x100) |code| try std.testing.expectEqual(m.cid(@intCast(code), 1), packed_map.cid(@intCast(code), 1));
+    for (0..0x10000) |code| {
+        // The parsed map can say CIDs past 65535, where no glyph is; the packed one does not.
+        const want = m.cid(@intCast(code), 2);
+        try std.testing.expectEqual(if (want != null and want.? > 65535) null else want, packed_map.cid(@intCast(code), 2));
+    }
+    for (0x01020200..0x01020400) |code| try std.testing.expectEqual(m.cid(@intCast(code), 4), packed_map.cid(@intCast(code), 4));
+    // The 2-byte run of CIDs from 60000 stops at 65535, where a CID ends.
+    try std.testing.expectEqual(@as(?u32, 65535), packed_map.cid(0x8200 + 5535, 2));
+    try std.testing.expectEqual(@as(?u32, null), packed_map.cid(0x8200 + 5536, 2));
+    const sp = try packSpaces(a, m);
+    try std.testing.expectEqual(@as(usize, 2), sp.len);
+    try std.testing.expectEqual(@as(u32, 2), sp[1].bytes);
+}
+
+test "a long range is cut into spans, and still agrees" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try parse(a, "1 begincidrange <00000000> <0003FFFF> 0 endcidrange");
+    const runs = try pack(a, m);
+    const packed_map: Packed = .{ .runs = .{ runs[0], runs[1], runs[2], runs[3] } };
+    // CIDs end at 65535, so only the first 65536 codes have one.
+    try std.testing.expectEqual(@as(usize, 1), runs[3].len);
+    for ([_]u32{ 0, 1, 255, 65535 }) |code| try std.testing.expectEqual(m.cid(code, 4), packed_map.cid(code, 4));
+    try std.testing.expectEqual(@as(?u32, null), packed_map.cid(65536, 4));
 }

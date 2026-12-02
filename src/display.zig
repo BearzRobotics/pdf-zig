@@ -274,7 +274,10 @@ pub const Omissions = packed struct(u16) {
     vertical_text: bool = false,
     /// An image soft mask with `/Matte`, which is not undone.
     matte: bool = false,
-    _: u3 = 0,
+    /// A composite font's CMap, or one it adds to, could not be found, so its
+    /// codes were read as CIDs (`Document.Options.cmaps`).
+    cmap: bool = false,
+    _: u2 = 0,
 
     pub fn contentMissing(self: Omissions) bool {
         return self.undecodable or self.bad_function or self.too_deep or self.shading;
