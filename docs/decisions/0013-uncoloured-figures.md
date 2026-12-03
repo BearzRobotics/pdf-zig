@@ -1,6 +1,6 @@
 # 0013: Colour inside uncoloured glyphs and patterns
 
-Status: **proposed** (2026-12-03), small enough to build at once. Stage 6, from the forms
+Status: **built** (2026-12-03). Stage 6, from the forms
 leftovers in `docs/ROADMAP.md` ("ignoring colour inside Type 3 `d1` glyphs").
 
 ## Problem
@@ -20,10 +20,23 @@ producers that write `d1` carelessly) is drawn in that colour, not the text colo
   mask (inline images too). The graphics state `gs` entries `TR TR2 BG BG2 UCR UCR2 HT` are
   not read by pdf-zig at all, so need nothing.
 - It lasts to the end of the glyph (the glyph's `q`/`Q` do not end it, since the standard
-  restricts "any glyph description that uses d1"), including a form it draws. `type3Run` sets it
-  off at the start of each glyph and puts the caller's value back after.
+  restricts "any glyph description that uses d1"), including a form it draws. A glyph shown inside
+  a locked one stays locked; `type3Run` puts the caller's value back after each glyph, and `d1`
+  acts only inside a glyph (`Run.in_glyph`), so a stray `d1` on a page locks nothing.
 - `d0` glyphs keep their colours.
 - No display-list change, so no viewer work.
+
+## As built
+
+`Run.colors_locked` and `Run.in_glyph` in `src/interp.zig`; tests in `src/uncoloured_tests.zig`.
+As proposed, plus: a pattern with no `/PaintType` is a coloured one; a Type 3 glyph shown inside a
+locked glyph stays locked (otherwise nested content could colour a glyph that must take the
+text's colour).
+
+**Checked:** tests for every colour operator class, strokes, `sh`, images and image masks (inline),
+`d0` glyphs, a stray `d1` on a page, the end of the lock with the glyph, nested glyphs, and
+coloured and uncoloured patterns. Each safeguard removed in turn
+(`test/tools/mutants-uncoloured.py`, 17 changes): all caught, after tests were added for six.
 
 ## Not decided here
 

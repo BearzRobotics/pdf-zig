@@ -368,6 +368,12 @@ const Run = struct {
     ops: usize = 0,
     content_bytes: usize = 0,
     depth: u8 = 0,
+    /// Inside a Type 3 glyph that began with `d1`, or the cell of an uncoloured tiling
+    /// pattern: operators that set colour, and images that are not masks, are ignored
+    /// (ISO 32000-1 8.6.8 and 9.6.5; decision 0013).
+    colors_locked: bool = false,
+    /// Running a Type 3 glyph's description: only there does `d1` mean anything.
+    in_glyph: bool = false,
     /// Marked-content nesting: how many open sections hide their content.
     hidden_depth: u32 = 0,
     mc_stack: std.ArrayList(bool) = .empty,
@@ -471,6 +477,10 @@ const Run = struct {
 
     fn execute(self: *Run, op: content.Op) Error!void {
         const which = std.meta.stringToEnum(Opn, op.name) orelse return;
+        if (self.colors_locked) switch (which) {
+            .CS, .cs, .SC, .SCN, .sc, .scn, .G, .g, .RG, .rg, .K, .k, .ri, .sh => return,
+            else => {},
+        };
         switch (which) {
             .q => try self.save(),
             .Q => if (self.stack.items.len > self.floor) try self.restore(),
@@ -503,7 +513,9 @@ const Run = struct {
                 };
             },
             .ri, .i, .MP, .DP, .BX, .EX, .d0 => {},
-            .d1 => {},
+            .d1 => if (self.in_glyph) {
+                self.colors_locked = true;
+            },
             .gs => try self.extGState(op),
 
             .m => {
@@ -806,6 +818,8 @@ const Run = struct {
         sub.ops = self.ops;
         sub.content_bytes = self.content_bytes;
         sub.gs = .{};
+        // An uncoloured pattern's cell takes the colour it is painted with (8.7.3.3).
+        sub.colors_locked = (doc_.getInt(pd, "PaintType") orelse 1) == 2;
         if (rgb) |c| {
             sub.gs.fill.paint = .{ .color = c };
             sub.gs.stroke.paint = .{ .color = c };
@@ -1066,6 +1080,15 @@ const Run = struct {
             const saved_depth = self.depth;
             self.depth += 1;
             defer self.depth = saved_depth;
+            // Only a glyph that says `d1` takes the text's colour. A glyph shown inside one that
+            // does keeps the lock, and nothing it says reaches the page.
+            const saved_locked = self.colors_locked;
+            const saved_in_glyph = self.in_glyph;
+            self.in_glyph = true;
+            defer {
+                self.colors_locked = saved_locked;
+                self.in_glyph = saved_in_glyph;
+            }
             // What q and Q do not cover: the glyph has its own path and text
             // position, and must leave the page's as they were.
             const saved = .{ .path = self.path, .clip = self.pending_clip, .tm = self.tm, .tlm = self.tlm, .cur = self.cur, .start = self.start };
@@ -1116,6 +1139,8 @@ const Run = struct {
         else
             .gray;
         if (!is_mask and space.isInvisible()) return;
+        // An image that sets its own colours has no place in a glyph or cell that takes the current one.
+        if (self.colors_locked and !is_mask) return;
         self.noteImage(st);
         try self.emit(.{ .image = .{
             .stream = st,

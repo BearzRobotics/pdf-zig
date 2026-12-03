@@ -198,7 +198,7 @@ detail.
 
 | From | Left over |
 |---|---|
-| 1: forms | ~~Symbol and ZapfDingbats encodings and widths, MacExpertEncoding, `a_b` ligature names~~ (done, decision 0012); ignoring colour inside Type 3 `d1` glyphs; bevelled and inset borders; where text taller than its box goes |
+| 1: forms | ~~Symbol and ZapfDingbats encodings and widths, MacExpertEncoding, `a_b` ligature names~~ (done, decision 0012); ~~ignoring colour inside Type 3 `d1` glyphs~~ (done, decision 0013); bevelled and inset borders; where text taller than its box goes |
 | 2: new documents | Carrying document information, page labels and attachments over |
 | 3: signatures | Long-term signatures (PAdES B-LT and B-LTA, decision 0007). Also the limits that 0007 and 0008 record, to be looked at again: no Ed25519 signing, and the chain limit of RFC 5035 is not enforced. **An outside review and a check of PAdES conformance need others than the author;** sending files to a validator needs the maintainer's permission |
 | 4: scans | JBIG2's Huffman and MMR coding, halftones and rarer parts (decision 0009, step 4); less memory for large sets of symbols; whatever else stage 4's survey leaves open |

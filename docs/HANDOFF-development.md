@@ -32,8 +32,8 @@ then the "After stage 6" list in order, then stage 7 (the former "not planned": 
 QuickJS-ng, actions, media, XFA, JPEG/JPX decoding, colour management, redaction, structure,
 print production, PDF/A and PDF/UA; each needs its own design first). Stage 6 remaining:
 
-1. **Forms:** ignore colour inside Type 3 `d1` glyphs; bevelled and inset borders; where text
-   taller than its box goes.
+1. **Forms:** bevelled and inset borders; where text taller than its box goes (the `d1` colour
+   rule is done, decision 0013).
 2. **New documents:** carry document information, page labels and attachments into a new
    document (`compose`).
 3. **Signatures:** PAdES B-LT and B-LTA (decision 0007); Ed25519 signing; the chain limit of

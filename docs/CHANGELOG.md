@@ -13,6 +13,10 @@
 
 ### Changed behaviour
 
+- **Colour inside uncoloured figures** (decision 0013): in a Type 3 glyph that begins with `d1`
+  and in the cell of an uncoloured tiling pattern, colour operators and images that are not
+  masks are ignored, as the standard says; the figure is drawn in the colour it is painted
+  with. Glyphs that set colours after `d1` used to keep them.
 - **Text of embedded Type 1 and CFF fonts with no `/Encoding`** (decision 0011): `Glyph.text`
   now follows the encoding inside the font program, as 9.6.6.2 says, instead of a guess from
   StandardEncoding. TeX documents with such fonts had dashes, quotes and ligatures wrong.
