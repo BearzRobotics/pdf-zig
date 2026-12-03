@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const object = @import("object.zig");
 const encoding = @import("encoding.zig");
 const cmap_mod = @import("cmap.zig");
+const font_program = @import("font_program.zig");
 const spans_mod = @import("spans.zig");
 const std14 = @import("std14.zig");
 const doc_mod = @import("document.zig");
@@ -204,6 +205,12 @@ pub const Font = struct {
                 self.names[c] = encoding.nameOfUnicode(if (u == 0xA0) ' ' else if (u == 0xAD) '-' else u);
             }
         }
+        // An embedded program's own encoding gives the text (decision 0011).
+        if (built_in) if (programEncoding(doc, self.program)) |codes| {
+            for (codes, 0..) |u, c| if (u != 0) {
+                self.unicode[c] = u;
+            };
+        };
         if (diffs) |ds| {
             var code: i64 = 0;
             for (ds) |item| switch (doc.resolve(item)) {
@@ -246,6 +253,16 @@ pub const Font = struct {
                 self.std_widths = f.widths;
             };
         }
+    }
+
+    /// The Unicode of each code by the encoding inside a Type 1 or CFF program, or null.
+    fn programEncoding(doc: *Document, program: Program) ?font_program.Codes {
+        const st = program.stream orelse return null;
+        if (program.kind != .type1 and program.kind != .cff) return null;
+        var scratch = std.heap.ArenaAllocator.init(doc.arena.child_allocator);
+        defer scratch.deinit();
+        const data = doc.streamDataIn(scratch.allocator(), st) catch return null;
+        return if (program.kind == .type1) font_program.type1(data) else font_program.cff(data);
     }
 
     /// Name of the standard font a `/BaseFont` stands for, or null.

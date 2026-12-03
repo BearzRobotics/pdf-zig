@@ -323,3 +323,59 @@ test "a font with an empty CIDSystemInfo has no collection" {
     const f = try pdf.font.Font.load(&doc, doc.resolve(.{ .ref = .{ .num = 5, .gen = 0 } }).asDict().?, 5);
     try testing.expect(f.collection == null);
 }
+
+test "an embedded Type 1 font with no Encoding gives text by its own encoding (decision 0011)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const program = "%!PS-AdobeFont-1.0\n/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 12 /fi put\ndup 123 /endash put\ndup 65 /B put\nreadonly def\ncurrentfile eexec\n";
+    const objects = [_][]const u8{
+        "<< /Type /Font /Subtype /Type1 /BaseFont /CMR10 /FirstChar 0 /LastChar 255 /FontDescriptor 6 0 R >>",
+        "<< /Type /FontDescriptor /FontName /CMR10 /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile 7 0 R >>",
+        try std.fmt.allocPrint(a, "<< /Length {d} >>\nstream\n{s}\nendstream", .{ program.len, program }),
+    };
+    const bytes = try it.page(a, "BT /F1 10 Tf 10 50 Td <0C 7B 41 43> Tj ET", "/Font << /F1 5 0 R >>", &objects, "");
+    var doc = try pdf.Document.open(testing.allocator, bytes, .{});
+    defer doc.deinit();
+    var rend = pdf.Renderer.init(&doc, .{});
+    defer rend.deinit();
+    const list = try pdf.pages.PageList.build(&doc);
+    var dl = try rend.render(testing.allocator, pdf.pages.page(&doc, list, 0).?);
+    defer dl.deinit();
+    const g = dl.commands[0].text.glyphs;
+    try testing.expectEqualStrings("\xef\xac\x81", g[0].text); // fi
+    try testing.expectEqualStrings("\xe2\x80\x93", g[1].text); // en dash
+    // The program's name wins over the guess from StandardEncoding (code 65 is /B here),
+    // and a code it does not name keeps the guess.
+    try testing.expectEqualStrings("B", g[2].text);
+    try testing.expectEqualStrings("C", g[3].text);
+}
+
+test "a program's encoding does not override Differences, nor a named base encoding" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const program = "/Encoding 256 array\ndup 12 /fi put\ndup 13 /fl put\nreadonly def\ncurrentfile eexec\n";
+    for ([_][]const u8{ "/Encoding << /Type /Encoding /Differences [12 /A] >>", "/Encoding /WinAnsiEncoding" }) |enc| {
+        const objects = [_][]const u8{
+            try std.fmt.allocPrint(a, "<< /Type /Font /Subtype /Type1 /BaseFont /CMR10 {s} /FontDescriptor 6 0 R >>", .{enc}),
+            "<< /Type /FontDescriptor /FontName /CMR10 /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile 7 0 R >>",
+            try std.fmt.allocPrint(a, "<< /Length {d} >>\nstream\n{s}\nendstream", .{ program.len, program }),
+        };
+        const bytes = try it.page(a, "BT /F1 10 Tf <0C 0D> Tj ET", "/Font << /F1 5 0 R >>", &objects, "");
+        var doc = try pdf.Document.open(testing.allocator, bytes, .{});
+        defer doc.deinit();
+        var rend = pdf.Renderer.init(&doc, .{});
+        defer rend.deinit();
+        const list = try pdf.pages.PageList.build(&doc);
+        var dl = try rend.render(testing.allocator, pdf.pages.page(&doc, list, 0).?);
+        defer dl.deinit();
+        const g = dl.commands[0].text.glyphs;
+        if (std.mem.indexOf(u8, enc, "Differences") != null) {
+            try testing.expectEqualStrings("A", g[0].text);
+        } else {
+            // WinAnsi names no glyph at code 12: it is not the program's to say.
+            try testing.expect(!std.mem.eql(u8, "\xef\xac\x81", g[0].text));
+        }
+    }
+}

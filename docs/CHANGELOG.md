@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed behaviour
+
+- **Text of embedded Type 1 and CFF fonts with no `/Encoding`** (decision 0011): `Glyph.text`
+  now follows the encoding inside the font program, as 9.6.6.2 says, instead of a guess from
+  StandardEncoding. TeX documents with such fonts had dashes, quotes and ligatures wrong.
+  Widths and drawing are as before.
+
 ## 0.10.0 (2026-12-02)
 
 Stage 5, Asian text: vertical writing, the predefined CMaps of Chinese, Japanese and
