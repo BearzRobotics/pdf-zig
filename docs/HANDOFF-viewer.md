@@ -14,8 +14,6 @@ push or release unless asked. The maintainer is "they" if a pronoun is needed. F
 library read `README.md`, `docs/architecture.md` and `docs/CHANGELOG.md`; where those and
 this file differ, they are right about what pdf-zig does.
 
-(`docs/HANDOFF.md` is an older, out of date handoff. Do not work from it.)
-
 ## 1. Update to the newest release
 
 Take **whatever pdf-zig release is newest when you start**, not a version named here:

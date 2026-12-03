@@ -1,8 +1,7 @@
 # Handoff: continuing work on pdf-zig
 
 For the next Claude (or person) who works on the library. Written 2026-12-03, at commit
-`907bc11` on master (after release 0.10.0). For the viewer's side see `HANDOFF-viewer.md`;
-`HANDOFF.md` is older and out of date.
+`907bc11` on master (after release 0.10.0). For the viewer's side see `HANDOFF-viewer.md`.
 
 ## State
 
