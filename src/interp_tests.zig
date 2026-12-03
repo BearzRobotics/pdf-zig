@@ -1213,8 +1213,11 @@ test "standard fonts without /Widths never give a glyph no width" {
         // The soft hyphen and no-break space are a hyphen and a space.
         .{ .font = "/BaseFont /Helvetica /Encoding /WinAnsiEncoding", .code = "AD", .advance = 0.333 },
         .{ .font = "/BaseFont /Helvetica /Encoding /WinAnsiEncoding", .code = "A0", .advance = 0.278 },
-        .{ .font = "/BaseFont /Symbol", .code = "41", .advance = 0.6 },
-        .{ .font = "/BaseFont /ZapfDingbats", .code = "41", .advance = 0.6 },
+        .{ .font = "/BaseFont /Symbol", .code = "41", .advance = 0.722 },
+        .{ .font = "/BaseFont /ZapfDingbats", .code = "41", .advance = 0.692 },
+        // A code the built-in encoding leaves empty.
+        .{ .font = "/BaseFont /Symbol", .code = "01", .advance = 0.6 },
+        .{ .font = "/BaseFont /ZapfDingbats", .code = "01", .advance = 0.6 },
     };
     for (cases) |c| {
         const r = try render(try page(a, try std.fmt.allocPrint(a, "BT /F1 10 Tf <{s}> Tj ET", .{c.code}), helv, &.{try std.fmt.allocPrint(a, "<< /Type /Font /Subtype /Type1 {s} >>", .{c.font})}, ""));

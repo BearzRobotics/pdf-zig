@@ -93,6 +93,8 @@ test {
     _ = @import("vertical_tests.zig");
     _ = @import("predefined_tests.zig");
     _ = @import("font_program.zig");
+    _ = @import("symbol_fonts.zig");
+    _ = @import("symbol_tests.zig");
     _ = @import("jbig2.zig");
     _ = @import("jbig2_tests.zig");
     _ = @import("font_embed.zig");

@@ -12,6 +12,7 @@ const object = @import("object.zig");
 const encoding = @import("encoding.zig");
 const cmap_mod = @import("cmap.zig");
 const font_program = @import("font_program.zig");
+const symbol_data = @import("symbol_fonts.zig");
 const spans_mod = @import("spans.zig");
 const std14 = @import("std14.zig");
 const doc_mod = @import("document.zig");
@@ -20,6 +21,38 @@ const Object = object.Object;
 const Dict = object.Dict;
 
 pub const Subtype = enum { type1, truetype, type3, type0, unknown };
+
+/// The standard fonts with a built-in encoding of their own.
+pub const SymbolFont = enum {
+    symbol,
+    zapf_dingbats,
+
+    fn glyphs(self: SymbolFont) []const symbol_data.Glyph {
+        return switch (self) {
+            .symbol => &symbol_data.symbol_glyphs,
+            .zapf_dingbats => &symbol_data.zapf_glyphs,
+        };
+    }
+
+    fn codes(self: SymbolFont) *const [256]u8 {
+        return switch (self) {
+            .symbol => &symbol_data.symbol_codes,
+            .zapf_dingbats => &symbol_data.zapf_codes,
+        };
+    }
+
+    fn glyph(self: SymbolFont, name: []const u8) ?symbol_data.Glyph {
+        for (self.glyphs()) |g| if (std.mem.eql(u8, g.name, name)) return g;
+        return null;
+    }
+};
+
+/// The symbol font that a `/BaseFont` names, with the usual variants (`Symbol,Bold`, `SymbolMT`).
+fn symbolFontOf(base: []const u8) ?SymbolFont {
+    if (std.mem.startsWith(u8, base, "ZapfDingbats")) return .zapf_dingbats;
+    if (std.mem.eql(u8, base, "Symbol") or std.mem.eql(u8, base, "SymbolMT") or std.mem.startsWith(u8, base, "Symbol,")) return .symbol;
+    return null;
+}
 
 pub const ProgramKind = enum {
     none,
@@ -64,6 +97,9 @@ pub const Font = struct {
     missing_width: f64 = 0,
     /// Standard 14 metrics by glyph-name index, used when `/Widths` is absent.
     std_widths: ?[]const u16 = null,
+    /// One of the two standard symbol fonts, not embedded: their built-in encoding
+    /// and widths (Annex D.5 and D.6) are used.
+    symbol_font: ?SymbolFont = null,
     /// Unicode of each code (0 if unknown) and its glyph name, from the encoding.
     unicode: [256]u21 = @splat(0),
     names: [256]?[]const u8 = @splat(null),
@@ -205,6 +241,22 @@ pub const Font = struct {
                 self.names[c] = encoding.nameOfUnicode(if (u == 0xA0) ' ' else if (u == 0xAD) '-' else u);
             }
         }
+        // Symbol and ZapfDingbats have encodings of their own, whatever `/Encoding` names
+        // (the `/Differences` still apply).
+        if (self.program.kind == .none) if (symbolFontOf(self.base_font)) |sf| {
+            self.symbol_font = sf;
+            for (0..256) |c| {
+                const idx = sf.codes()[c];
+                if (idx == 255) {
+                    self.names[c] = null;
+                    self.unicode[c] = 0;
+                } else {
+                    const g = sf.glyphs()[idx];
+                    self.names[c] = g.name;
+                    self.unicode[c] = g.unicode;
+                }
+            }
+        };
         // An embedded program's own encoding gives the text (decision 0011).
         if (built_in) if (programEncoding(doc, self.program)) |codes| {
             for (codes, 0..) |u, c| if (u != 0) {
@@ -219,7 +271,9 @@ pub const Font = struct {
                     if (code >= 0 and code < 256) {
                         const c: usize = @intCast(code);
                         self.names[c] = n;
-                        self.unicode[c] = encoding.unicodeOfName(n) orelse 0;
+                        // The symbol fonts have glyph names of their own (`a20`).
+                        const own: ?u21 = if (self.symbol_font) |sf| (if (sf.glyph(n)) |g| g.unicode else null) else null;
+                        self.unicode[c] = own orelse encoding.unicodeOfName(n) orelse 0;
                     }
                     code += 1;
                 },
@@ -239,9 +293,9 @@ pub const Font = struct {
             };
         }
 
-        // There are no metrics here for the two symbol fonts: a typical width
-        // keeps their glyphs apart.
-        if (self.widths.len == 0 and self.missing_width == 0) {
+        // An embedded symbol font with no widths has no table to take them from: a
+        // typical width keeps its glyphs apart.
+        if (self.widths.len == 0 and self.missing_width == 0 and self.symbol_font == null) {
             for ([_][]const u8{ "Symbol", "ZapfDingbats" }) |symbols| {
                 if (std.mem.eql(u8, self.base_font, symbols)) self.missing_width = 600;
             }
@@ -573,6 +627,11 @@ pub const Font = struct {
         if (self.widths.len > 0) {
             if (code >= self.first_char and code - self.first_char < self.widths.len) return self.widths[code - self.first_char];
             return self.missing_width;
+        }
+        if (self.symbol_font) |sf| {
+            if (self.names[code]) |nm| if (sf.glyph(nm)) |g| return @floatFromInt(g.width);
+            // A glyph without a width would be drawn over the next one.
+            return if (self.missing_width > 0) self.missing_width else 600;
         }
         if (self.std_widths) |sw| {
             if (self.names[code]) |nm| {
