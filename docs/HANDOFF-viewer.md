@@ -7,7 +7,7 @@ what changed in the library and **which features the viewer needs to add**.
 Work on pdf-zig does not change viewer code: it only records here what the viewer needs.
 
 **This file is kept up to date by whoever changes pdf-zig:** anything that needs work in
-the viewer is added here in the same commit. Last updated 2026-12-02, for pdf-zig 0.10.0.
+the viewer is added here in the same commit. Last updated 2026-12-03, for pdf-zig 0.10.0 and what follows it on master.
 
 Read `dkde`'s own `ai/AGENTS.md` and docs first. Its rules govern that repository. Do not
 push or release unless asked. The maintainer is "they" if a pronoun is needed. For this
@@ -212,6 +212,17 @@ Fonts with a vertical CMap are now placed vertically (`Text.vertical`):
 - With step C, `Glyph.text` is filled for fonts that have no `ToUnicode`. A font that is not
   embedded can be drawn from a system font chosen by `Font.collection` (`Adobe-Japan1` and so
   on), glyph by `Glyph.text`. `pdf_cjk.notice()` now has two of Adobe's licence texts.
+
+### Text of more fonts (after 0.10.0, not yet released)
+
+- No new fields. `Glyph.text` is now right for more fonts: embedded Type 1 and CFF fonts with
+  no `/Encoding` (TeX documents), Symbol and ZapfDingbats (`font.symbol_font` is set when their
+  built-in encoding is used; `names[code]` are their glyph names, `a20` and `alpha`), codes of
+  MacExpertEncoding, and glyph names that join characters (`f_f_i`: `text` has all of them).
+- Small capitals and old-style figures give the plain character in `text` (`Asmall` is `A`).
+  A viewer that draws a substitute font by `text` still has to choose a small-capital glyph
+  itself, from `names[code]`.
+- Widths of the two symbol fonts are real now (they were all 0.6 em).
 
 ### Page operations
 
