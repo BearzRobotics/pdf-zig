@@ -18,6 +18,12 @@
   widths. `usecmap` and `/WMode` are read in every CMap. `omissions.cmap` says when a
   font's CMap could not be found (its codes are then read as CIDs, as before).
 
+- **Unicode for CJK fonts** (step C): with `pdf_cjk`, `Glyph.text` of a composite font in one
+  of Adobe's collections (Japan1, GB1, CNS1, Korea1, KR) comes from the CID when `ToUnicode`
+  has nothing (ISO 32000-1 9.10.2). `Font.collection` gives the registry, ordering,
+  supplement and whether the font is embedded, so a viewer can pick a system font.
+  `pdftext`, `pdfsvg` and `pdfsurvey` use `pdf_cjk` when built with `-Dcjk=true`.
+
 ### Changed behaviour
 
 - **`display.Glyph` has new fields:** `y`, `advance_y`, `origin_x` and `origin_y`, and

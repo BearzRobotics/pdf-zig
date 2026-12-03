@@ -209,6 +209,10 @@ Fonts with a vertical CMap are now placed vertically (`Text.vertical`):
 - `omissions.cmap` is set when a font's CMap was not found: show it as you do other
   omissions. Glyph `cid`s are now right for these fonts; their Unicode comes with step C.
 
+- With step C, `Glyph.text` is filled for fonts that have no `ToUnicode`. A font that is not
+  embedded can be drawn from a system font chosen by `Font.collection` (`Adobe-Japan1` and so
+  on), glyph by `Glyph.text`. `pdf_cjk.notice()` now has two of Adobe's licence texts.
+
 ### Page operations
 
 `compose.Builder` writes a **new** document; it never changes the open one. Read

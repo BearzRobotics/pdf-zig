@@ -10,6 +10,11 @@
             // Adobe's CMaps (BSD-3-Clause), read only by `-Dcjk=true`.
             .lazy = true,
         },
+        .mapping_resources = .{
+            .url = "https://github.com/adobe-type-tools/mapping-resources-pdf/archive/2dd5e53fb74a01718b9dfd448a0d1cce6fff2aa5.tar.gz",
+            .hash = "N-V-__8AAC04RgCmqODjC4tvxCtqVAze5BoV_qW5Aj8T1UbQ",
+            .lazy = true,
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "examples", "ai", "docs", "test", "LICENSE", "README.md" },
 }

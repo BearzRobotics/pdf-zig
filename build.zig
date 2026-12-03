@@ -43,9 +43,12 @@ pub fn build(b: *std.Build) void {
     // A dependent asks for it with the same option and imports `pdf_cjk`.
     const with_cjk = b.option(bool, "cjk", "Build pdf_cjk, the predefined CMaps of Chinese, Japanese and Korean fonts, from Adobe's cmap-resources (fetched when set)") orelse false;
     var cmap_resources_path: ?std.Build.LazyPath = null;
+    var mapping_resources_path: ?std.Build.LazyPath = null;
     const cjk_mod: ?*std.Build.Module = if (with_cjk) cjk: {
         const resources = b.lazyDependency("cmap_resources", .{}) orelse break :cjk null;
+        const mapping = b.lazyDependency("mapping_resources", .{}) orelse break :cjk null;
         cmap_resources_path = resources.path("");
+        mapping_resources_path = mapping.path("");
         // The generator runs where the build does, whatever the target.
         const cmap_host = b.createModule(.{
             .root_source_file = b.path("src/cmap.zig"),
@@ -63,6 +66,7 @@ pub fn build(b: *std.Build) void {
         });
         const run = b.addRunArtifact(generator);
         run.addDirectoryArg(resources.path(""));
+        run.addDirectoryArg(mapping.path(""));
         const data = run.addOutputFileArg("cjk.bin");
         const module = b.addModule("pdf_cjk", .{
             .root_source_file = b.path("src/cjk/cjk.zig"),
@@ -75,6 +79,9 @@ pub fn build(b: *std.Build) void {
     } else null;
 
     // A small program for trying the library out: `zig build` then `zig-out/bin/pdfinfo FILE`.
+    const example_options = b.addOptions();
+    example_options.addOption(bool, "cjk", cjk_mod != null);
+
     const pdfinfo = b.addExecutable(.{
         .name = "pdfinfo",
         .root_module = b.createModule(.{
@@ -95,6 +102,8 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "pdf", .module = mod }},
         }),
     });
+    pdftext.root_module.addOptions("build_options", example_options);
+    if (cjk_mod) |cjk| pdftext.root_module.addImport("pdf_cjk", cjk);
     b.installArtifact(pdftext);
 
     const pdfdump = b.addExecutable(.{
@@ -139,6 +148,8 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "pdf", .module = mod }},
         }),
     });
+    pdfsvg.root_module.addOptions("build_options", example_options);
+    if (cjk_mod) |cjk| pdfsvg.root_module.addImport("pdf_cjk", cjk);
     b.installArtifact(pdfsvg);
 
     const pdfimg = b.addExecutable(.{
@@ -172,6 +183,8 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "pdf", .module = mod }},
         }),
     });
+    pdfsurvey.root_module.addOptions("build_options", example_options);
+    if (cjk_mod) |cjk| pdfsurvey.root_module.addImport("pdf_cjk", cjk);
     b.installArtifact(pdfsurvey);
 
     const pdfdraw = b.addExecutable(.{
@@ -256,6 +269,7 @@ pub fn build(b: *std.Build) void {
         // The data against Adobe's text.
         const cjk_options = b.addOptions();
         cjk_options.addOptionPathDirectory("cmap_resources", cmap_resources_path.?);
+        cjk_options.addOptionPathDirectory("mapping_resources", mapping_resources_path.?);
         const cjk_tests = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path("src/cjk/cjk_tests.zig"),
             .target = target,

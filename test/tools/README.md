@@ -13,6 +13,7 @@ in `PDFZIG_BIN`. Each exits non-zero if something failed or nothing was run.
 | `fuzz.py LIST FILES MUTATIONS SEED` | corrupts real files (flip, truncate, zero, delete) and runs `pdfinfo -r`, `pdfsigs`, `pdfpages`, `pdffill --flatten` and `pdfstamp`; reports crashes, hangs and damaged output |
 | `sigcheck.py [LIST]` | signs files with a throwaway key and compares `pdfsigs` with poppler's `pdfsig` (needs `openssl`; uses `qpdf` if present): signatures found, bytes covered, whether that is the whole file, and with `-Dopenssl=true` whether each is intact |
 | `verticalcheck.py` | draws a page of vertical text (an embedded DejaVu Sans as a CIDFont with `Identity-V`, `/W2`, `Tc`, `Tz` and `TJ`) with Poppler and with `pdfsvg` and compares where the ink of each column lies (needs fontTools, Poppler, Inkscape) |
+| `cjkcheck.py CMAP_RESOURCES_DIR [NAME ...]` | for each predefined CJK CMap of ISO 32000-1 table 118, a PDF with an unembedded font showing every mapped code, with the text of `pdftext` (built with `-Dcjk=true`) against Poppler's and MuPDF's (needs `pdftotext` and `mutool`); counts and a few examples |
 | `survey.py DIR_OR_LIST --sample N` | runs `pdfsurvey` over many files and counts which features they use, and on scanned pages decodes every image and mask (`scan:` words; use a longer `--timeout`); prints counts only, and writes the paths of failures outside the repository |
 
 A good LIST is a large, varied set of PDFs, such as those under `/usr/share`.

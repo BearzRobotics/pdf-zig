@@ -25,7 +25,10 @@ const data = @embedFile("cjk.bin");
 /// Never read: the provider has no state.
 var no_state: u8 = 0;
 
-const vtable: cmap.Provider.VTable = .{ .name = "pdf_cjk", .find = find };
+/// After the magic, the version and the offset of the Unicode section.
+const header = 12;
+
+const vtable: cmap.Provider.VTable = .{ .name = "pdf_cjk", .find = find, .unicode = unicode };
 
 pub fn provider() cmap.Provider {
     return .{ .ptr = &no_state, .vtable = &vtable };
@@ -56,21 +59,21 @@ const Reader = struct {
 
 /// Adobe's licence text for the data.
 pub fn notice() []const u8 {
-    var r: Reader = .{ .pos = 8 };
+    var r: Reader = .{ .pos = header };
     const length = r.int(u32) orelse return "";
     return r.bytes(length) orelse "";
 }
 
 /// The number of CMaps.
 pub fn count() usize {
-    var r: Reader = .{ .pos = 8 };
+    var r: Reader = .{ .pos = header };
     const length = r.int(u32) orelse return 0;
     r.pos += length;
     return r.int(u32) orelse 0;
 }
 
 fn find(_: *anyopaque, name: []const u8) ?cmap.Packed {
-    var r: Reader = .{ .pos = 8 };
+    var r: Reader = .{ .pos = header };
     const length = r.int(u32) orelse return null;
     r.pos += length;
     const n = r.int(u32) orelse return null;
@@ -93,4 +96,30 @@ fn find(_: *anyopaque, name: []const u8) ?cmap.Packed {
         of_length.* = r.items(cmap.PackedRun, runs) orelse return null;
     }
     return out;
+}
+
+/// The Unicode text of a CID of `Adobe-<ordering>` (9.10.2's `-UCS2` CMaps).
+fn unicode(_: *anyopaque, ordering: []const u8, cid: u32) ?[]const u8 {
+    var r: Reader = .{ .pos = 8 };
+    var at = r.int(u32) orelse return null;
+    r.pos = at;
+    const n = r.int(u32) orelse return null;
+    var body: ?u32 = null;
+    for (0..n) |_| {
+        const len = r.int(u8) orelse return null;
+        const entry = r.bytes(len) orelse return null;
+        const offset = r.int(u32) orelse return null;
+        if (std.mem.eql(u8, entry, ordering)) body = offset;
+    }
+    at = body orelse return null;
+    r.pos = at;
+    const cids = r.int(u32) orelse return null;
+    if (cid >= cids) return null;
+    const offsets = r.items(u32, @as(usize, cids) + 1) orelse return null;
+    const size = r.int(u32) orelse return null;
+    const text = r.bytes(size) orelse return null;
+    const lo = offsets[cid];
+    const hi = offsets[cid + 1];
+    if (lo >= hi or hi > text.len) return null;
+    return text[lo..hi];
 }

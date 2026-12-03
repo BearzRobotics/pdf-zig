@@ -78,6 +78,11 @@ pub const Font = struct {
     /// one with no provider (`Document.Options.cmaps`) or an unknown name. Codes
     /// are then read as CIDs where there is no entry.
     cmap_missing: bool = false,
+    /// The character collection of a composite font (`/CIDSystemInfo`), so that a
+    /// viewer can pick a system font for `Adobe-Japan1` and the like.
+    collection: ?Collection = null,
+    /// Where CIDs of Adobe's four collections get their Unicode (9.10.2).
+    cids_to_unicode: ?cmap_mod.Provider = null,
     vertical: bool = false,
     dw: f64 = 1000,
     cid_widths: []const WidthRange = &.{},
@@ -305,6 +310,17 @@ pub const Font = struct {
             self.base_font = stripSubset(bf);
         };
         if (cf.get("FontDescriptor")) |fd| self.loadDescriptor(doc, doc.resolve(fd));
+        self.cids_to_unicode = doc.options.cmaps;
+        if (doc.getDict(cf, "CIDSystemInfo")) |info| {
+            const registry = textOf(doc.get(info, "Registry"));
+            const ordering = textOf(doc.get(info, "Ordering"));
+            if (registry.len > 0 or ordering.len > 0) self.collection = .{
+                .registry = try a.dupe(u8, registry),
+                .ordering = try a.dupe(u8, ordering),
+                .supplement = doc.getInt(info, "Supplement") orelse 0,
+                .embedded = self.program.kind != .none,
+            };
+        }
         if (doc.getNum(cf, "DW")) |dw| self.dw = dw;
         if (doc.getArray(cf, "W")) |w| try self.parseW(doc, w);
         if (doc.getArray(cf, "DW2")) |d| if (d.len >= 2) {
@@ -315,6 +331,14 @@ pub const Font = struct {
         if (doc.getArray(cf, "W2")) |w| try self.parseW2(doc, w);
         if (doc.get(cf, "CIDToGIDMap")) |m| if (m == .stream) {
             self.cid_to_gid = m.stream;
+        };
+    }
+
+    fn textOf(o: ?Object) []const u8 {
+        const v = o orelse return "";
+        return switch (v) {
+            .string => |t| t,
+            else => "",
         };
     }
 
@@ -465,6 +489,25 @@ pub const Font = struct {
         text: []const u8,
     };
 
+    /// The CIDs of a composite font name characters of this collection.
+    pub const Collection = struct {
+        registry: []const u8,
+        ordering: []const u8,
+        supplement: i64 = 0,
+        /// The font file is in the document; otherwise a viewer draws another font.
+        embedded: bool = false,
+
+        /// Adobe's `Japan1`, `GB1`, `CNS1`, `Korea1` and `KR`: the collections of the CJK
+        /// CMaps, whose CIDs have a known Unicode. Not `Identity` or others.
+        pub fn isAdobeCjk(self: Collection) bool {
+            if (!std.mem.eql(u8, self.registry, "Adobe")) return false;
+            for ([_][]const u8{ "Japan1", "GB1", "CNS1", "Korea1", "KR" }) |o| {
+                if (std.mem.eql(u8, self.ordering, o)) return true;
+            }
+            return false;
+        }
+    };
+
     /// Splits `s` into glyphs. Memory for `text` comes from `a` (use an arena).
     pub fn glyphs(self: *const Font, a: Allocator, s: []const u8, out: *std.ArrayList(Glyph)) Allocator.Error!void {
         var pos: usize = 0;
@@ -496,6 +539,13 @@ pub const Font = struct {
                 var buf: [4]u8 = undefined;
                 const n = std.unicode.utf8Encode(self.unicode[g.code], &buf) catch 0;
                 try tmp.appendSlice(a, buf[0..n]);
+            }
+            // 9.10.2: the CID of an Adobe collection has Unicode in `Adobe-<ordering>-UCS2`.
+            // Not when the CMap was missing, whose CIDs are only the codes.
+            if (!found and self.isComposite() and !self.cmap_missing and g.cid != 0) {
+                if (self.collection) |col| if (col.isAdobeCjk()) if (self.cids_to_unicode) |p| {
+                    if (p.unicode(col.ordering, g.cid)) |t| try tmp.appendSlice(a, t);
+                };
             }
             if (tmp.items.len > 0) g.text = try a.dupe(u8, tmp.items);
             try out.append(a, g);

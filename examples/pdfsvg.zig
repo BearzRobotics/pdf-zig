@@ -48,7 +48,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer file.close(io);
     var buf: [65536]u8 = undefined;
     var reader = file.reader(io, &buf);
-    var doc = try pdf.Document.openReader(gpa, &reader.interface, .{});
+    var doc = try pdf.Document.openReader(gpa, &reader.interface, .{ .cmaps = cmaps() });
     defer doc.deinit();
     const list = try pdf.pages.PageList.build(&doc);
     const page = pdf.pages.page(&doc, list, page_no - 1) orelse return 1;
@@ -143,4 +143,10 @@ pub fn main(init: std.process.Init) !u8 {
     try w.writeAll("</g>\n</svg>\n");
     try w.flush();
     return 0;
+}
+
+/// The predefined CMaps of CJK fonts, when built with `-Dcjk=true`.
+fn cmaps() ?pdf.cmap.Provider {
+    if (!@import("build_options").cjk) return null;
+    return @import("pdf_cjk").provider();
 }

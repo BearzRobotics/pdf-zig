@@ -277,3 +277,41 @@ the ends of every longer range; spot values taken from the files; the vertical m
 from the horizontal in a small number of codes. Fonts, chains, loops, missing names and
 the omission are tested with a provider of the tests' own. Debug tests pass; the full
 set runs before the release.
+
+### Step C: Unicode and the collection (2026-12-02)
+
+`src/font.zig` (`Font.collection`, the lookup in `glyphs`), `src/cmap.zig`
+(`Provider.unicode`), `src/cjk/` (the data), `build.zig`, `examples/`,
+`test/tools/cjkcheck.py`. As proposed, with these points:
+
+- **`Provider.unicode(ordering, cid)`** gives the UTF-8 text of a CID of `Adobe-<ordering>`
+  (`Japan1`, `GB1`, `CNS1`, `Korea1`, `KR`). `Glyph.text` is filled from it when there is no
+  `ToUnicode` entry, the font is composite, its `/CIDSystemInfo` is Adobe's and one of those
+  five, and the CID is not 0. **Not when the font's CMap was missing:** the CIDs are then only
+  the codes, and text from them would be wrong.
+- **`Font.collection`** (`registry`, `ordering`, `supplement`, `embedded`, `isAdobeCjk()`) is
+  read from the descendant's `/CIDSystemInfo`; null if it has none.
+- **The data** is a second lazy dependency, `adobe-type-tools/mapping-resources-pdf` pinned at
+  a commit, read by the same generator: for each CID, its text. `pdf_cjk` is now 1.8 MB, and
+  `notice()` carries both of Adobe's licence texts.
+
+**Checked:**
+
+- `zig build test -Dcjk=true`: every CID of every collection against the `-UCS2` file, and
+  values from a separate parse of the files in another language.
+- `test/tools/cjkcheck.py`: for each of the 59 names, a PDF with a font that is not embedded,
+  showing every code the CMap maps, one to a line. Horizontal maps: the same text as MuPDF for
+  97 to 100% of the codes and as Poppler for about 94 to 97%; the differences are choices of the
+  mapping tables (such as U+2212 or a hyphen). Vertical maps, as sets of characters: 97 to 99%.
+- **The collection** (counts only, at most 10 pages of each): the 86 files with vertical fonts
+  have the same text as Poppler's up to normalisation (it writes presentation forms and
+  non-breaking hyphens), and **the order of vertical text matches Poppler's in all 86** (at
+  least 0.99 alike over the first 6,000 characters). Of the 15 files with predefined CMaps, 9 have
+  the same characters, 3 differ by under 1%, **and 3 differ by more: not looked into** (letters
+  that the two programs map differently).
+- Each safeguard of steps B and C removed in turn: tests were added for nine that slipped
+  through (the WMode value, merging of runs whose CIDs are not adjacent, no text for a missing
+  CMap or CID 0, the registry and the ordering list, an empty `/CIDSystemInfo`). Two changes
+  cannot differ in effect and were left: a limit on a merged run's span (removed, since CIDs
+  end at 65535) and the code space of a parsed layer.
+- Debug tests pass. The full set runs before the release.

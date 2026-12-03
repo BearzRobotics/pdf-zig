@@ -302,7 +302,19 @@ pub const Provider = struct {
         /// Names the provider in reports. It must outlive them.
         name: []const u8,
         find: *const fn (ptr: *anyopaque, name: []const u8) ?Packed,
+        /// The Unicode text (UTF-8) of a CID of the collection `Adobe-<ordering>`
+        /// (`Japan1`, `GB1`, `CNS1`, `Korea1` or `KR`), or null: 9.10.2's
+        /// `Adobe-<ordering>-UCS2`. The text must outlive every document.
+        unicode: *const fn (ptr: *anyopaque, ordering: []const u8, cid: u32) ?[]const u8 = noUnicode,
     };
+
+    fn noUnicode(_: *anyopaque, _: []const u8, _: u32) ?[]const u8 {
+        return null;
+    }
+
+    pub fn unicode(self: Provider, ordering: []const u8, cid: u32) ?[]const u8 {
+        return self.vtable.unicode(self.ptr, ordering, cid);
+    }
 
     pub fn find(self: Provider, name: []const u8) ?Packed {
         return self.vtable.find(self.ptr, name);
@@ -360,7 +372,8 @@ pub fn pack(a: Allocator, m: CMap) Allocator.Error![4][]PackedRun {
             if (list.items.len > 0) {
                 const last = &list.items[list.items.len - 1];
                 const end = @as(u64, last.lo) + last.span;
-                if (end + 1 == next.lo and @as(u64, last.cid) + last.span + 1 == next.cid and @as(u64, last.span) + 1 + next.span <= 65535) {
+                // CIDs end at 65535, so a merged span cannot pass it.
+                if (end + 1 == next.lo and @as(u64, last.cid) + last.span + 1 == next.cid) {
                     last.span += next.span + 1;
                     code += span + 1;
                     cid += span + 1;
@@ -884,4 +897,20 @@ test "a long range is cut into spans, and still agrees" {
     try std.testing.expectEqual(@as(usize, 1), runs[3].len);
     for ([_]u32{ 0, 1, 255, 65535 }) |code| try std.testing.expectEqual(m.cid(code, 4), packed_map.cid(code, 4));
     try std.testing.expectEqual(@as(?u32, null), packed_map.cid(65536, 4));
+}
+
+test "WMode other than 1 is horizontal, and adjacent codes with other CIDs are not merged" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "/WMode 2 def", "/WMode 255 def", "/WMode -1 def", "/WMode 99999999999 def" }) |text| {
+        try std.testing.expectEqual(@as(u8, 0), (try parse(a, text)).wmode);
+    }
+    try std.testing.expectEqual(@as(u8, 1), (try parse(a, "/WMode 1 def")).wmode);
+    const m = try parse(a, "2 begincidrange <41> <42> 1 <43> <44> 100 endcidrange");
+    const runs = try pack(a, m);
+    try std.testing.expectEqual(@as(usize, 2), runs[0].len);
+    const packed_map: Packed = .{ .runs = .{ runs[0], &.{}, &.{}, &.{} } };
+    try std.testing.expectEqual(@as(?u32, 2), packed_map.cid(0x42, 1));
+    try std.testing.expectEqual(@as(?u32, 100), packed_map.cid(0x43, 1));
 }

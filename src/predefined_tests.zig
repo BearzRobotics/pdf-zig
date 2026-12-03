@@ -19,8 +19,21 @@ const Maps = struct {
         return null;
     }
 
+    fn unicode(_: *anyopaque, ordering: []const u8, cid: u32) ?[]const u8 {
+        // Japan1: CID 231 is "a", 633 is a full stop, 635 "b"; GB1: only CID 231, as "g".
+        if (std.mem.eql(u8, ordering, "Japan1")) {
+            if (cid == 231) return "a";
+            if (cid == 633) return "\xe3\x80\x82";
+            if (cid == 635) return "b";
+        }
+        if (std.mem.eql(u8, ordering, "Japan1") and cid == 0) return "Z";
+        if (std.mem.eql(u8, ordering, "GB1") and cid == 231) return "g";
+        if (std.mem.eql(u8, ordering, "KR") and cid == 231) return "k";
+        return null;
+    }
+
     fn provider(self: *Maps) pdf.cmap.Provider {
-        return .{ .ptr = self, .vtable = &.{ .name = "test", .find = find } };
+        return .{ .ptr = self, .vtable = &.{ .name = "test", .find = find, .unicode = unicode } };
     }
 };
 
@@ -171,4 +184,142 @@ test "a hostile provider answer is bounded: loops and long chains end" {
     defer it.done(r);
     try testing.expect(r.list.omissions.cmap);
     try testing.expectEqual(@as(usize, 1), r.list.commands[0].text.glyphs.len);
+}
+
+fn fontWith(a: Allocator, encoding: []const u8, ordering: []const u8, to_unicode: ?[]const u8, program: bool) ![]u8 {
+    return fontOf(a, encoding, "Adobe", ordering, to_unicode, program, "<8142 20 8140 9000>");
+}
+
+fn fontOf(a: Allocator, encoding: []const u8, registry: []const u8, ordering: []const u8, to_unicode: ?[]const u8, program: bool, shown: []const u8) ![]u8 {
+    var objects: std.ArrayList([]const u8) = .empty;
+    const tu: []const u8 = if (to_unicode != null) " /ToUnicode 9 0 R" else "";
+    const fd: []const u8 = if (program) " /FontDescriptor 8 0 R" else "";
+    try objects.append(a, try std.fmt.allocPrint(a, "<< /Type /Font /Subtype /Type0 /BaseFont /Fake /Encoding {s} /DescendantFonts [6 0 R]{s} >>", .{ encoding, tu }));
+    try objects.append(a, try std.fmt.allocPrint(a, "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Fake /CIDSystemInfo << /Registry ({s}) /Ordering ({s}) /Supplement 6 >> /DW 1000{s} >>", .{ registry, ordering, fd }));
+    try objects.append(a, "<< /Length 0 >>\nstream\n\nendstream");
+    try objects.append(a, "<< /Type /FontDescriptor /FontName /Fake /Flags 4 /FontFile3 10 0 R /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>");
+    try objects.append(a, if (to_unicode) |t| try std.fmt.allocPrint(a, "<< /Length {d} >>\nstream\n{s}\nendstream", .{ t.len, t }) else "null");
+    try objects.append(a, "<< /Length 0 /Subtype /CIDFontType0C >>\nstream\n\nendstream");
+    const content = try std.fmt.allocPrint(a, "BT /F1 10 Tf 10 50 Td {s} Tj ET", .{shown});
+    return it.page(a, content, "/Font << /F1 5 0 R >>", objects.items, "");
+}
+
+fn textsOf(a: Allocator, bytes: []const u8, provider: ?pdf.cmap.Provider) ![4][]const u8 {
+    var doc = try pdf.Document.open(testing.allocator, bytes, .{ .cmaps = provider });
+    defer doc.deinit();
+    var rend = pdf.Renderer.init(&doc, .{});
+    defer rend.deinit();
+    const list = try pdf.pages.PageList.build(&doc);
+    var dl = try rend.render(testing.allocator, pdf.pages.page(&doc, list, 0).?);
+    defer dl.deinit();
+    const t = dl.commands[0].text;
+    var out: [4][]const u8 = undefined;
+    for (&out, t.glyphs[0..4]) |*o, g| o.* = try a.dupe(u8, g.text);
+    return out;
+}
+
+test "Unicode of a CID comes from the collection, and ToUnicode comes first (9.10.2)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var maps: Maps = .{ .maps = &.{.{ .name = "Test-H", .map = horizontal }} };
+    // Codes: 8142 is CID 635, 20 is CID 231 + 0, 8140 is CID 633, 9000 has no CID (0).
+    const plain = try textsOf(a, try fontWith(a, "/Test-H", "Japan1", null, false), maps.provider());
+    try testing.expectEqualStrings("b", plain[0]);
+    try testing.expectEqualStrings("a", plain[1]);
+    try testing.expectEqualStrings("\xe3\x80\x82", plain[2]);
+    // A CID that is 0 has no text, though 0 may have some in the data.
+    try testing.expectEqualStrings("", plain[3]);
+    // Another collection reads its own file.
+    const gb = try textsOf(a, try fontWith(a, "/Test-H", "GB1", null, false), maps.provider());
+    try testing.expectEqualStrings("", gb[0]);
+    try testing.expectEqualStrings("g", gb[1]);
+    // A collection that is not one of Adobe's four or five gets nothing.
+    const other = try textsOf(a, try fontWith(a, "/Test-H", "Identity", null, false), maps.provider());
+    for (other) |t| try testing.expectEqualStrings("", t);
+    // ToUnicode first, for the codes it has.
+    const tu = "1 beginbfchar <8142> <0058> endbfchar";
+    const first = try textsOf(a, try fontWith(a, "/Test-H", "Japan1", tu, false), maps.provider());
+    try testing.expectEqualStrings("X", first[0]);
+    try testing.expectEqualStrings("a", first[1]);
+    // Without a provider there is no data, and no text from the CIDs.
+    const none = try textsOf(a, try fontWith(a, "/Identity-H", "Japan1", null, false), null);
+    for (none) |t| try testing.expectEqualStrings("", t);
+    // An Identity-H font of the collection finds it through the CIDs (the code is the CID).
+    const identity = try textsOf(a, try fontWith(a, "/Identity-H", "Japan1", null, false), maps.provider());
+    try testing.expectEqualStrings("", identity[0]);
+}
+
+test "a font whose CMap is missing gets no text from its codes as CIDs" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Codes 8142 and 8140 would be taken as CIDs 33090 and 33088: wrong, so not used. Here the
+    // provider has the Unicode but not the CMap.
+    var maps: Maps = .{ .maps = &.{} };
+    const got = try textsOf(a, try fontWith(a, "/Test-H", "Japan1", null, false), maps.provider());
+    for (got) |t| try testing.expectEqualStrings("", t);
+}
+
+test "Font.collection says the registry, ordering and supplement, and whether it is embedded" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]bool{ false, true }) |embedded| {
+        const bytes = try fontWith(a, "/Identity-H", "Japan1", null, embedded);
+        var doc = try pdf.Document.open(testing.allocator, bytes, .{});
+        defer doc.deinit();
+        const dict = doc.resolve(.{ .ref = .{ .num = 5, .gen = 0 } }).asDict().?;
+        const f = try pdf.font.Font.load(&doc, dict, 5);
+        const col = f.collection.?;
+        try testing.expectEqualStrings("Adobe", col.registry);
+        try testing.expectEqualStrings("Japan1", col.ordering);
+        try testing.expectEqual(@as(i64, 6), col.supplement);
+        try testing.expect(col.isAdobeCjk());
+        try testing.expectEqual(embedded, col.embedded);
+    }
+    // A font with none, and one that says Identity.
+    const bytes = try it.page(a, "BT ET", "/Font << /F1 5 0 R >>", &.{ "<< /Type /Font /Subtype /Type0 /BaseFont /Fake /Encoding /Identity-H /DescendantFonts [6 0 R] >>", "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Fake /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>" }, "");
+    var doc = try pdf.Document.open(testing.allocator, bytes, .{});
+    defer doc.deinit();
+    const f = try pdf.font.Font.load(&doc, doc.resolve(.{ .ref = .{ .num = 5, .gen = 0 } }).asDict().?, 5);
+    try testing.expect(!f.collection.?.isAdobeCjk());
+}
+
+test "only Adobe's collections have Unicode by CID, and each one's own" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var maps: Maps = .{ .maps = &.{.{ .name = "Test-H", .map = horizontal }} };
+    // KR is one of the five.
+    const kr = try textsOf(a, try fontWith(a, "/Test-H", "KR", null, false), maps.provider());
+    try testing.expectEqualStrings("k", kr[1]);
+    // Another registry with the same ordering is not.
+    const other = try textsOf(a, try fontOf(a, "/Test-H", "Other", "Japan1", null, false, "<8142 20 8140 9000>"), maps.provider());
+    for (other) |t| try testing.expectEqualStrings("", t);
+}
+
+test "without its CMap a font's codes are not looked up as CIDs" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 00E7 as a CID is 231, which the provider has text for: that would be wrong
+    // here, where the code is only taken for the CID because no CMap was found.
+    var none: Maps = .{ .maps = &.{} };
+    const lost = try textsOf(a, try fontOf(a, "/Test-H", "Adobe", "Japan1", null, false, "<00E7 00E7 00E7 00E7>"), none.provider());
+    for (lost) |t| try testing.expectEqualStrings("", t);
+    // With an Identity CMap the code is the CID, and there is text.
+    const found = try textsOf(a, try fontOf(a, "/Identity-H", "Adobe", "Japan1", null, false, "<00E7 00E7 00E7 00E7>"), none.provider());
+    try testing.expectEqualStrings("a", found[0]);
+}
+
+test "a font with an empty CIDSystemInfo has no collection" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bytes = try it.page(a, "BT ET", "/Font << /F1 5 0 R >>", &.{ "<< /Type /Font /Subtype /Type0 /BaseFont /Fake /Encoding /Identity-H /DescendantFonts [6 0 R] >>", "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Fake /CIDSystemInfo << >> >>" }, "");
+    var doc = try pdf.Document.open(testing.allocator, bytes, .{});
+    defer doc.deinit();
+    const f = try pdf.font.Font.load(&doc, doc.resolve(.{ .ref = .{ .num = 5, .gen = 0 } }).asDict().?, 5);
+    try testing.expect(f.collection == null);
 }

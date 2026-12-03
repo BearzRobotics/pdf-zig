@@ -138,3 +138,60 @@ test "lookups of the wrong length or of nothing do not fail" {
     try testing.expectEqual(@as(?u32, null), m.cid(0xFFFF_FFFF, 4));
     try testing.expectEqual(@as(?u32, null), m.cid(0x20, 2));
 }
+
+test "CID to Unicode: values from an independent parse of the UCS2 files" {
+    const provider = cjk.provider();
+    // (ordering, CID, UTF-8 in hex), found by a separate parse in another language.
+    const Spot = struct { []const u8, u32, []const u8 };
+    for ([_]Spot{
+        .{ "Japan1", 23059, "e38bbf" },
+        .{ "Japan1", 20411, "c4a1" },
+        .{ "Japan1", 8370, "e5bd85" },
+        .{ "Japan1", 11748, "e38193" },
+        .{ "GB1", 30283, "ea9386" },
+        .{ "GB1", 17368, "e7babc" },
+        .{ "GB1", 950, "e79fae" },
+        .{ "CNS1", 19178, "e9b187" },
+        .{ "CNS1", 1699, "e4ba9f" },
+        .{ "Korea1", 18351, "5c" },
+        .{ "Korea1", 15646, "ecae8c" },
+        .{ "Korea1", 8079, "efbc8c" },
+        .{ "KR", 22896, "e383bc" },
+        .{ "KR", 429, "eab9a1" },
+        .{ "Japan1", 0, "efbfbd" },
+    }) |s| {
+        var want: [8]u8 = undefined;
+        const bytes = try std.fmt.hexToBytes(&want, s[2]);
+        try testing.expectEqualStrings(bytes, provider.unicode(s[0], s[1]).?);
+    }
+    // Past the last, in no collection, and a CID with no Unicode.
+    try testing.expect(provider.unicode("Japan1", 23060) == null);
+    try testing.expect(provider.unicode("Japan1", 0xFFFF_FFFF) == null);
+    try testing.expect(provider.unicode("Identity", 1) == null);
+    try testing.expect(provider.unicode("", 1) == null);
+    try testing.expect(provider.unicode("japan1", 1) == null);
+}
+
+test "CID to Unicode: every CID of every collection agrees with the UCS2 file" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const provider = cjk.provider();
+    for ([_][]const u8{ "Japan1", "GB1", "CNS1", "Korea1", "KR" }) |ordering| {
+        const path = try std.fmt.allocPrint(a, "{s}/pdf2unicode/Adobe-{s}-UCS2", .{ options.mapping_resources, ordering });
+        const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .limited(16 << 20));
+        const m = try cmap.parse(a, text);
+        var found: usize = 0;
+        var tmp: std.ArrayList(u8) = .empty;
+        for (0..65536) |cid| {
+            tmp.clearRetainingCapacity();
+            const has = try m.unicode(a, @intCast(cid), 2, &tmp);
+            const got = provider.unicode(ordering, @intCast(cid));
+            if (has) {
+                found += 1;
+                try testing.expectEqualStrings(tmp.items, got.?);
+            } else try testing.expect(got == null);
+        }
+        try testing.expect(found > 9000);
+    }
+}

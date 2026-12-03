@@ -38,7 +38,7 @@ pub fn main(init: std.process.Init) !u8 {
     var stdout = std.Io.File.stdout().writer(io, &out_buf);
     const w = &stdout.interface;
 
-    if (pdf.Document.openReader(gpa, &reader.interface, .{})) |opened| {
+    if (pdf.Document.openReader(gpa, &reader.interface, .{ .cmaps = cmaps() })) |opened| {
         var doc = opened;
         defer doc.deinit();
         try found.put(a, "opens", {});
@@ -292,4 +292,10 @@ fn onScan(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, doc: *pdf.Do
         else => {},
     };
     try found.put(a, if (images == 0) "scan:images:0" else if (images == 1) "scan:images:1" else if (images == 2) "scan:images:2" else if (images <= 8) "scan:images:3-8" else "scan:images:over-8", {});
+}
+
+/// The predefined CMaps of CJK fonts, when built with `-Dcjk=true`.
+fn cmaps() ?pdf.cmap.Provider {
+    if (!@import("build_options").cjk) return null;
+    return @import("pdf_cjk").provider();
 }

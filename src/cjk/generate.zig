@@ -3,19 +3,25 @@
 //! 32000-1 table 118, and those they `usecmap`, read from Adobe's
 //! `cmap-resources` (BSD-3-Clause) and packed as `cmap.Packed` wants them.
 //!
-//!     generate CMAP_RESOURCES_DIR OUTPUT
+//!     generate CMAP_RESOURCES_DIR MAPPING_RESOURCES_DIR OUTPUT
 //!
 //! The format of OUTPUT, all numbers little-endian:
 //!
-//!     "PZCM", u32 version (1),
-//!     u32 notice length and Adobe's licence text,
+//!     "PZCM", u32 version (2), u32 offset of the Unicode section,
+//!     u32 notice length and Adobe's licence texts,
 //!     u32 number of maps, and for each, sorted by name:
 //!         u8 name length, name, u32 offset of its body from the start of the file,
 //!     and each body:
 //!         u8 length of the name of the CMap it adds to, that name, u8 WMode,
 //!         u32 number of code space ranges and each as three u32 (lo, hi, bytes),
 //!         for the code lengths 1 to 4: u32 number of runs, and each as
-//!         u32 first code, u16 span, u16 first CID.
+//!         u32 first code, u16 span, u16 first CID,
+//!     and at the Unicode section (the CID to Unicode CMaps of 9.10.2):
+//!         u32 number of collections, and for each u8 length of the ordering, the
+//!         ordering (Japan1, GB1, CNS1, Korea1, KR), u32 offset of its body from the
+//!         start of the file; each body: u32 number of CIDs n, u32 offsets[n + 1]
+//!         into the UTF-8 text that follows (an empty one has no Unicode), u32 length
+//!         of that text, and the text.
 
 const std = @import("std");
 const cmap = @import("cmap");
@@ -23,6 +29,8 @@ const cmap = @import("cmap");
 const names = @import("names.zig").table118;
 
 /// Where each collection's CMaps are in the release.
+const unicode_orderings = [_][]const u8{ "Japan1", "GB1", "CNS1", "Korea1", "KR" };
+
 const collections = [_][]const u8{ "Adobe-Japan1-7", "Adobe-GB1-6", "Adobe-CNS1-7", "Adobe-Korea1-2", "Adobe-KR-9" };
 
 const max_file_bytes = 16 << 20;
@@ -31,12 +39,14 @@ pub fn main(init: std.process.Init) !u8 {
     const a = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(a);
-    if (args.len != 3) {
-        std.debug.print("usage: generate CMAP_RESOURCES_DIR OUTPUT\n", .{});
+    if (args.len != 4) {
+        std.debug.print("usage: generate CMAP_RESOURCES_DIR MAPPING_RESOURCES_DIR OUTPUT\n", .{});
         return 2;
     }
     const cwd = std.Io.Dir.cwd();
-    const notice = try cwd.readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/LICENSE.md", .{args[1]}), a, .limited(1 << 20));
+    const notice_cmaps = try cwd.readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/LICENSE.md", .{args[1]}), a, .limited(1 << 20));
+    const notice_mapping = try cwd.readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/LICENSE.txt", .{args[2]}), a, .limited(1 << 20));
+    const notice = try std.fmt.allocPrint(a, "{s}\n\n----\n\n{s}", .{ notice_cmaps, notice_mapping });
 
     var maps: std.StringArrayHashMapUnmanaged(cmap.CMap) = .empty;
     var queue: std.ArrayList([]const u8) = .empty;
@@ -63,7 +73,9 @@ pub fn main(init: std.process.Init) !u8 {
 
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, "PZCM");
-    try int(a, &out, u32, 1);
+    try int(a, &out, u32, 2);
+    const unicode_offset_at = out.items.len;
+    try int(a, &out, u32, 0);
     try int(a, &out, u32, @intCast(notice.len));
     try out.appendSlice(a, notice);
     try int(a, &out, u32, @intCast(maps.count()));
@@ -94,7 +106,42 @@ pub fn main(init: std.process.Init) !u8 {
         }
     }
     try out.appendSlice(a, body.items);
-    try cwd.writeFile(io, .{ .sub_path = args[2], .data = out.items });
+
+    // The Unicode section.
+    std.mem.writeInt(u32, out.items[unicode_offset_at..][0..4], @intCast(out.items.len), .little);
+    try int(a, &out, u32, unicode_orderings.len);
+    var uindex_size: usize = 0;
+    for (unicode_orderings) |o| uindex_size += 1 + o.len + 4;
+    var ubodies: std.ArrayList(u8) = .empty;
+    const ubody_start = out.items.len + uindex_size;
+    for (unicode_orderings) |ordering| {
+        try out.append(a, @intCast(ordering.len));
+        try out.appendSlice(a, ordering);
+        try int(a, &out, u32, @intCast(ubody_start + ubodies.items.len));
+        const path = try std.fmt.allocPrint(a, "{s}/pdf2unicode/Adobe-{s}-UCS2", .{ args[2], ordering });
+        const text = try cwd.readFileAlloc(io, path, a, .limited(max_file_bytes));
+        const m = try cmap.parse(a, text);
+        // The CMap is from CIDs (two bytes) to UTF-16.
+        var texts: std.ArrayList(u8) = .empty;
+        var offsets: std.ArrayList(u32) = .empty;
+        var tmp: std.ArrayList(u8) = .empty;
+        for (0..65536) |cid| {
+            try offsets.append(a, @intCast(texts.items.len));
+            tmp.clearRetainingCapacity();
+            if (try m.unicode(a, @intCast(cid), 2, &tmp)) try texts.appendSlice(a, tmp.items);
+        }
+        // Cut the table where the last CID with text is.
+        var n: usize = 65536;
+        while (n > 0 and offsets.items[n - 1] == texts.items.len) n -= 1;
+        try offsets.append(a, @intCast(texts.items.len));
+        try int(a, &ubodies, u32, @intCast(n));
+        for (offsets.items[0..n]) |o| try int(a, &ubodies, u32, o);
+        try int(a, &ubodies, u32, @intCast(texts.items.len));
+        try int(a, &ubodies, u32, @intCast(texts.items.len));
+        try ubodies.appendSlice(a, texts.items);
+    }
+    try out.appendSlice(a, ubodies.items);
+    try cwd.writeFile(io, .{ .sub_path = args[3], .data = out.items });
     std.debug.print("generate: {d} CMaps, {d} bytes\n", .{ maps.count(), out.items.len });
     return 0;
 }
