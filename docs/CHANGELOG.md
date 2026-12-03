@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-02)
+
+Stage 5, Asian text: vertical writing, the predefined CMaps of Chinese, Japanese and
+Korean fonts, and Unicode for them (decision 0010). **Nobody but the author, an AI model
+(Claude), has reviewed this code, and its security has not been vetted.** The new data
+module is optional and off by default; the library without it reads as it did.
 
 ### New
 
@@ -29,6 +34,7 @@
 - **`display.Glyph` has new fields:** `y`, `advance_y`, `origin_x` and `origin_y`, and
   `display.Text` has `vertical`. For vertical text a viewer must draw each glyph at
   `(x, y)` of the run, where `y` was always 0. All have defaults, so horizontal text is as it was.
+- `Omissions` has a new flag, `cmap` (the layout of the packed struct is the same size).
 - `DisplayList.omissions.vertical_text` is no longer set. The field is still there.
 - A `/W` or `/W2` list that reaches its limit of 200,000 entries now stops being read
   altogether; before, later entries of other kinds were still read.

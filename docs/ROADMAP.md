@@ -311,7 +311,7 @@ partly, planned, not yet considered) would replace the lists in this file and in
 | 0.7.0 | Stage 3, step S1: listing signatures (released) |
 | 0.8.0 | The rest of stage 3: verifying (S2 and S3) and **creating** signatures, with the flatten fix (released) |
 | 0.9.0 | Stage 4: scans: JBIG2 decoding (released 2026-12-01) |
-| after that | Stage 5: Asian text |
+| 0.10.0 | Stage 5: Asian text: vertical writing, predefined CMaps, Unicode for CJK fonts (prepared, not yet released) |
 | after that | Stage 6: leftovers |
 | later | The items after stage 6, in their order, then stage 7 |
 

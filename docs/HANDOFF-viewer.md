@@ -7,7 +7,7 @@ what changed in the library and **which features the viewer needs to add**.
 Work on pdf-zig does not change viewer code: it only records here what the viewer needs.
 
 **This file is kept up to date by whoever changes pdf-zig:** anything that needs work in
-the viewer is added here in the same commit. Last updated 2026-12-01, for pdf-zig 0.9.0.
+the viewer is added here in the same commit. Last updated 2026-12-02, for pdf-zig 0.10.0.
 
 Read `dkde`'s own `ai/AGENTS.md` and docs first. Its rules govern that repository. Do not
 push or release unless asked. The maintainer is "they" if a pronoun is needed. For this
@@ -184,7 +184,7 @@ Rules for the interface:
   signature, never one without the stamp.
 - Do not call the PAdES option conformant: that has not been checked.
 
-### Vertical writing (after 0.9.0, not yet released)
+### Vertical writing (0.10.0)
 
 Fonts with a vertical CMap are now placed vertically (`Text.vertical`):
 
@@ -201,7 +201,7 @@ Fonts with a vertical CMap are now placed vertically (`Text.vertical`):
   comes out one column after another, right to left, and **a page that mixes vertical
   and horizontal text gives all of one direction first** (the horizontal first).
 
-### Predefined CMaps (after 0.9.0, not yet released)
+### Predefined CMaps (0.10.0)
 
 - Pass `.cmaps = @import("pdf_cjk").provider()` in `Document.Options` (build with the
   `cjk` option) so that fonts with `90ms-RKSJ-H`, `UniJIS-UCS2-H` and the like are read.

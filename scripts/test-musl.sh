@@ -3,7 +3,8 @@
 # Runs the tests on musl, in the build modes below: the core and `pdf_openssl`,
 # inside an Alpine container against Alpine's OpenSSL. Needs docker and a Zig
 # installation whose directory can be mounted. The container gets the repository
-# read-only and works on a copy; it needs the network for Alpine's packages.
+# read-only and works on a copy; it needs the network for Alpine's packages (and, with
+# `-Dcjk`, for Adobe's CMap data, fetched by the build).
 # Exit status: 0 all passed.
 set -eu
 
@@ -25,7 +26,7 @@ exec docker run --rm --memory=4g --memory-swap=4g -e JOBS="$JOBS" \
     for mode in Debug ReleaseSafe ReleaseFast ReleaseSmall; do
         for openssl in false true; do
             echo "== $mode openssl=$openssl"
-            /zig/zig build test -j"$JOBS" -Dopenssl=$openssl -Doptimize=$mode --summary all >log 2>&1 || { cat log; exit 1; }
+            /zig/zig build test -j"$JOBS" -Dopenssl=$openssl -Dcjk=$openssl -Doptimize=$mode --summary all >log 2>&1 || { cat log; exit 1; }
             grep -E "Build Summary|run test [0-9]" log
         done
     done
