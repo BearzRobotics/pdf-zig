@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### New
+
+- **Symbol and ZapfDingbats** (decision 0012): without an embedded program they have their own
+  encodings and widths (Annex D.5 and D.6), from Adobe's AFM files. A ZapfDingbats `4` is a check
+  mark, and glyphs no longer all get the width 600.
+- **MacExpertEncoding** has its table (Annex D.4), and glyph variants (`Asmall`,
+  `fouroldstyle`) have the text of their plain character.
+- Glyph names such as `f_f_i` have the text of their parts.
+
 ### Changed behaviour
 
 - **Text of embedded Type 1 and CFF fonts with no `/Encoding`** (decision 0011): `Glyph.text`

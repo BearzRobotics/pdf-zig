@@ -1330,8 +1330,11 @@ test "encoding edge cases: unused and special WinAnsi codes, expert and Type 3 n
     try testing.expectEqualStrings("space", fonts[0].names[0xA0].?);
     try testing.expectEqualStrings("hyphen", fonts[0].names[0xAD].?);
     try testing.expectEqualStrings("bullet", fonts[0].names[0x7F].?);
-    // No expert glyph tables: nothing is invented.
-    try testing.expect(fonts[1].names['x'] == null);
+    // MacExpertEncoding (Annex D.4): code 0x78 is the small capital X, with the text of X;
+    // a code the table leaves empty has nothing.
+    try testing.expectEqualStrings("Xsmall", fonts[1].names['x'].?);
+    try testing.expectEqual(@as(u21, 'X'), fonts[1].unicode['x']);
+    try testing.expect(fonts[1].names[0x01] == null);
     // A Type 3 font has only the names of its Differences.
     try testing.expect(fonts[2].names['b'] == null);
     try testing.expectEqualStrings("ga", fonts[2].names['a'].?);

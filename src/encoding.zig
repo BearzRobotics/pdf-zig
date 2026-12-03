@@ -6,17 +6,18 @@
 //! MacRomanEncoding. Names come from the Adobe Glyph List; beyond it the forms
 //! `uniXXXX` and `uXXXX..XXXXXX` are read. A glyph here stands for one code
 //! point, so of `uniXXXXYYYY` only the first is taken, and `a_b` ligature
-//! names have no value (text then comes from `/ToUnicode`).
+//! names have the text of their parts (`textOfLigatureName`).
 
 const std = @import("std");
 const agl = @import("agl.zig");
+const expert = @import("expert_encoding.zig");
 
 pub const Base = enum {
     standard,
     win_ansi,
     mac_roman,
     pdf_doc,
-    /// MacExpertEncoding: its glyphs have no tables here, so no code has a value.
+    /// MacExpertEncoding (Annex D.4): the glyph names are in `expert_encoding.zig`.
     expert,
     none,
 };
@@ -89,8 +90,55 @@ pub const names = [_]struct { []const u8, u21 }{
     .{ "approxequal", 0x2248 },    .{ "lozenge", 0x25CA },       .{ "apple", 0xF8FF },
 };
 
-/// Unicode value of a glyph name, or null.
+/// Unicode value of a glyph name, or null. A variant that the Adobe Glyph List puts in the
+/// Private Use area (small capitals, old-style figures, superiors and inferiors: `Asmall`,
+/// `fouroldstyle`) has the value of its plain character, which is what its text means.
 pub fn unicodeOfName(name: []const u8) ?u21 {
+    const u = rawUnicodeOfName(name) orelse return null;
+    if (u < 0xE000 or u > 0xF8FF) return u;
+    // Two glyphs of the expert set with no suffix to strip.
+    if (std.mem.eql(u8, name, "threequartersemdash")) return 0x2014;
+    if (std.mem.eql(u8, name, "onefitted")) return '1';
+    return variantBase(name) orelse u;
+}
+
+fn variantBase(name: []const u8) ?u21 {
+    const dot = if (std.mem.indexOfScalar(u8, name, '.')) |d| (if (d > 0) name[0..d] else name) else name;
+    for ([_][]const u8{ "small", "oldstyle", "superior", "inferior" }) |suffix| {
+        if (dot.len <= suffix.len or !std.mem.endsWith(u8, dot, suffix)) continue;
+        const base = dot[0 .. dot.len - suffix.len];
+        // `Asmall` is a small A, text A; `exclamsmall` is a small !, text !.
+        if (rawUnicodeOfName(base)) |u| if (u < 0xE000 or u > 0xF8FF) return u;
+        if (base[0] >= 'A' and base[0] <= 'Z') {
+            var lower: [48]u8 = undefined;
+            if (base.len <= lower.len) {
+                @memcpy(lower[0..base.len], base);
+                lower[0] += 'a' - 'A';
+                if (rawUnicodeOfName(lower[0..base.len])) |u| if (u < 0xE000 or u > 0xF8FF) return u;
+            }
+        }
+    }
+    return null;
+}
+
+/// The text of a glyph name that joins several characters (`f_f_i`, `T_h`): each part before
+/// an underscore (and before a `.` suffix) has its own value (Adobe Glyph List specification).
+/// Written as UTF-8 into `buf`; null if the name has no underscore or a part has no value.
+pub fn textOfLigatureName(name: []const u8, buf: []u8) ?[]const u8 {
+    const stem = if (std.mem.indexOfScalar(u8, name, '.')) |d| (if (d > 0) name[0..d] else name) else name;
+    if (std.mem.indexOfScalar(u8, stem, '_') == null) return null;
+    var len: usize = 0;
+    var parts = std.mem.splitScalar(u8, stem, '_');
+    while (parts.next()) |part| {
+        if (part.len == 0) return null;
+        const u = unicodeOfName(part) orelse return null;
+        if (buf.len - len < 4) return null;
+        len += std.unicode.utf8Encode(u, buf[len..]) catch return null;
+    }
+    return buf[0..len];
+}
+
+fn rawUnicodeOfName(name: []const u8) ?u21 {
     // Names with a suffix (`a.sc`, `one.oldstyle`) stand for the base glyph.
     const base = if (std.mem.indexOfScalar(u8, name, '.')) |d| (if (d > 0) name[0..d] else name) else name;
     for (names) |n| if (std.mem.eql(u8, n[0], base)) return n[1];
@@ -234,7 +282,11 @@ pub fn unicodeOf(base: Base, code: u8) u21 {
             const u = @import("write.zig").pdfDocCodepoint(code);
             return if (u == 0xFFFD or u < 0x20) 0 else u;
         },
-        .expert, .none => return 0,
+        .expert => {
+            const name = expert.names[code] orelse return 0;
+            return unicodeOfName(name) orelse 0;
+        },
+        .none => return 0,
     }
 }
 

@@ -1,6 +1,6 @@
 # 0012: Symbol, ZapfDingbats, MacExpertEncoding and ligature names
 
-Status: **in progress** (2026-12-02). Stage 6, from the forms leftovers in `docs/ROADMAP.md`:
+Status: **built** (2026-12-02 and 03). Stage 6, from the forms leftovers in `docs/ROADMAP.md`:
 "Symbol and ZapfDingbats encodings and widths, MacExpertEncoding, `a_b` ligature names".
 No display-list change: no viewer work, except that more glyphs have a name and a width.
 
@@ -31,3 +31,31 @@ of each font, the name variants, `/Encoding`, `/Differences`, `/Widths`, an embe
 name that only starts like the font's, and that the generated tables are whole); each
 safeguard removed in turn (one cannot differ in effect: the old width of 600 that is now only
 for an embedded symbol font).
+
+## Part 2: MacExpertEncoding (built)
+
+- `scripts/gen-expert.py` reads Annex D.4 of the standard's text and writes
+  `src/expert_encoding.zig`: the glyph name of each of the 165 codes. The table is a fact of the
+  standard (names and codes), not its text. `Base.expert` now has names and Unicode values.
+- **Glyph variants have the text of their plain character.** The Adobe Glyph List puts 115 of
+  the expert names (`Asmall`, `fouroldstyle`, `dollarsuperior`) in the Private Use area, where
+  no program can read them. `encoding.unicodeOfName` now strips `small`, `oldstyle`,
+  `superior` and `inferior` and takes the base name's value (`Asmall` is `A`, a small capital
+  being a capital letter). `threequartersemdash` is U+2014 and `onefitted` is `1`. `rupiah`
+  has no Unicode value and keeps the Private Use one. This applies to any font that names these
+  glyphs, not only MacExpertEncoding.
+
+## Part 3: ligature names (built)
+
+- A glyph named for the characters it joins (`f_f_i`, `T_h`, with an optional `.suffix`) has
+  the text of its parts (Adobe Glyph List specification). `encoding.textOfLigatureName` makes
+  it; `Font.ligatures` holds the text of the codes that `/Differences` name this way, and
+  `Glyph.text` uses it. `Font.unicode` of such a code is its first character.
+- A `/ToUnicode` entry still comes first.
+
+**Checked:** `src/expert_tests.zig` (the table's size, eight codes by their octal values in the
+standard, no value in the Private Use area, the variant rule and its limits, ligature names with
+suffixes, empty parts and a buffer that is too small, and a font through a PDF).
+**Not yet done: the removal of each safeguard in turn.** The script is ready
+(19 changes); the run was put off because the machine was short of memory. It is to be run
+before the next release, and this note updated.

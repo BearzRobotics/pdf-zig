@@ -13,6 +13,7 @@ const encoding = @import("encoding.zig");
 const cmap_mod = @import("cmap.zig");
 const font_program = @import("font_program.zig");
 const symbol_data = @import("symbol_fonts.zig");
+const expert_names = @import("expert_encoding.zig").names;
 const spans_mod = @import("spans.zig");
 const std14 = @import("std14.zig");
 const doc_mod = @import("document.zig");
@@ -100,6 +101,9 @@ pub const Font = struct {
     /// One of the two standard symbol fonts, not embedded: their built-in encoding
     /// and widths (Annex D.5 and D.6) are used.
     symbol_font: ?SymbolFont = null,
+    /// The text of codes whose glyph is named for several characters (`f_f_i`), by code;
+    /// null if there are none.
+    ligatures: ?*[256][]const u8 = null,
     /// Unicode of each code (0 if unknown) and its glyph name, from the encoding.
     unicode: [256]u21 = @splat(0),
     names: [256]?[]const u8 = @splat(null),
@@ -235,7 +239,10 @@ pub const Font = struct {
             // The Unicode value stays as a guess for text extraction; no
             // name, so that the program's own encoding picks the glyph.
             // A Type 3 font draws only what its Differences name.
-            if (u != 0 and !built_in and self.subtype != .type3) {
+            if (base == .expert) {
+                // MacExpertEncoding: the glyph names are the table's own.
+                if (!built_in and self.subtype != .type3) self.names[c] = expert_names[c];
+            } else if (u != 0 and !built_in and self.subtype != .type3) {
                 // Fonts call the no-break space and soft hyphen by the plain
                 // names (Annex D, notes to the table).
                 self.names[c] = encoding.nameOfUnicode(if (u == 0xA0) ' ' else if (u == 0xAD) '-' else u);
@@ -274,6 +281,18 @@ pub const Font = struct {
                         // The symbol fonts have glyph names of their own (`a20`).
                         const own: ?u21 = if (self.symbol_font) |sf| (if (sf.glyph(n)) |g| g.unicode else null) else null;
                         self.unicode[c] = own orelse encoding.unicodeOfName(n) orelse 0;
+                        // `f_f_i` is three characters.
+                        var buf: [64]u8 = undefined;
+                        if (encoding.textOfLigatureName(n, &buf)) |text| {
+                            const table = self.ligatures orelse blk: {
+                                const t = try a.create([256][]const u8);
+                                t.* = @splat("");
+                                self.ligatures = t;
+                                break :blk t;
+                            };
+                            table[c] = try a.dupe(u8, text);
+                            if (std.unicode.utf8Decode(text[0..(std.unicode.utf8ByteSequenceLength(text[0]) catch 1)]) catch null) |first| self.unicode[c] = first;
+                        } else if (self.ligatures) |t| t[c] = "";
                     }
                     code += 1;
                 },
@@ -606,6 +625,10 @@ pub const Font = struct {
             tmp.clearRetainingCapacity();
             var found = false;
             if (self.to_unicode) |m| found = try m.unicode(a, g.code, g.len, &tmp);
+            if (!found and !self.isComposite() and g.code < 256 and self.ligatures != null and self.ligatures.?[g.code].len > 0) {
+                try tmp.appendSlice(a, self.ligatures.?[g.code]);
+                found = true;
+            }
             if (!found and !self.isComposite() and g.code < 256 and self.unicode[g.code] != 0) {
                 var buf: [4]u8 = undefined;
                 const n = std.unicode.utf8Encode(self.unicode[g.code], &buf) catch 0;
