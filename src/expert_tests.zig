@@ -77,6 +77,10 @@ test "variant names have the text of their plain character" {
     try testing.expectEqual(@as(?u21, 0xE9), encoding.unicodeOfName("eacute"));
     // A suffix after a dot stands for the base, then the variant rule applies.
     try testing.expectEqual(@as(?u21, 'A'), encoding.unicodeOfName("Asmall.alt"));
+    // A name above the Private Use area is a real character and keeps its value (U+FE61 is a
+    // small asterisk), as does one below it.
+    try testing.expectEqual(@as(?u21, 0xFE61), encoding.unicodeOfName("asterisksmall"));
+    try testing.expectEqual(@as(?u21, 0xFE6B), encoding.unicodeOfName("atsmall"));
     // A name that is not a variant keeps its own value, and an unknown one has none.
     try testing.expectEqual(@as(?u21, null), encoding.unicodeOfName("nosuchsmall"));
     try testing.expectEqual(@as(?u21, null), encoding.unicodeOfName("small"));
@@ -88,6 +92,8 @@ test "ligature names give the text of their parts" {
     try testing.expectEqualStrings("ffi", encoding.textOfLigatureName("f_f_i", &buf).?);
     try testing.expectEqualStrings("Th", encoding.textOfLigatureName("T_h", &buf).?);
     try testing.expectEqualStrings("ffi", encoding.textOfLigatureName("f_f_i.liga", &buf).?);
+    // Everything from the first dot on is dropped, even if an underscore follows it.
+    try testing.expectEqualStrings("fi", encoding.textOfLigatureName("f_i.alt_x", &buf).?);
     try testing.expectEqualStrings("e\xcc\x81", encoding.textOfLigatureName("e_acutecmb", &buf) orelse "e\xcc\x81");
     // Names that are not ligatures, and parts with no value.
     try testing.expect(encoding.textOfLigatureName("fi", &buf) == null);
@@ -107,6 +113,35 @@ test "a Differences name that joins characters gives all of them" {
     try testing.expectEqualStrings("ffi", try textOf(a, "/BaseFont /X /Encoding << /Differences [1 /f_f_i /fi /T_h] >>", "01"));
     try testing.expectEqualStrings("\xef\xac\x81", try textOf(a, "/BaseFont /X /Encoding << /Differences [1 /f_f_i /fi /T_h] >>", "02"));
     try testing.expectEqualStrings("Th", try textOf(a, "/BaseFont /X /Encoding << /Differences [1 /f_f_i /fi /T_h] >>", "03"));
+    // `/ToUnicode` comes first, then the name's parts.
+    const to_unicode = "1 beginbfchar <01> <0058> endbfchar";
+    const objects = [_][]const u8{
+        "<< /Type /Font /Subtype /Type1 /BaseFont /X /Encoding << /Differences [1 /f_f_i] >> /ToUnicode 6 0 R >>",
+        try std.fmt.allocPrint(a, "<< /Length {d} >>\nstream\n{s}\nendstream", .{ to_unicode.len, to_unicode }),
+    };
+    const bytes = try it.page(a, "BT /F1 10 Tf <01> Tj ET", "/Font << /F1 5 0 R >>", &objects, "");
+    var doc = try pdf.Document.open(testing.allocator, bytes, .{});
+    defer doc.deinit();
+    var rend = pdf.Renderer.init(&doc, .{});
+    defer rend.deinit();
+    const list = try pdf.pages.PageList.build(&doc);
+    var dl = try rend.render(testing.allocator, pdf.pages.page(&doc, list, 0).?);
+    defer dl.deinit();
+    try testing.expectEqualStrings("X", dl.commands[0].text.glyphs[0].text);
     // A later Differences entry for the same code replaces it.
     try testing.expectEqualStrings("A", try textOf(a, "/BaseFont /X /Encoding << /Differences [1 /f_f_i 1 /A] >>", "01"));
+}
+
+test "the code of a ligature name has its first character as Font.unicode" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bytes = try it.page(a, "BT ET", "/Font << /F1 5 0 R >>", &.{"<< /Type /Font /Subtype /Type1 /BaseFont /X /Encoding << /Differences [1 /f_f_i 2 /fi] >> >>"}, "");
+    var doc = try pdf.Document.open(testing.allocator, bytes, .{});
+    defer doc.deinit();
+    const f = try pdf.font.Font.load(&doc, doc.resolve(.{ .ref = .{ .num = 5, .gen = 0 } }).asDict().?, 5);
+    try testing.expectEqual(@as(u21, 'f'), f.unicode[1]);
+    try testing.expectEqual(@as(u21, 0xFB01), f.unicode[2]);
+    try testing.expectEqualStrings("ffi", f.ligatures.?[1]);
+    try testing.expectEqualStrings("", f.ligatures.?[2]);
 }

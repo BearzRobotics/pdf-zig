@@ -56,6 +56,9 @@ for an embedded symbol font).
 **Checked:** `src/expert_tests.zig` (the table's size, eight codes by their octal values in the
 standard, no value in the Private Use area, the variant rule and its limits, ligature names with
 suffixes, empty parts and a buffer that is too small, and a font through a PDF).
-**Not yet done: the removal of each safeguard in turn.** The script is ready
-(19 changes); the run was put off because the machine was short of memory. It is to be run
-before the next release, and this note updated.
+**Each safeguard removed in turn** (`test/tools/mutants-expert.py`, 19 changes): 16 are caught by
+tests, after four tests were added (a real character above the Private Use area keeps its
+value, a `.suffix` before an underscore, `/ToUnicode` before a ligature name, and the first
+character in `Font.unicode`). Three cannot differ in effect: a name that is only a suffix
+(`small`) never reaches the variant rule, and an empty part of a ligature name has no value
+anyway.

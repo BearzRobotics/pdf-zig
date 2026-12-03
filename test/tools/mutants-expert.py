@@ -17,7 +17,7 @@ M = [
  ('expert names', 'src/font.zig', [('if (!built_in and self.subtype != .type3) self.names[c] = expert_names[c];', '')]),
  ('expert unicode', 'src/encoding.zig', [('            const name = expert.names[code] orelse return 0;\n            return unicodeOfName(name) orelse 0;', '            return 0;')]),
  ('lig reset', 'src/font.zig', [('                        } else if (self.ligatures) |t| t[c] = "";', '                        }')]),
- ('lig first', 'src/font.zig', [('self.unicode[c] = first;', '')]),
+ ('lig first', 'src/font.zig', [('self.unicode[c] = first;', '_ = first;')]),
  ('lig used', 'src/font.zig', [('if (!found and !self.isComposite() and g.code < 256 and self.ligatures != null and self.ligatures.?[g.code].len > 0) {', 'if (false) {')]),
  ('tounicode over lig', 'src/font.zig', [('if (!found and !self.isComposite() and g.code < 256 and self.ligatures != null', 'if (!self.isComposite() and g.code < 256 and self.ligatures != null')]),
 ]
