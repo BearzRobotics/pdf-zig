@@ -97,6 +97,7 @@ test {
     _ = @import("symbol_tests.zig");
     _ = @import("expert_tests.zig");
     _ = @import("uncoloured_tests.zig");
+    _ = @import("border_tests.zig");
     _ = @import("jbig2.zig");
     _ = @import("jbig2_tests.zig");
     _ = @import("font_embed.zig");

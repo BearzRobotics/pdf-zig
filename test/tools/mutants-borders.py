@@ -1,0 +1,36 @@
+# Safeguards of decision 0014 (widget border styles).
+# Run: python3 test/tools/mutate.py test/tools/mutants-borders.py
+F = "src/form.zig"
+A = "src/appearance.zig"
+M = [
+ ("letter D", F, [("                'D' => .dashed,", "                'D' => .solid,")]),
+ ("letter B", F, [("                'B' => .beveled,", "                'B' => .inset,")]),
+ ("letter I", F, [("                'I' => .inset,", "                'I' => .beveled,")]),
+ ("letter U", F, [("                'U' => .underline,", "                'U' => .solid,")]),
+ ("empty name", F, [("if (doc.getName(bs, \"S\")) |name| if (name.len > 0) {", "if (doc.getName(bs, \"S\")) |name| if (true) {")]),
+ ("dash empty", F, [("if (d.len == 0 or d.len > max_dash) return null;", "if (d.len > max_dash) return null;")]),
+ ("dash long", F, [("if (d.len == 0 or d.len > max_dash) return null;", "if (d.len == 0) return null;")]),
+ ("dash positive", F, [("if (!std.math.isFinite(v) or v <= 0 or v > 1000) return null;", "if (!std.math.isFinite(v) or v < 0 or v > 1000) return null;")]),
+ ("dash finite", F, [("if (!std.math.isFinite(v) or v <= 0 or v > 1000) return null;", "if (v <= 0 or v > 1000) return null;")]),
+ ("dash big", F, [("if (!std.math.isFinite(v) or v <= 0 or v > 1000) return null;", "if (!std.math.isFinite(v) or v <= 0) return null;")]),
+ ("dash number", F, [("for (d, out) |item, *slot| {\n        const v = doc.resolve(item).asNum() orelse return null;", "for (d, out) |item, *slot| {\n        const v = doc.resolve(item).asNum() orelse 1;")]),
+ ("old border", F, [("} else if (doc.getArray(wd, \"Border\")) |b| if (b.len >= 4) {", "} else if (doc.getArray(wd, \"Border\")) |b| if (b.len >= 3) {")]),
+ ("old border dashed", F, [("            style.border_style = .dashed;\n            style.border_dash = try dashOf(doc, a, d) orelse style.border_dash;\n        }\n    };", "            style.border_dash = try dashOf(doc, a, d) orelse style.border_dash;\n        }\n    };")]),
+ ("light", F, [("const shaded = if (lighten) (v + 1) / 2 else v / 2;", "const shaded = if (lighten) v / 2 else (v + 1) / 2;")]),
+ ("cmyk flip", F, [("const lighten = light != (c.len == 4);", "const lighten = light;")]),
+ ("clamp", F, [("const v = std.math.clamp(doc.resolve(item).asNum() orelse return null, 0, 1);", "const v = doc.resolve(item).asNum() orelse return null;")]),
+ ("shade length", F, [("        1 => \"g\",\n        3 => \"rg\",\n        4 => \"k\",\n        else => return null,\n    };\n    const lighten", "        1 => \"g\",\n        3 => \"rg\",\n        4 => \"k\",\n        2 => \"g\",\n        else => return null,\n    };\n    const lighten")]),
+ ("width zero", F, [("    if (bw <= 0) return;\n    switch", "    switch")]),
+ ("dashed array", F, [("            for (style.border_dash) |d| try content.print(a, \"{d:.2} \", .{d});\n            try content.print(a, \"] 0 d", "            try content.print(a, \"] 0 d")]),
+ ("underline y", F, [("0 {d:.2} m {d:.2} {d:.2} l S Q\\n\", .{ paint_op, bw, bw / 2, w, bw / 2 }),", "0 {d:.2} m {d:.2} {d:.2} l S Q\\n\", .{ paint_op, bw, 0, w, 0 }),")]),
+ ("underline width", F, [("\"q {s} {d:.2} w 0 {d:.2} m {d:.2} {d:.2} l S Q\\n\", .{ paint_op, bw, bw / 2", "\"q {s} {d:.2} w 0 {d:.2} m {d:.2} {d:.2} l S Q\\n\", .{ paint_op, bw / 2, bw / 2")]),
+ ("bevel needs light", F, [("const light = style.border_light orelse return;", "const light = style.border_light orelse paint_op;")]),
+ ("bevel orientation", F, [("const top_left = if (style.border_style == .beveled) light else dark;", "const top_left = if (style.border_style == .inset) light else dark;")]),
+ ("bevel bottom", F, [("const bottom_right = if (style.border_style == .beveled) dark else light;", "const bottom_right = if (style.border_style == .beveled) light else dark;")]),
+ ("bevel top inner", F, [("w - bw, h - bw, bw, h - bw });\n            try content.print(a, \"0 0 m", "w - bw, h, bw, h - bw });\n            try content.print(a, \"0 0 m")]),
+ ("bevel right", F, [("{d:.2} 0 m {d:.2} {d:.2} l {d:.2} {d:.2} l {d:.2} {d:.2} l f Q\\n\", .{ w, w, h, w - bw, h - bw, w - bw, bw });", "{d:.2} 0 m {d:.2} {d:.2} l {d:.2} {d:.2} l {d:.2} {d:.2} l f Q\\n\", .{ w, w, h, w - bw, h - bw, w - bw, 0 });")]),
+ ("border without colour", F, [("    const paint_op = style.border orelse return;\n    const bw = style.border_width;", "    const paint_op = style.border orelse \"0 G\";\n    const bw = style.border_width;")]),
+ ("radio dashed", A, [("if (style.border_style == .dashed) {", "if (false) {")]),
+ ("radio non-radio", A, [("    if (!radio) {\n        try form.drawBorder(a, &out, style, w, h);", "    if (false) {\n        try form.drawBorder(a, &out, style, w, h);")]),
+ ("list frame", F, [("    try drawBorder(a, content, style, w, h);\n}", "}")]),
+]

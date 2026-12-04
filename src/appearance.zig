@@ -409,12 +409,18 @@ fn widgetAppearance(a: Allocator, doc: *Document, d: Dict, rect: pages.Rect, typ
     var out: Content = .empty;
     if (style.background) |paint| try out.print(a, "q {s} 0 0 {d:.2} {d:.2} re f Q\n", .{ paint, w, h });
     const radio = std.mem.eql(u8, field.type, "Btn") and field.flags & (ff_radio | ff_push_button) == ff_radio;
-    if (style.border) |paint| if (style.border_width > 0) {
+    if (!radio) {
+        try form.drawBorder(a, &out, style, w, h);
+    } else if (style.border) |paint| if (style.border_width > 0) {
+        // A radio button's border is a circle: solid, or dashed; the 3-D styles are drawn solid.
         const bw = style.border_width;
         try out.print(a, "q {s} {d:.2} w ", .{ paint, bw });
-        if (radio) {
-            try ellipse(a, &out, w / 2, h / 2, @max(w - bw, 0) / 2, @max(h - bw, 0) / 2);
-        } else try out.print(a, "{d:.2} {d:.2} {d:.2} {d:.2} re ", .{ bw / 2, bw / 2, w - bw, h - bw });
+        if (style.border_style == .dashed) {
+            try out.appendSlice(a, "[");
+            for (style.border_dash) |dash| try out.print(a, "{d:.2} ", .{dash});
+            try out.appendSlice(a, "] 0 d ");
+        }
+        try ellipse(a, &out, w / 2, h / 2, @max(w - bw, 0) / 2, @max(h - bw, 0) / 2);
         try out.appendSlice(a, "S Q\n");
     };
 

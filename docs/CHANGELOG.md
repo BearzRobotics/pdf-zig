@@ -13,6 +13,9 @@
 
 ### Changed behaviour
 
+- **Border styles of generated widget appearances** (decision 0014): beveled, inset, underline
+  and dashed borders (`/BS /S`, `/D`, and the old `/Border` dash) are drawn as Poppler draws
+  them; all were solid before. MuPDF draws them all solid.
 - **Colour inside uncoloured figures** (decision 0013): in a Type 3 glyph that begins with `d1`
   and in the cell of an uncoloured tiling pattern, colour operators and images that are not
   masks are ignored, as the standard says; the figure is drawn in the colour it is painted

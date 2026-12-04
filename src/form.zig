@@ -1143,7 +1143,19 @@ pub const WidgetStyle = struct {
     background: ?[]const u8 = null,
     border: ?[]const u8 = null,
     border_width: f64 = 1,
+    /// `/BS /S` (12.5.4, decision 0014).
+    border_style: BorderStyle = .solid,
+    /// `/BS /D`: the dash pattern of a dashed border.
+    border_dash: []const f64 = &.{3},
+    /// Operators filling the light and the dark band of a beveled or inset border.
+    border_light: ?[]const u8 = null,
+    border_dark: ?[]const u8 = null,
 };
+
+pub const BorderStyle = enum { solid, dashed, beveled, inset, underline };
+
+/// Longest dash pattern that is read.
+const max_dash = 8;
 
 pub fn widgetStyle(doc: *Document, a: Allocator, wd: Dict) Allocator.Error!WidgetStyle {
     var style: WidgetStyle = .{};
@@ -1151,8 +1163,30 @@ pub fn widgetStyle(doc: *Document, a: Allocator, wd: Dict) Allocator.Error!Widge
         const turn = @mod(doc.getInt(mk, "R") orelse 0, 360);
         if (turn == 90 or turn == 180 or turn == 270) style.rotate = @intCast(turn);
         if (doc.getArray(mk, "BG")) |c| style.background = try colorOperator(doc, a, c, .{ "g", "rg", "k" });
-        if (doc.getArray(mk, "BC")) |c| style.border = try colorOperator(doc, a, c, .{ "G", "RG", "K" });
+        if (doc.getArray(mk, "BC")) |c| {
+            style.border = try colorOperator(doc, a, c, .{ "G", "RG", "K" });
+            style.border_light = try shadeOperator(doc, a, c, true);
+            style.border_dark = try shadeOperator(doc, a, c, false);
+        }
     }
+    if (doc.getDict(wd, "BS")) |bs| {
+        if (doc.getName(bs, "S")) |name| if (name.len > 0) {
+            style.border_style = switch (name[0]) {
+                'D' => .dashed,
+                'B' => .beveled,
+                'I' => .inset,
+                'U' => .underline,
+                else => .solid,
+            };
+        };
+        if (doc.getArray(bs, "D")) |d| style.border_dash = try dashOf(doc, a, d) orelse style.border_dash;
+    } else if (doc.getArray(wd, "Border")) |b| if (b.len >= 4) {
+        // The old form `[h v w [dash]]` (12.5.2).
+        if (doc.resolve(b[3]).asArray()) |d| {
+            style.border_style = .dashed;
+            style.border_dash = try dashOf(doc, a, d) orelse style.border_dash;
+        }
+    };
     var width: ?f64 = null;
     if (doc.getDict(wd, "BS")) |bs| width = doc.getNum(bs, "W");
     if (width == null) if (doc.getArray(wd, "Border")) |b| if (b.len >= 3) {
@@ -1160,6 +1194,39 @@ pub fn widgetStyle(doc: *Document, a: Allocator, wd: Dict) Allocator.Error!Widge
     };
     if (width) |w| style.border_width = if (w > 0 and w <= 100) w else 0;
     return style;
+}
+
+/// A dash pattern of up to `max_dash` positive finite numbers, or null.
+fn dashOf(doc: *Document, a: Allocator, d: []const Object) Allocator.Error!?[]const f64 {
+    if (d.len == 0 or d.len > max_dash) return null;
+    const out = try a.alloc(f64, d.len);
+    for (d, out) |item, *slot| {
+        const v = doc.resolve(item).asNum() orelse return null;
+        if (!std.math.isFinite(v) or v <= 0 or v > 1000) return null;
+        slot.* = v;
+    }
+    return out;
+}
+
+/// The fill operator for the light (or dark) band of a beveled or inset border drawn in the `/MK`
+/// colour `c`: gray and RGB components are `(c + 1) / 2` for light and `c / 2` for dark; CMYK,
+/// where more ink is darker, the other way round.
+fn shadeOperator(doc: *Document, a: Allocator, c: []const Object, light: bool) Allocator.Error!?[]const u8 {
+    const name: []const u8 = switch (c.len) {
+        1 => "g",
+        3 => "rg",
+        4 => "k",
+        else => return null,
+    };
+    const lighten = light != (c.len == 4);
+    var out: std.ArrayList(u8) = .empty;
+    for (c) |item| {
+        const v = std.math.clamp(doc.resolve(item).asNum() orelse return null, 0, 1);
+        const shaded = if (lighten) (v + 1) / 2 else v / 2;
+        try out.print(a, "{d:.3} ", .{shaded});
+    }
+    try out.appendSlice(a, name);
+    return out.items;
 }
 
 /// The operator for an `/MK` colour of 1, 3 or 4 components; null for none.
@@ -1290,10 +1357,35 @@ pub fn textForm(a: Allocator, rect: pages.Rect, style: WidgetStyle, value: []con
 /// A widget's background and border, in the `w` by `h` of its content.
 fn drawFrame(a: Allocator, content: *std.ArrayList(u8), style: WidgetStyle, w: f64, h: f64) Allocator.Error!void {
     if (style.background) |paint_op| try content.print(a, "q {s} 0 0 {d:.2} {d:.2} re f Q\n", .{ paint_op, w, h });
-    if (style.border) |paint_op| if (style.border_width > 0) {
-        const bw = style.border_width;
-        try content.print(a, "q {s} {d:.2} w {d:.2} {d:.2} {d:.2} {d:.2} re S Q\n", .{ paint_op, bw, bw / 2, bw / 2, w - bw, h - bw });
-    };
+    try drawBorder(a, content, style, w, h);
+}
+
+/// The border of a widget in its `w` by `h`, in its style (decision 0014).
+pub fn drawBorder(a: Allocator, content: *std.ArrayList(u8), style: WidgetStyle, w: f64, h: f64) Allocator.Error!void {
+    const paint_op = style.border orelse return;
+    const bw = style.border_width;
+    if (bw <= 0) return;
+    switch (style.border_style) {
+        .solid => try content.print(a, "q {s} {d:.2} w {d:.2} {d:.2} {d:.2} {d:.2} re S Q\n", .{ paint_op, bw, bw / 2, bw / 2, w - bw, h - bw }),
+        .dashed => {
+            try content.print(a, "q {s} {d:.2} w [", .{ paint_op, bw });
+            for (style.border_dash) |d| try content.print(a, "{d:.2} ", .{d});
+            try content.print(a, "] 0 d {d:.2} {d:.2} {d:.2} {d:.2} re S Q\n", .{ bw / 2, bw / 2, w - bw, h - bw });
+        },
+        .underline => try content.print(a, "q {s} {d:.2} w 0 {d:.2} m {d:.2} {d:.2} l S Q\n", .{ paint_op, bw, bw / 2, w, bw / 2 }),
+        .beveled, .inset => {
+            const light = style.border_light orelse return;
+            const dark = style.border_dark orelse return;
+            // Beveled: light above and to the left, dark below and to the right; inset the
+            // other way. Four trapezoids with 45 degree corners.
+            const top_left = if (style.border_style == .beveled) light else dark;
+            const bottom_right = if (style.border_style == .beveled) dark else light;
+            try content.print(a, "q {s} 0 {d:.2} m {d:.2} {d:.2} l {d:.2} {d:.2} l {d:.2} {d:.2} l f ", .{ top_left, h, w, h, w - bw, h - bw, bw, h - bw });
+            try content.print(a, "0 0 m 0 {d:.2} l {d:.2} {d:.2} l {d:.2} {d:.2} l f Q\n", .{ h, bw, h - bw, bw, bw });
+            try content.print(a, "q {s} 0 0 m {d:.2} 0 l {d:.2} {d:.2} l {d:.2} {d:.2} l f ", .{ bottom_right, w, w - bw, bw, bw, bw });
+            try content.print(a, "{d:.2} 0 m {d:.2} {d:.2} l {d:.2} {d:.2} l {d:.2} {d:.2} l f Q\n", .{ w, w, h, w - bw, h - bw, w - bw, bw });
+        },
+    }
 }
 
 /// The form XObject of a widget that writes with `da`'s font, turned as the
