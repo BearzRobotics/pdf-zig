@@ -23,6 +23,7 @@ const document = @import("document.zig");
 const pages = @import("pages.zig");
 const outline = @import("outline.zig");
 const docinfo = @import("docinfo.zig");
+const labels = @import("labels.zig");
 const interp = @import("interp.zig");
 const serial = @import("write.zig");
 const compose_form = @import("compose_form.zig");
@@ -50,6 +51,10 @@ pub const ImportOptions = struct {
     /// Take the source's document information, unless the builder already has some
     /// (so the first source wins). See `Builder.setInfoFrom` to replace it.
     info: bool = false,
+    /// Each imported page keeps the label it had in the source (12.4.2): consecutive pages that were
+    /// consecutive in one range extend one range; any other step starts a new one. A source without
+    /// labels counts as numbered 1, 2, 3 (decision 0016). Labels set before are kept.
+    page_labels: bool = false,
     /// Import from an encrypted document. The new file is **not** encrypted
     /// (pdf-zig cannot encrypt), so this removes the source's protection.
     allow_decrypted_output: bool = false,
@@ -132,6 +137,8 @@ pub const Builder = struct {
     drawn_embedded: std.AutoArrayHashMapUnmanaged([32]u8, *Embedded) = .empty,
     /// The document information dictionary, when `setInfo` gave one.
     info: ?Dict = null,
+    /// The page labels (`setPageLabels`, or carried by `importPages`), sorted by first page.
+    page_labels: []const labels.Range = &.{},
     bookmarks: std.ArrayList(compose_outline.Item) = .empty,
     /// What names and bookmarks take of `Options.max_bytes`.
     extra_bytes: usize = 0,
@@ -268,6 +275,58 @@ pub const Builder = struct {
         self.info = if (entries.items.len > 0) .{ .entries = entries.items } else null;
     }
 
+    /// Sets the page labels (12.4.2), in place of any set before. The ranges must start at
+    /// different pages, in increasing order, with `start` of 1 or more and a prefix of valid UTF-8,
+    /// at most `labels.max_ranges` of them: else `error.BadValue`. If the first does not start at
+    /// page 0, the file starts with the default numbering (1, 2, 3...). An empty list removes them.
+    pub fn setPageLabels(self: *Builder, ranges: []const labels.Range) Error!void {
+        if (ranges.len > labels.max_ranges) return error.BadValue;
+        var bytes: usize = 0;
+        for (ranges, 0..) |r, i| {
+            if (i > 0 and r.first_page <= ranges[i - 1].first_page) return error.BadValue;
+            if (r.start < 1 or !std.unicode.utf8ValidateSlice(r.prefix)) return error.BadValue;
+            bytes +|= r.prefix.len *| 2 +| 40;
+        }
+        try self.charge(bytes);
+        const a = self.arena.allocator();
+        const copy = try a.alloc(labels.Range, ranges.len);
+        for (ranges, copy) |r, *slot| slot.* = .{ .first_page = r.first_page, .style = r.style, .prefix = try a.dupe(u8, r.prefix), .start = r.start };
+        self.page_labels = copy;
+    }
+
+    /// Adds the labels that pages `indices` of `doc` had, for the pages just added at the end.
+    fn carryPageLabels(self: *Builder, doc: *Document, indices: []const usize) Error!void {
+        var scratch = std.heap.ArenaAllocator.init(self.gpa);
+        defer scratch.deinit();
+        const source = try labels.read(scratch.allocator(), doc);
+        const base = self.page_list.items.len - indices.len;
+        var merged: std.ArrayList(labels.Range) = .empty;
+        defer merged.deinit(self.gpa);
+        try merged.appendSlice(self.gpa, self.page_labels);
+        var prev: ?labels.Labels.At = null;
+        for (indices, 0..) |page, k| {
+            const here = source.at(page);
+            // The same range, and the next number: nothing to say.
+            const continues = if (prev) |p| p.index == here.index and p.number +| 1 == here.number else false;
+            if (!continues) {
+                if (merged.items.len >= labels.max_ranges) return error.TooLarge;
+                try merged.append(self.gpa, .{ .first_page = @intCast(base + k), .style = here.range.style, .prefix = here.range.prefix, .start = here.number });
+            }
+            prev = here;
+        }
+        // The prefixes point into `scratch`: copy them with the list.
+        const a = self.arena.allocator();
+        var bytes: usize = 0;
+        for (merged.items[self.page_labels.len..]) |r| bytes +|= r.prefix.len *| 2 +| 40;
+        try self.charge(bytes);
+        const copy = try a.alloc(labels.Range, merged.items.len);
+        for (merged.items, copy, 0..) |r, *slot, i| {
+            slot.* = r;
+            if (i >= self.page_labels.len) slot.prefix = try a.dupe(u8, r.prefix);
+        }
+        self.page_labels = copy;
+    }
+
     /// Sets the document information to that of `doc` (14.3.3), in place of any set before:
     /// the eight standard entries, which is all of it that `docinfo.read` reads. A source
     /// without information makes the builder's empty. (decision 0016)
@@ -306,6 +365,7 @@ pub const Builder = struct {
             const repaired_before = doc.repaired;
             try self.importOnce(doc, indices);
             if (options.info and self.info == null) try self.setInfoFrom(doc);
+            if (options.page_labels) try self.carryPageLabels(doc, indices);
             // An object that could not be read for want of memory was copied as null.
             try doc.checkMemory(oom_before);
             if (doc.repaired == repaired_before) return;
@@ -315,10 +375,10 @@ pub const Builder = struct {
         }
     }
 
-    const Snapshot = struct { body: usize, page_bytes: usize, offsets: usize, pages: usize, layers: usize, version2: bool, field_roots: usize, field_names: usize, form_fonts: usize, need_appearances: bool, bookmarks: usize, extra_bytes: usize, unpacked_bytes: usize, drawn_fonts: std.EnumArray(draw.Builtin, u32), drawn_images: usize, drawn_embedded: usize, info: ?Dict };
+    const Snapshot = struct { body: usize, page_bytes: usize, offsets: usize, pages: usize, layers: usize, version2: bool, field_roots: usize, field_names: usize, form_fonts: usize, need_appearances: bool, bookmarks: usize, extra_bytes: usize, unpacked_bytes: usize, drawn_fonts: std.EnumArray(draw.Builtin, u32), drawn_images: usize, drawn_embedded: usize, info: ?Dict, page_labels: []const labels.Range };
 
     fn snapshot(self: *const Builder) Snapshot {
-        return .{ .body = self.body.items.len, .page_bytes = self.page_bytes.items.len, .offsets = self.offsets.items.len, .pages = self.page_list.items.len, .layers = self.layers.items.len, .version2 = self.version2, .field_roots = self.field_roots.items.len, .field_names = self.field_names.count(), .form_fonts = self.form_fonts.count(), .need_appearances = self.need_appearances, .bookmarks = self.bookmarks.items.len, .extra_bytes = self.extra_bytes, .unpacked_bytes = self.unpacked_bytes, .drawn_fonts = self.drawn_fonts, .drawn_images = self.drawn_images.count(), .drawn_embedded = self.drawn_embedded.count(), .info = self.info };
+        return .{ .body = self.body.items.len, .page_bytes = self.page_bytes.items.len, .offsets = self.offsets.items.len, .pages = self.page_list.items.len, .layers = self.layers.items.len, .version2 = self.version2, .field_roots = self.field_roots.items.len, .field_names = self.field_names.count(), .form_fonts = self.form_fonts.count(), .need_appearances = self.need_appearances, .bookmarks = self.bookmarks.items.len, .extra_bytes = self.extra_bytes, .unpacked_bytes = self.unpacked_bytes, .drawn_fonts = self.drawn_fonts, .drawn_images = self.drawn_images.count(), .drawn_embedded = self.drawn_embedded.count(), .info = self.info, .page_labels = self.page_labels };
     }
 
     fn restore(self: *Builder, s: Snapshot) void {
@@ -339,6 +399,7 @@ pub const Builder = struct {
         self.drawn_images.shrinkRetainingCapacity(s.drawn_images);
         self.freeEmbedded(s.drawn_embedded);
         self.info = s.info;
+        self.page_labels = s.page_labels;
         self.pending.clear();
     }
 
@@ -565,6 +626,7 @@ pub const Builder = struct {
             const root = try compose_outline.write(a, self.bookmarks.items, &tail);
             catalog = try serial.dictWith(a, catalog, "Outlines", .{ .ref = .{ .num = root } });
         }
+        if (self.page_labels.len > 0) catalog = try serial.dictWith(a, catalog, "PageLabels", .{ .dict = try self.labelTree(a) });
         if (self.field_roots.items.len > 0) catalog = try serial.dictWith(a, catalog, "AcroForm", .{ .dict = try self.formDictionary(a) });
         if (self.layers.items.len > 0) catalog = try serial.dictWith(a, catalog, "OCProperties", .{ .dict = try self.layerProperties(a) });
         try tail.add(catalog_num, .{ .dict = catalog });
@@ -579,6 +641,22 @@ pub const Builder = struct {
         w.writeAll(header) catch return error.WriteFailed;
         w.writeAll(self.body.items) catch return error.WriteFailed;
         w.writeAll(tail.out.written()) catch return error.WriteFailed;
+    }
+
+    /// `/PageLabels`: a number tree with every range in one `/Nums` array (12.4.2).
+    fn labelTree(self: *const Builder, a: Allocator) Allocator.Error!Dict {
+        var nums: std.ArrayList(Object) = .empty;
+        // The tree must start at page 0.
+        const default: []const labels.Range = if (self.page_labels[0].first_page != 0) &.{labels.default_range} else &.{};
+        for ([_][]const labels.Range{ default, self.page_labels }) |list| for (list) |r| {
+            var entries: std.ArrayList(Entry) = .empty;
+            if (r.style.name()) |s| try entries.append(a, .{ .key = "S", .value = .{ .name = s } });
+            if (r.prefix.len > 0) try entries.append(a, .{ .key = "P", .value = .{ .string = try serial.textString(a, r.prefix) } });
+            if (r.start != 1) try entries.append(a, .{ .key = "St", .value = .{ .integer = r.start } });
+            try nums.append(a, .{ .integer = r.first_page });
+            try nums.append(a, .{ .dict = .{ .entries = entries.items } });
+        };
+        return serial.makeDict(a, &.{.{ "Nums", .{ .array = nums.items } }});
     }
 
     /// The interactive form dictionary (table 218).
@@ -1017,4 +1095,16 @@ fn withoutCrypt(a: Allocator, doc: *Document, dict: Dict) Allocator.Error!?Dict 
     if (kept.items.len > 0) out = try serial.dictWith(a, out, "Filter", .{ .array = kept.items });
     if (any_parms) out = try serial.dictWith(a, out, "DecodeParms", .{ .array = kept_parms.items });
     return out;
+}
+
+test "restoring a snapshot puts the page labels back" {
+    var b = Builder.init(std.testing.allocator, .{});
+    defer b.deinit();
+    try b.setPageLabels(&.{.{ .first_page = 0, .style = .roman_lower }});
+    const mark = b.snapshot();
+    try b.setPageLabels(&.{ .{ .first_page = 0, .style = .decimal }, .{ .first_page = 3, .style = .alpha_upper } });
+    try std.testing.expectEqual(@as(usize, 2), b.page_labels.len);
+    b.restore(mark);
+    try std.testing.expectEqual(@as(usize, 1), b.page_labels.len);
+    try std.testing.expectEqual(labels.Style.roman_lower, b.page_labels[0].style);
 }

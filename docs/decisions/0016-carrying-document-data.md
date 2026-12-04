@@ -1,6 +1,6 @@
 # 0016: Document information, page labels and attachments: reading, writing and carrying
 
-Status: **in progress** (2026-12-04): step A built. Stage 6, from stage 2's leftovers ("carrying document
+Status: **in progress** (2026-12-04): steps A and B built. Stage 6, from stage 2's leftovers ("carrying document
 information, page labels and attachments over"). The three reading items (information, page
 labels, attachments) were on the "around the page" list after stage 6; they are brought
 forward because carrying needs them.
@@ -103,3 +103,29 @@ attachments that are URLs.
   carrying with the first source winning, `setInfoFrom` replacing, UTF-16LE, odd dates.
 - Each safeguard removed in turn (`test/tools/mutants-info.py`, 23 changes): 21 caught after tests for
   the date checks; two cannot differ in effect (the length guard in `isDate`, and a defensive UTF-8 check).
+
+## As built: step B, page labels
+
+`src/labels.zig` (`Style`, `Range`, `Labels`, `read`, `format`), `Builder.setPageLabels`,
+`ImportOptions.page_labels`, `pdfmeta --labels`, `test/tools/labelcheck.py`. As proposed, with:
+
+- **A range with no `/S` and no `/P` has an empty label** (12.4.2: the number is absent), for every
+  page of the range. Some readers (pypdf) write the page number instead.
+- A `/P` that is not a string (a name) reads as no prefix.
+- Letters stop at 8 repeats (`ZZZZZZZZ`, number 208) and Roman numerals at 3999; past that the number
+  is written in decimal. A number past 4,294,967,295 stays at that value.
+- Only the `/Nums` form is written (a flat number tree). If the first range does not start at page 0,
+  the default range is written in front.
+
+**Checked:**
+
+- Against qpdf's labels, through pikepdf's `Page.label`, on a sample of 3,000 files of the maintainer's
+  collection (`labelcheck.py`, counts only): of the files that have labels of their own, all but one
+  have the same labels for every page (730 of 731); the one writes `/P` as a name. (pypdf was
+  tried first and is not used: it continues numbering from the page index after the first page of a range.)
+- Tests: every style and format, the number tree (`/Kids`, `/Limits` ignored, keys out of order, twice
+  or past 32 bits, odd `/Nums`, a deep tree, a cycle, more nodes than the limit), `/St` bounds, a round
+  trip through the builder, refusal of bad ranges, and carrying: within one range, across two,
+  reordered, one page, several imports, earlier labels kept, a failed import, a snapshot restore.
+- Each safeguard removed in turn (`test/tools/mutants-labels.py`, 48 changes): all that compile are
+  caught, after tests for twelve.

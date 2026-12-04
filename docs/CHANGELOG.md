@@ -18,6 +18,10 @@
   new document. `examples/pdfmeta` prints them. UTF-16LE text strings with a byte order mark are
   read (as written by some producers).
 
+- **Page labels** (decision 0016, step B): `labels.read` and `Labels.label` give the label of
+  each page (12.4.2: decimal, Roman, letters, prefixes, starts); `Builder.setPageLabels` writes them and
+  `ImportOptions.page_labels` makes imported pages keep their labels. `pdfmeta --labels` prints them.
+
 ### Changed behaviour
 
 - **Field text keeps clear of the border** (decision 0015): the text of a generated text-field
