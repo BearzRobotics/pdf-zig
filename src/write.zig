@@ -181,6 +181,20 @@ pub fn textToUtf8(a: Allocator, s: []const u8) Allocator.Error![]u8 {
             }
             try appendCodepoint(a, &out, cp);
         }
+    } else if (std.mem.startsWith(u8, s, "\xFF\xFE")) {
+        // UTF-16LE with a byte order mark: not allowed in PDF, but written, and readers accept it.
+        var i: usize = 2;
+        while (i + 1 < s.len) : (i += 2) {
+            var cp: u21 = (@as(u21, s[i + 1]) << 8) | s[i];
+            if (cp >= 0xD800 and cp < 0xDC00 and i + 3 < s.len) {
+                const lo: u21 = (@as(u21, s[i + 3]) << 8) | s[i + 2];
+                if (lo >= 0xDC00 and lo < 0xE000) {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    i += 2;
+                }
+            }
+            try appendCodepoint(a, &out, cp);
+        }
     } else if (std.mem.startsWith(u8, s, "\xEF\xBB\xBF")) {
         var i: usize = 3;
         while (i < s.len) {

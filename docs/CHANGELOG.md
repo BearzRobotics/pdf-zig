@@ -11,6 +11,13 @@
   `fouroldstyle`) have the text of their plain character.
 - Glyph names such as `f_f_i` have the text of their parts.
 
+### New
+
+- **Document information** (decision 0016, step A): `docinfo.read` gives the eight standard entries of
+  a file's information as UTF-8; `Builder.setInfoFrom(doc)` and `ImportOptions.info` carry them into a
+  new document. `examples/pdfmeta` prints them. UTF-16LE text strings with a byte order mark are
+  read (as written by some producers).
+
 ### Changed behaviour
 
 - **Field text keeps clear of the border** (decision 0015): the text of a generated text-field

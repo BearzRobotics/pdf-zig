@@ -1,6 +1,6 @@
 # 0016: Document information, page labels and attachments: reading, writing and carrying
 
-Status: **proposed** (2026-12-04). Stage 6, from stage 2's leftovers ("carrying document
+Status: **in progress** (2026-12-04): step A built. Stage 6, from stage 2's leftovers ("carrying document
 information, page labels and attachments over"). The three reading items (information, page
 labels, attachments) were on the "around the page" list after stage 6; they are brought
 forward because carrying needs them.
@@ -78,3 +78,28 @@ through `Document.open`; compared with Poppler's `pdfinfo` and `pdfdetach` and w
 
 XMP, custom information keys, associated files (`/AF`), the portfolio `/Collection`, and
 attachments that are URLs.
+
+## As built: step A, document information
+
+`src/docinfo.zig` (`Info`, `read`, `isDate`), `Builder.setInfoFrom`, `ImportOptions.info`,
+`examples/pdfmeta.zig`, `test/tools/metacheck.py`. As proposed, with these points:
+
+- **`read` returns dates as stored.** Many files write dates in other forms than 7.9.4's (`Wed Feb 22
+  05:39:43 2006`) and viewers show them. `setInfoFrom` and `importPages` carry only dates that
+  `isDate` accepts; the others are dropped, since `setInfo` writes dates as the standard does.
+- **UTF-16LE text with a byte order mark** (`FF FE`, not allowed but written) is read as such by
+  `write.textToUtf8`, which every text reader of the library uses; trailing NULs are dropped from the
+  information.
+- **Known limit:** a file whose damaged trailer cannot be parsed loses its `/Info` (Poppler finds
+  it). One in 1,500 of the sample.
+
+**Checked:**
+
+- Against Poppler's `pdfinfo` on two samples of 1,500 files of the maintainer's collection
+  (`metacheck.py`, counts only): the six text entries are the same text in 99.7% or more of the files,
+  the two dates agree on whether they exist. The differences: the file with an unparseable trailer, and
+  a few titles that Poppler seems to take from elsewhere.
+- Tests: both text encodings, missing and mistyped values, dates, a round trip through the builder,
+  carrying with the first source winning, `setInfoFrom` replacing, UTF-16LE, odd dates.
+- Each safeguard removed in turn (`test/tools/mutants-info.py`, 23 changes): 21 caught after tests for
+  the date checks; two cannot differ in effect (the length guard in `isDate`, and a defensive UTF-8 check).

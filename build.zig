@@ -93,6 +93,17 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(pdfinfo);
 
+    const pdfmeta = b.addExecutable(.{
+        .name = "pdfmeta",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/pdfmeta.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "pdf", .module = mod }},
+        }),
+    });
+    b.installArtifact(pdfmeta);
+
     const pdftext = b.addExecutable(.{
         .name = "pdftext",
         .root_module = b.createModule(.{
@@ -259,7 +270,7 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run unit tests and compile the example programs");
     // A change that breaks an example must fail the tests too.
-    for ([_]*std.Build.Step.Compile{ pdfinfo, pdftext, pdfdump, pdfmark, pdffill, pdfsvg, pdfimg, pdfpages, pdfsurvey, pdfdraw, pdfstamp, pdfsigs, pdfsign }) |example| {
+    for ([_]*std.Build.Step.Compile{ pdfinfo, pdfmeta, pdftext, pdfdump, pdfmark, pdffill, pdfsvg, pdfimg, pdfpages, pdfsurvey, pdfdraw, pdfstamp, pdfsigs, pdfsign }) |example| {
         test_step.dependOn(&example.step);
     }
     const unit = b.addTest(.{ .root_module = mod });

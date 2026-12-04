@@ -22,6 +22,7 @@ const object = @import("object.zig");
 const document = @import("document.zig");
 const pages = @import("pages.zig");
 const outline = @import("outline.zig");
+const docinfo = @import("docinfo.zig");
 const interp = @import("interp.zig");
 const serial = @import("write.zig");
 const compose_form = @import("compose_form.zig");
@@ -46,6 +47,9 @@ pub const Options = struct {
 };
 
 pub const ImportOptions = struct {
+    /// Take the source's document information, unless the builder already has some
+    /// (so the first source wins). See `Builder.setInfoFrom` to replace it.
+    info: bool = false,
     /// Import from an encrypted document. The new file is **not** encrypted
     /// (pdf-zig cannot encrypt), so this removes the source's protection.
     allow_decrypted_output: bool = false,
@@ -239,18 +243,8 @@ pub const Builder = struct {
         }), 0);
     }
 
-    pub const Info = struct {
-        /// UTF-8; empty ones are left out.
-        title: []const u8 = "",
-        author: []const u8 = "",
-        subject: []const u8 = "",
-        keywords: []const u8 = "",
-        creator: []const u8 = "",
-        producer: []const u8 = "",
-        /// Dates as PDF writes them (7.9.4), such as `D:20261127120000Z`.
-        created: []const u8 = "",
-        modified: []const u8 = "",
-    };
+    /// The document information (decision 0016): see `docinfo.Info`.
+    pub const Info = docinfo.Info;
 
     /// Sets the document information (14.3.3), in place of any set before.
     pub fn setInfo(self: *Builder, info: Info) Error!void {
@@ -267,11 +261,28 @@ pub const Builder = struct {
             const value = field[1];
             if (value.len == 0) continue;
             if (!std.unicode.utf8ValidateSlice(value)) return error.BadValue;
-            if (field[2] and !isDate(value)) return error.BadValue;
+            if (field[2] and !docinfo.isDate(value)) return error.BadValue;
             try self.charge(value.len *| 2);
             try entries.append(a, .{ .key = field[0], .value = .{ .string = try serial.textString(a, value) } });
         }
         self.info = if (entries.items.len > 0) .{ .entries = entries.items } else null;
+    }
+
+    /// Sets the document information to that of `doc` (14.3.3), in place of any set before:
+    /// the eight standard entries, which is all of it that `docinfo.read` reads. A source
+    /// without information makes the builder's empty. (decision 0016)
+    pub fn setInfoFrom(self: *Builder, doc: *Document) Error!void {
+        var scratch = std.heap.ArenaAllocator.init(self.gpa);
+        defer scratch.deinit();
+        var info = try docinfo.read(scratch.allocator(), doc);
+        // `setInfo` takes dates as 7.9.4 writes them; a source's other forms are not carried.
+        if (!docinfo.isDate(info.created)) info.created = "";
+        if (!docinfo.isDate(info.modified)) info.modified = "";
+        // And text it cannot write.
+        inline for (.{ "title", "author", "subject", "keywords", "creator", "producer" }) |k| {
+            if (!std.unicode.utf8ValidateSlice(@field(info, k))) @field(info, k) = "";
+        }
+        try self.setInfo(info);
     }
 
     /// Turns page `index` of the new document: the clockwise rotation it is
@@ -294,6 +305,7 @@ pub const Builder = struct {
             const oom_before = doc.oom_events;
             const repaired_before = doc.repaired;
             try self.importOnce(doc, indices);
+            if (options.info and self.info == null) try self.setInfoFrom(doc);
             // An object that could not be read for want of memory was copied as null.
             try doc.checkMemory(oom_before);
             if (doc.repaired == repaired_before) return;
@@ -677,18 +689,6 @@ const Drawn = struct {
 
 /// Whether `s` is a date as 7.9.4 writes them: `D:` and a year, then pairs of
 /// digits as far as they go, and perhaps a time zone.
-fn isDate(s: []const u8) bool {
-    if (s.len < 6 or !std.mem.startsWith(u8, s, "D:")) return false;
-    var i: usize = 2;
-    while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
-    const digits = i - 2;
-    if (digits < 4 or digits > 14 or digits % 2 != 0) return false;
-    if (i == s.len) return true;
-    if (s[i] != 'Z' and s[i] != '+' and s[i] != '-') return false;
-    for (s[i + 1 ..]) |c| if (!std.ascii.isDigit(c) and c != '\'') return false;
-    return true;
-}
-
 /// The end of a file being written: what `write` adds after the body, without
 /// changing the builder.
 pub const Tail = struct {
