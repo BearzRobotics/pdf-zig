@@ -32,9 +32,8 @@ then the "After stage 6" list in order, then stage 7 (the former "not planned": 
 QuickJS-ng, actions, media, XFA, JPEG/JPX decoding, colour management, redaction, structure,
 print production, PDF/A and PDF/UA; each needs its own design first). Stage 6 remaining:
 
-1. **Forms:** where text taller than its box goes; text placement inside the border (field text
-   starts at the border's inner edge, where Poppler leaves a margin). Done: the `d1` colour rule
-   (0013) and border styles (0014).
+1. ~~**Forms**~~ done: symbol fonts and expert encodings (0012), the `d1` colour rule (0013),
+   border styles (0014), the margin of field text (0015).
 2. **New documents:** carry document information, page labels and attachments into a new
    document (`compose`).
 3. **Signatures:** PAdES B-LT and B-LTA (decision 0007); Ed25519 signing; the chain limit of

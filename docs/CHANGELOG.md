@@ -13,6 +13,9 @@
 
 ### Changed behaviour
 
+- **Field text keeps clear of the border** (decision 0015): the text of a generated text-field
+  appearance starts after the border's width plus 2 points (it started 2 points from the edge,
+  under a wide border) and is clipped inside the border.
 - **Border styles of generated widget appearances** (decision 0014): beveled, inset, underline
   and dashed borders (`/BS /S`, `/D`, and the old `/Border` dash) are drawn as Poppler draws
   them; all were solid before. MuPDF draws them all solid.

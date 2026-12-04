@@ -1276,7 +1276,10 @@ pub fn textForm(a: Allocator, rect: pages.Rect, style: WidgetStyle, value: []con
     const sideways = style.rotate == 90 or style.rotate == 270;
     const w = if (sideways) rect.height() else rect.width();
     const h = if (sideways) rect.width() else rect.height();
-    const pad = 2.0;
+    // A border takes its width off the room for text, then 2 points of margin, as Poppler
+    // leaves it (decision 0015); with no border drawn, the margin alone.
+    const inset: f64 = if (style.border != null and style.border_width > 0) style.border_width else 0;
+    const pad = 2.0 + inset;
 
     const paras = try paragraphs(a, face, try shownText(a, value, layout.password));
     const cell: f64 = if (layout.cells) |n| w / @as(f64, @floatFromInt(n)) else 0;
@@ -1312,10 +1315,11 @@ pub fn textForm(a: Allocator, rect: pages.Rect, style: WidgetStyle, value: []con
         }
         try content.appendSlice(a, "Q\n");
     };
-    try content.print(a, "/Tx BMC\nq\n{d:.2} {d:.2} {d:.2} {d:.2} re W n\nBT\n{s}\n{s} {d:.2} Tf\n", .{ pad / 2, pad / 2, w - pad, h - pad, da.color_ops, font_name.written(), size });
+    try content.print(a, "/Tx BMC\nq\n{d:.2} {d:.2} {d:.2} {d:.2} re W n\nBT\n{s}\n{s} {d:.2} Tf\n", .{ @max(inset, 1), @max(inset, 1), w - 2 * @max(inset, 1), h - 2 * @max(inset, 1), da.color_ops, font_name.written(), size });
     const leading = size * 1.15;
     // The first baseline: vertically centred for one line, from the top for several.
-    var y: f64 = if (multiline) h - pad - size else (h - size) / 2 + size * 0.22;
+    // (Poppler starts the first line 2 points below the top whatever the border: so does this.)
+    var y: f64 = if (multiline) h - 2.0 - size else (h - size) / 2 + size * 0.22;
     var prev_x: f64 = 0;
     var prev_y: f64 = 0;
     if (layout.cells) |n| {
@@ -2350,4 +2354,72 @@ test "setNeedAppearances writes to a direct or an indirect /AcroForm" {
         try testing.expect(form.get("NeedAppearances").?.boolean);
         try testing.expect(form.has("Fields"));
     }
+}
+
+/// The first `x y Td` of an appearance stream.
+fn firstTd(data: []const u8) ?[2]f64 {
+    const at = std.mem.indexOf(u8, data, " Td") orelse return null;
+    var it = std.mem.splitBackwardsScalar(u8, data[0..at], '\n');
+    const line = it.first();
+    var parts = std.mem.tokenizeScalar(u8, line, ' ');
+    const x = std.fmt.parseFloat(f64, parts.next() orelse return null) catch return null;
+    const y = std.fmt.parseFloat(f64, parts.next() orelse return null) catch return null;
+    return .{ x, y };
+}
+
+test "text starts after the border and a margin of 2 points, and is clipped inside the border" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rect: pages.Rect = .{ .x0 = 0, .y0 = 0, .x1 = 100, .y1 = 30 };
+    const da: DefaultAppearance = .{ .font = helvetica, .size = 12 };
+    const Case = struct { WidgetStyle, f64, []const u8 };
+    for ([_]Case{
+        // No border colour: the margin alone, and a clip inset of 1.
+        .{ .{}, 2, "1.00 1.00 98.00 28.00 re W n" },
+        .{ .{ .border_width = 4 }, 2, "1.00 1.00 98.00 28.00 re W n" },
+        // A border of width 0 is none.
+        .{ .{ .border = "0 G", .border_width = 0 }, 2, "1.00 1.00 98.00 28.00 re W n" },
+        .{ .{ .border = "0 G", .border_width = 1 }, 3, "1.00 1.00 98.00 28.00 re W n" },
+        .{ .{ .border = "0 G", .border_width = 4 }, 6, "4.00 4.00 92.00 22.00 re W n" },
+        .{ .{ .border = "0 G", .border_width = 2.5, .border_style = .beveled }, 4.5, "2.50 2.50 95.00 25.00 re W n" },
+    }) |c| {
+        const ap = try textForm(a, rect, c[0], "A", .{}, da, .win_ansi);
+        try testing.expect(std.mem.indexOf(u8, ap.data, c[2]) != null);
+        const td = firstTd(ap.data).?;
+        try testing.expectApproxEqAbs(c[1], td[0], 0.01);
+    }
+}
+
+test "text on the right and in the middle keeps the same room from the border" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rect: pages.Rect = .{ .x0 = 0, .y0 = 0, .x1 = 100, .y1 = 30 };
+    const style: WidgetStyle = .{ .border = "0 G", .border_width = 4 };
+    const left = (firstTd((try textForm(a, rect, style, "A", .{}, .{ .font = helvetica, .size = 12, .quad = 0 }, .win_ansi)).data)).?;
+    const right = (firstTd((try textForm(a, rect, style, "A", .{}, .{ .font = helvetica, .size = 12, .quad = 2 }, .win_ansi)).data)).?;
+    const middle = (firstTd((try textForm(a, rect, style, "A", .{}, .{ .font = helvetica, .size = 12, .quad = 1 }, .win_ansi)).data)).?;
+    // "A" in Helvetica is 0.667 em: 8.004 points at 12.
+    try testing.expectApproxEqAbs(@as(f64, 100 - 6 - 8.004), right[0], 0.02);
+    try testing.expectApproxEqAbs(@as(f64, 45.998), middle[0], 0.02);
+    try testing.expectApproxEqAbs(@as(f64, 6), left[0], 0.01);
+    // A line wider than the box starts at the margin, not outside it.
+    const wide = (firstTd((try textForm(a, rect, style, "AAAAAAAAAAAAAAAAAAAAAAAA", .{}, .{ .font = helvetica, .size = 12, .quad = 1 }, .win_ansi)).data)).?;
+    try testing.expectApproxEqAbs(@as(f64, 6), wide[0], 0.01);
+}
+
+test "multi-line text starts 2 points below the top, whatever the border, and wraps inside it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rect: pages.Rect = .{ .x0 = 0, .y0 = 0, .x1 = 60, .y1 = 40 };
+    const da: DefaultAppearance = .{ .font = helvetica, .size = 10 };
+    const plain = try textForm(a, rect, .{}, "ab cd ef gh ij kl mn", .{ .multiline = true }, da, .win_ansi);
+    const thick = try textForm(a, rect, .{ .border = "0 G", .border_width = 6 }, "ab cd ef gh ij kl mn", .{ .multiline = true }, da, .win_ansi);
+    // The first baseline is h - 2 - size = 28 both times.
+    try testing.expectApproxEqAbs(@as(f64, 28), firstTd(plain.data).?[1], 0.01);
+    try testing.expectApproxEqAbs(@as(f64, 28), firstTd(thick.data).?[1], 0.01);
+    // The thick border leaves less width, so the text has more lines.
+    try testing.expect(std.mem.count(u8, thick.data, " Td") > std.mem.count(u8, plain.data, " Td"));
 }
