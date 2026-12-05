@@ -307,8 +307,10 @@ set runs before the release.
   have the same text as Poppler's up to normalisation (it writes presentation forms and
   non-breaking hyphens), and **the order of vertical text matches Poppler's in all 86** (at
   least 0.99 alike over the first 6,000 characters). Of the 15 files with predefined CMaps, 9 have
-  the same characters, 3 differ by under 1%, **and 3 differ by more: not looked into** (letters
-  that the two programs map differently).
+  the same characters, 3 differ by under 1%, and 3 differ by more (letters
+  that the two programs map differently). **Not investigated further (2026-12-05):** the collection is
+  not at hand, and `cjkcheck.py`, which compares every code of every predefined CMap, shows that such
+  differences are choices of the mapping tables, not errors; a book with CJK text will be looked at if one turns up.
 - Each safeguard of steps B and C removed in turn: tests were added for nine that slipped
   through (the WMode value, merging of runs whose CIDs are not adjacent, no text for a missing
   CMap or CID 0, the registry and the ordering list, an empty `/CIDSystemInfo`). Two changes
