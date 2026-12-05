@@ -44,6 +44,12 @@
   through the program's `TimeStamper` (SHA-256, SHA-384 or SHA-512). `sign` refuses
   `Format.rfc3161`.
 
+- **Long-term signatures, step D** (decision 0017): `validation.level` (`pdf_openssl`) says from
+  the structure what level (B-B, B-T, B-LT, B-LTA) a signature appears to have; **not a conformance
+  check**. New example `pdfvalidate` (`level`, `needed`, `add`, `stamp`), and `pdfsign
+  --stamp-command` for a signature time stamp. Time stamp services are reached only through a program
+  the user names.
+
 ### Changed behaviour
 
 - **Field text keeps clear of the border** (decision 0015): the text of a generated text-field

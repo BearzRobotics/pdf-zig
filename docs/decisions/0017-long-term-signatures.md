@@ -2,7 +2,7 @@
 
 Status: **accepted** by the maintainer (2026-12-05), with the answers proposed at the end: `VRI` on request,
 the OCSP request built in pdf-zig, an existing `DSS` merged into, then scans. Stage 6, from stage 3's
-leftovers (decision 0007 put B-LT and B-LTA "later: they build on S3"). Steps A, B and C are built (see the end).
+leftovers (decision 0007 put B-LT and B-LTA "later: they build on S3"). All four steps are built (see the end).
 
 ## Problem
 
@@ -192,3 +192,45 @@ hashes, judged trusted; every spoiled answer of the authority refused as for sig
 longer than the room, a bad time, the two kinds of signer swapped, a certified file, two stamps in a
 row. Each safeguard removed in turn (`test/tools/mutants-doc-stamp.py -- -Dopenssl=true`): all caught.
 Not yet checked: a stamp read by another tool (`pdfsig`, pyHanko), in the comparison of step D.
+
+## As built: step D, the level and the example
+
+`validation.level` (`pdf_openssl`) and `examples/pdfvalidate.zig`. As proposed, with these points:
+
+- **`level` is in `pdf_openssl`**, not the core: it reads the signature value's CMS (for the signature
+  time stamp attribute and the certificates) and builds the chain. It gives `?Level` (`b_b`, `b_t`,
+  `b_lt`, `b_lta`), null for what is not an `ETSI.CAdES.detached` signature, a value that cannot be
+  read, a document time stamp, an unsound coverage. **It says what is there, not that it would be
+  accepted, and the doc says so.**
+  - B-T: the signature has a signature time stamp attribute.
+  - B-LT: and the store, with the value's certificates, makes a chain from the signer to the first
+    certificate that issued itself (by name and signature, at most 16 links), with a CRL or OCSP
+    response speaking for each certificate below that end (the same functions that `add` uses).
+  - B-LTA: and a document time stamp made after the signature covers a file whose store holds all
+    that (the file is read as it was up to the stamp).
+  - Dates are not looked at, and nor is whether the chain ends at anyone trusted.
+- **The example is `pdfvalidate`**, not new options of `pdfsign` (which has no time stamp helper and
+  stays a signing tool): `level`, `needed` (one `crl URL` or `ocsp URL BASE64-REQUEST` line per
+  place), `add` (`--cert`, `--crl`, `--ocsp`, `--vri`; DER or PEM; exit 1 if something was refused,
+  after saving the rest), `stamp` (`--hash`). A time stamp service is reached only through a program the
+  user names (`--command`, run with the name of a file that holds the DER request, printing the DER
+  response); `pdfsign` got the same as `--stamp-command` so that a signature can be B-T. Nothing is
+  fetched by pdf-zig and no file is overwritten.
+
+**Checked:** tests of every step of the levels, with throwaway chains (a missing root, data of
+another issuer, a name without the key, data for only one of three certificates, a stamp before the
+store or before the signature, a chain longer than is followed, a byte range that is not sound);
+each safeguard removed in turn (`test/tools/mutants-level.py -- -Dopenssl=true`): all caught after
+four tests were added; four are left out as equivalent or untestable (said in the file). **Against
+other tools** (OpenSSL's CLI made the certificates, CRL and time stamp authority; `pdfsign --pades
+--stamp-command`, then `pdfvalidate add --vri`, then `stamp`): `level` went B-T, B-LT, B-LTA;
+`openssl ts -verify` accepts the document time stamp over exactly the two byte ranges
+(`-token_in`, root as CA); Poppler's `pdfsig` reads the first signature as valid and does not
+verify the document time stamp (it lists it as a signature of unknown type, "not yet verified").
+pyHanko and an independent PAdES validator were not available: **no conformance is claimed**,
+and sending files to an online validator needs the maintainer's permission.
+
+## Open points
+
+The VRI key's input (with or without the zero padding of `/Contents`), and whether `/DSS` in a file
+below PDF 2.0 needs an extension declaration, are not settled against the ETSI text.

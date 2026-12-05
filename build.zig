@@ -249,6 +249,20 @@ pub fn build(b: *std.Build) void {
     pdfsign.root_module.addOptions("build_options", sigs_options);
     if (openssl_mod) |backend| pdfsign.root_module.addImport("pdf_openssl", backend);
 
+    // Long-term validation data (decision 0017); also takes OpenSSL.
+    const pdfvalidate = b.addExecutable(.{
+        .name = "pdfvalidate",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/pdfvalidate.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "pdf", .module = mod }},
+        }),
+    });
+    b.installArtifact(pdfvalidate);
+    pdfvalidate.root_module.addOptions("build_options", sigs_options);
+    if (openssl_mod) |backend| pdfvalidate.root_module.addImport("pdf_openssl", backend);
+
     // Encrypted sample files for the tests (made with qpdf; see test/fixtures/README.md).
     for ([_][]const u8{
         "plain",          "enc_rc4_40",         "enc_rc4_128",          "enc_aes_128",           "enc_aes_256",
@@ -270,7 +284,7 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run unit tests and compile the example programs");
     // A change that breaks an example must fail the tests too.
-    for ([_]*std.Build.Step.Compile{ pdfinfo, pdfmeta, pdftext, pdfdump, pdfmark, pdffill, pdfsvg, pdfimg, pdfpages, pdfsurvey, pdfdraw, pdfstamp, pdfsigs, pdfsign }) |example| {
+    for ([_]*std.Build.Step.Compile{ pdfinfo, pdfmeta, pdftext, pdfdump, pdfmark, pdffill, pdfsvg, pdfimg, pdfpages, pdfsurvey, pdfdraw, pdfstamp, pdfsigs, pdfsign, pdfvalidate }) |example| {
         test_step.dependOn(&example.step);
     }
     const unit = b.addTest(.{ .root_module = mod });

@@ -315,7 +315,10 @@ PDF from chosen pages of others, as in `pdfpages out.pdf a.pdf:3,1,5-9 b.pdf`). 
 makes a sample document with the drawing functions, and `pdfstamp` puts a watermark and
 page numbers on an existing one. `pdfsigs` lists signatures and can save what one covers;
 built with `-Dopenssl=true` it also checks integrity and, given certificates to trust, who
-signed. `pdfsign` (the same build) signs a file. `pdfsurvey` names the features a file uses.
+signed. `pdfsign` (the same build) signs a file, with a time stamp from a program you name.
+`pdfvalidate` (also with OpenSSL) says what revocation data a signature needs, adds it to the file,
+adds a document time stamp, and says what level a signature appears to have; it fetches nothing.
+`pdfsurvey` names the features a file uses.
 
 ## Tests
 

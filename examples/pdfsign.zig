@@ -7,9 +7,13 @@
 //! would be seen by other users**); --pades, for ETSI.CAdES.detached;
 //! --certify 1|2|3, a certification allowing no changes, forms and signing, or
 //! those and annotations; --name, --reason and --location, which the signature
-//! claims.
+//! claims; --stamp-command PROGRAM, which gives the signature a time stamp: PROGRAM
+//! is run with the name of a file that holds a DER time-stamp request and must print
+//! the DER response (for instance `curl --data-binary @"$1" -H 'Content-Type:
+//! application/timestamp-query' URL`).
 //!
-//! It asks no time stamp service: pdf-zig makes no network requests.
+//! pdf-zig makes no network requests: a time stamp comes only through that program.
+//! `pdfvalidate` adds the data that makes a signature last.
 
 const std = @import("std");
 const pdf = @import("pdf");
@@ -17,7 +21,8 @@ const with_openssl = @import("build_options").openssl;
 
 const usage =
     \\usage: pdfsign [-w PASSWORD-FILE] [--pades] [--certify 1|2|3] [--name TEXT]
-    \\               [--reason TEXT] [--location TEXT] [-c CERTS.pem] KEY IN.pdf OUT.pdf
+    \\               [--reason TEXT] [--location TEXT] [--stamp-command PROGRAM]
+    \\               [-c CERTS.pem] KEY IN.pdf OUT.pdf
     \\
 ;
 
@@ -37,6 +42,7 @@ fn run(init: std.process.Init) !u8 {
     var options: pdf.sign.Options = .{ .time = std.Io.Clock.now(.real, io).toSeconds() };
     var password_file: ?[]const u8 = null;
     var certificates_file: ?[]const u8 = null;
+    var tool: Command = .{ .io = io, .program = "", .path = "" };
     while (args.len > 0 and args[0].len > 1 and args[0][0] == '-') {
         if (std.mem.eql(u8, args[0], "--pades")) {
             options.format = .cades_detached;
@@ -49,6 +55,9 @@ fn run(init: std.process.Init) !u8 {
             password_file = value;
         } else if (std.mem.eql(u8, args[0], "-c")) {
             certificates_file = value;
+        } else if (std.mem.eql(u8, args[0], "--stamp-command")) {
+            tool.program = value;
+            options.time_stamper = .{ .ptr = &tool, .stamp = Command.ask };
         } else if (std.mem.eql(u8, args[0], "--name")) {
             options.claims.name = value;
         } else if (std.mem.eql(u8, args[0], "--reason")) {
@@ -73,6 +82,7 @@ fn run(init: std.process.Init) !u8 {
     }
 
     const cwd = std.Io.Dir.cwd();
+    if (options.time_stamper != null) tool.path = try std.fmt.allocPrint(a, "{s}.tsq", .{args[2]});
     var password: []const u8 = init.environ_map.get("PDFSIGN_PASSWORD") orelse "";
     if (password_file) |path| {
         const text = try cwd.readFileAlloc(io, path, a, .limited(4096));
@@ -110,3 +120,27 @@ fn run(init: std.process.Init) !u8 {
     try made.writeStreamingAll(io, out.written());
     return 0;
 }
+
+/// A time stamp service reached through a program the user names.
+const Command = struct {
+    io: std.Io,
+    program: []const u8,
+    path: []const u8,
+
+    fn ask(ptr: *anyopaque, a: std.mem.Allocator, request: []const u8) error{ OutOfMemory, TimeStampUnavailable }![]const u8 {
+        const self: *Command = @ptrCast(@alignCast(ptr));
+        const cwd = std.Io.Dir.cwd();
+        cwd.writeFile(self.io, .{ .sub_path = self.path, .data = request, .flags = .{ .exclusive = true } }) catch return error.TimeStampUnavailable;
+        defer cwd.deleteFile(self.io, self.path) catch {};
+        const result = std.process.run(a, self.io, .{
+            .argv = &.{ self.program, self.path },
+            .stdout_limit = .limited(1 << 20),
+            .stderr_limit = .limited(1 << 16),
+        }) catch return error.TimeStampUnavailable;
+        switch (result.term) {
+            .exited => |code| if (code != 0) return error.TimeStampUnavailable,
+            else => return error.TimeStampUnavailable,
+        }
+        return result.stdout;
+    }
+};

@@ -300,3 +300,149 @@ fn readResponse(der: []const u8) ?*c.OCSP_BASICRESP {
     if (c.OCSP_response_status(response) != c.OCSP_RESPONSE_STATUS_SUCCESSFUL) return null;
     return c.OCSP_response_get1_basic(response);
 }
+
+// ---- what a file claims --------------------------------------------------------------------------------
+
+/// The PAdES baseline level a signature **appears to have**, from the file's structure
+/// (ETSI EN 319 142-1, 6). **This is not a conformance check, and no conformance is
+/// claimed** (decision 0007): nothing is verified, no revocation data is dated, and a
+/// level says what is there, not that it would be accepted.
+pub const Level = enum {
+    /// An `ETSI.CAdES.detached` signature.
+    b_b,
+    /// And its value carries a signature time stamp.
+    b_t,
+    /// And the file's store holds the certificates of its chain and, for each certificate
+    /// below the end of the chain, a CRL or OCSP response that speaks for it.
+    b_lt,
+    /// And a document time stamp, made after it, covers the file with that store.
+    b_lta,
+};
+
+const max_chain_links = 16;
+
+/// The level signature `index` of `signatures` (the list of `doc`) appears to have, or null
+/// for a signature that is not `ETSI.CAdES.detached`, one whose value cannot be read, a
+/// document time stamp, and a signature whose coverage is not sound. The chain is made from
+/// the certificates of the value and of the store, by issuer and signature, and ends at the
+/// first certificate that issued itself. `a` holds the store read.
+pub fn level(gpa: Allocator, a: Allocator, doc: *pdf.Document, signatures: []const pdf.signature.Signature, index: usize) Allocator.Error!?Level {
+    if (index >= signatures.len) return null;
+    const s = signatures[index];
+    if (s.kind == .timestamp or !std.mem.eql(u8, s.sub_filter orelse "", "ETSI.CAdES.detached")) return null;
+    const covered = switch (s.coverage) {
+        .sound => |sound| sound,
+        .unsound => return null,
+    };
+    c.ERR_clear_error();
+    defer c.ERR_clear_error();
+    const length = std.math.cast(c_long, s.value.len) orelse return null;
+    var next: [*c]const u8 = s.value.ptr;
+    const cms = c.d2i_CMS_ContentInfo(null, &next, length) orelse return null;
+    defer c.CMS_ContentInfo_free(cms);
+    const infos: ?*const c.OPENSSL_STACK = @ptrCast(c.CMS_get0_SignerInfos(cms));
+    if (infos == null or c.OPENSSL_sk_num(infos) != 1) return null;
+    const info: *c.CMS_SignerInfo = @ptrCast(@alignCast(c.OPENSSL_sk_value(infos, 0).?));
+    if (c.CMS_unsigned_get_attr_by_NID(info, c.NID_id_smime_aa_timeStampToken, -1) < 0) return .b_b;
+
+    if (!try storeHolds(a, doc, cms, info)) return .b_t;
+    // A time stamp after this signature that covers the store.
+    for (signatures) |other| {
+        if (other.kind != .timestamp) continue;
+        const stamp = switch (other.coverage) {
+            .sound => |sound| sound,
+            .unsound => continue,
+        };
+        if (stamp.end <= covered.end or stamp.end > doc.data.len) continue;
+        var earlier = pdf.Document.open(gpa, doc.data[0..stamp.end], doc.options) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => continue,
+        };
+        defer earlier.deinit();
+        if (try storeHolds(a, &earlier, cms, info)) return .b_lta;
+    }
+    return .b_lt;
+}
+
+/// Whether the store of `doc` has the certificates and the revocation data for the chain of
+/// `info`'s signer.
+fn storeHolds(a: Allocator, doc: *pdf.Document, cms: *c.CMS_ContentInfo, info: *c.CMS_SignerInfo) Allocator.Error!bool {
+    const store = try pdf.dss.read(a, doc);
+    var pool: std.ArrayList(*c.X509) = .empty;
+    defer {
+        for (pool.items) |certificate| c.X509_free(certificate);
+        pool.deinit(a);
+    }
+    var signer: ?*c.X509 = null;
+    if (c.CMS_get1_certs(cms)) |found| {
+        const stack: *c.OPENSSL_STACK = @ptrCast(found);
+        defer c.OPENSSL_sk_free(stack);
+        var i: c_int = 0;
+        while (i < c.OPENSSL_sk_num(stack)) : (i += 1) {
+            const certificate: *c.X509 = @ptrCast(@alignCast(c.OPENSSL_sk_value(stack, i).?));
+            if (pool.items.len >= 64) {
+                c.X509_free(certificate);
+                continue;
+            }
+            pool.append(a, certificate) catch |err| {
+                c.X509_free(certificate);
+                return err;
+            };
+            if (signer == null and c.CMS_SignerInfo_cert_cmp(info, certificate) == 0) signer = certificate;
+        }
+    }
+    for (store.certificates[0..@min(store.certificates.len, 64)]) |der| {
+        const certificate = judge.parse(der) orelse continue;
+        pool.append(a, certificate) catch |err| {
+            c.X509_free(certificate);
+            return err;
+        };
+    }
+    const first = signer orelse return false;
+
+    // The chain, up to the first certificate that issued itself.
+    var chain: [max_chain_links]*c.X509 = undefined;
+    chain[0] = first;
+    var count: usize = 1;
+    while (true) {
+        const top = chain[count - 1];
+        if (issued(top, top)) break;
+        if (count == max_chain_links) return false;
+        chain[count] = for (pool.items) |candidate| {
+            if (candidate != top and issued(candidate, top)) break candidate;
+        } else return false;
+        count += 1;
+    }
+
+    var crls: std.ArrayList(*c.X509_CRL) = .empty;
+    defer {
+        for (crls.items) |crl| c.X509_CRL_free(crl);
+        crls.deinit(a);
+    }
+    var responses: std.ArrayList(*c.OCSP_BASICRESP) = .empty;
+    defer {
+        for (responses.items) |response| c.OCSP_BASICRESP_free(response);
+        responses.deinit(a);
+    }
+    for (store.crls[0..@min(store.crls.len, 256)]) |der| if (readCrl(der)) |crl| try crls.append(a, crl);
+    for (store.ocsps[0..@min(store.ocsps.len, 256)]) |der| if (readResponse(der)) |response| try responses.append(a, response);
+
+    // Everything below the end of the chain has something that speaks for it.
+    for (0..count - 1) |i| {
+        const pair = chain[i .. i + 2];
+        const spoken = for (crls.items) |crl| {
+            if (revocation.crlSpeaks(crl, pair)) break true;
+        } else for (responses.items) |response| {
+            if (revocation.responseSpeaks(response, pair)) break true;
+        } else false;
+        if (!spoken) return false;
+    }
+    return true;
+}
+
+/// Whether `issuer` issued `certificate` (by name and by its key's signature).
+fn issued(issuer: *c.X509, certificate: *c.X509) bool {
+    if (c.X509_check_issued(issuer, certificate) != c.X509_V_OK) return false;
+    const key = c.X509_get0_pubkey(issuer) orelse return false;
+    return c.X509_verify(certificate, key) == 1;
+}

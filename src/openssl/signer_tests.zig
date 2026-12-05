@@ -1174,3 +1174,191 @@ test "a certified file is given a time stamp, which a signature would not be" {
     const found = try pdf.signature.list(a, &doc, try pdf.pages.PageList.build(&doc), .{});
     try testing.expectEqual(@as(usize, 3), found.len);
 }
+
+// ---- the level a file claims (decision 0017, step D) -------------------------------------------------------
+
+fn levelOf(a: Allocator, bytes: []const u8, index: usize) !?openssl.validation.Level {
+    const doc = try a.create(pdf.Document);
+    doc.* = try pdf.Document.open(a, bytes, .{});
+    const found = try pdf.signature.list(a, doc, try pdf.pages.PageList.build(doc), .{});
+    return openssl.validation.level(testing.allocator, a, doc, found, index);
+}
+
+/// `bytes` with `given` added to the store for its first signature.
+fn withData(a: Allocator, bytes: []const u8, anchors: []const []const u8, given: openssl.validation.Given, t: i64) ![]const u8 {
+    const asked = try questionFor(a, bytes, anchors, t);
+    var out: std.Io.Writer.Allocating = .init(a);
+    _ = try openssl.validation.add(testing.allocator, a, asked.doc, asked.request, given, .{}, &out.writer);
+    return out.written();
+}
+
+test "level says what the file appears to have, one step at a time, and never more" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const Level = openssl.validation.Level;
+    const pki = try Pki.init(.p256);
+    defer pki.deinit();
+    const stranger = try identity(.rsa, "stranger", &authority_extensions, null, t - day, t + day);
+    defer stranger.deinit();
+    var key = try pki.signingKey(a);
+    defer key.deinit();
+    var tsa: Tsa = .{ .who = pki.stamper, .above = pki.root.certificate, .keep = a };
+    var stamper: openssl.DocumentStamper = .{ .stamper = tsa.stamper() };
+    const root: []const []const u8 = &.{try pki.root.der(a)};
+    const crl = try crlBy(a, pki.root, t);
+
+    // B-B, then B-T.
+    const plain_signature = try signed(a, try plain(a), &key, .{ .time = t, .format = .cades_detached });
+    try testing.expectEqual(@as(?Level, .b_b), try levelOf(a, plain_signature, 0));
+    const b_t = try signed(a, try plain(a), &key, .{ .time = t, .format = .cades_detached, .time_stamper = tsa.stamper() });
+    try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, b_t, 0));
+    // Not CAdES: no claim.
+    const old = try signed(a, try plain(a), &key, .{ .time = t, .time_stamper = tsa.stamper() });
+    try testing.expectEqual(@as(?Level, null), try levelOf(a, old, 0));
+    try testing.expectEqual(@as(?Level, null), try levelOf(a, b_t, 5));
+
+    // Data that does not speak for the chain, or too little, is not enough.
+    const wrong = try withData(a, b_t, root, .{ .crls = &.{try crlBy(a, stranger, t)}, .certificates = &.{try pki.root.der(a)} }, t);
+    try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, wrong, 0));
+    const nothing = try withData(a, b_t, root, .{ .certificates = &.{try pki.root.der(a)} }, t);
+    try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, nothing, 0));
+
+    // B-LT: with a CRL, or with an OCSP response.
+    const b_lt = try withData(a, b_t, root, .{ .crls = &.{crl} }, t);
+    try testing.expectEqual(@as(?Level, .b_lt), try levelOf(a, b_lt, 0));
+    const by_ocsp = try withData(a, b_t, root, .{ .ocsps = &.{try ocspBy(a, pki.root, pki.leaf.certificate, pki.root.certificate, t)} }, t);
+    try testing.expectEqual(@as(?Level, .b_lt), try levelOf(a, by_ocsp, 0));
+
+    // B-LTA: a stamp after the store; and a stamp before it is not enough.
+    const b_lta = try stamped(a, b_lt, .{ .time = t }, stamper.signer());
+    try testing.expectEqual(@as(?Level, .b_lta), try levelOf(a, b_lta, 0));
+    try testing.expectEqual(@as(?Level, null), try levelOf(a, b_lta, 1));
+    const early = try stamped(a, b_t, .{ .time = t }, stamper.signer());
+    const late_store = try withData(a, early, root, .{ .crls = &.{crl} }, t);
+    try testing.expectEqual(@as(?Level, .b_lt), try levelOf(a, late_store, 0));
+    // A stamp of a file with no store.
+    try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, early, 0));
+
+    // A chain that is not whole: the root is in neither the value nor the store.
+    var short = try SigningKey.fromPem(try keyPem(a, pki.leaf.key, "secret"), try certificatesPem(a, &.{pki.leaf.certificate}), "secret");
+    defer short.deinit();
+    const without_root = try signed(a, try plain(a), &short, .{ .time = t, .format = .cades_detached, .time_stamper = tsa.stamper() });
+    const held = try withData(a, without_root, root, .{ .crls = &.{crl} }, t);
+    try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, held, 0));
+    const whole = try withData(a, held, root, .{ .certificates = &.{try pki.root.der(a)} }, t);
+    try testing.expectEqual(@as(?Level, .b_lt), try levelOf(a, whole, 0));
+}
+
+fn coreStore(a: Allocator, bytes: []const u8, addition: pdf.dss.Addition) ![]const u8 {
+    var doc = try pdf.Document.open(a, bytes, .{});
+    defer doc.deinit();
+    var out: std.Io.Writer.Allocating = .init(a);
+    try pdf.dss.add(a, &doc, addition, &out.writer);
+    return out.written();
+}
+
+test "level does not count a stamp made before the signature, nor a chain held together by names" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const Level = openssl.validation.Level;
+    const pki = try Pki.init(.p256);
+    defer pki.deinit();
+    var key = try pki.signingKey(a);
+    defer key.deinit();
+    var tsa: Tsa = .{ .who = pki.stamper, .above = pki.root.certificate, .keep = a };
+    var stamper: openssl.DocumentStamper = .{ .stamper = tsa.stamper() };
+
+    // The store and a stamp over it come first; the signature after.
+    const store = try coreStore(a, try plain(a), .{ .certificates = &.{try pki.root.der(a)}, .crls = &.{try crlBy(a, pki.root, t)} });
+    const first = try stamped(a, store, .{ .time = t }, stamper.signer());
+    const after = try signed(a, first, &key, .{ .time = t, .format = .cades_detached, .time_stamper = tsa.stamper() });
+    try testing.expectEqual(@as(?Level, .b_lt), try levelOf(a, after, 1));
+    try testing.expectEqual(@as(?Level, null), try levelOf(a, after, 0));
+
+    // A certificate with the name of the root and another key: the chain is not whole, and a
+    // list by that key does not make it so.
+    const fake = try identity(.rsa, "root", &authority_extensions, null, t - day, t + day);
+    defer fake.deinit();
+    var short = try SigningKey.fromPem(try keyPem(a, pki.leaf.key, "secret"), try certificatesPem(a, &.{pki.leaf.certificate}), "secret");
+    defer short.deinit();
+    const b_t = try signed(a, try plain(a), &short, .{ .time = t, .format = .cades_detached, .time_stamper = tsa.stamper() });
+    const named = try coreStore(a, b_t, .{ .certificates = &.{try fake.der(a)}, .crls = &.{try crlBy(a, fake, t)} });
+    try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, named, 0));
+}
+
+test "level wants data for every certificate below the end of the chain" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const Level = openssl.validation.Level;
+    const root = try identity(.rsa, "root", &authority_extensions, null, t - day, t + day);
+    defer root.deinit();
+    const middle = try identity(.p256, "authority", &authority_extensions, root, t - day, t + day);
+    defer middle.deinit();
+    const person = try identity(.p256, "signer", &signer_extensions, middle, t - day, t + day);
+    defer person.deinit();
+    var key = try SigningKey.fromPem(
+        try keyPem(a, person.key, "secret"),
+        try certificatesPem(a, &.{ person.certificate, middle.certificate, root.certificate }),
+        "secret",
+    );
+    defer key.deinit();
+    var tsa: Tsa = .{ .who = (try Pki.init(.p256)).stamper, .above = root.certificate, .keep = a };
+    const anchors: []const []const u8 = &.{try root.der(a)};
+    const b_t = try signed(a, try plain(a), &key, .{ .time = t, .format = .cades_detached, .time_stamper = tsa.stamper() });
+    try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, b_t, 0));
+    // Only the signer's certificate is spoken for.
+    const one = try withData(a, b_t, anchors, .{ .crls = &.{try crlBy(a, middle, t)} }, t);
+    try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, one, 0));
+    // Only the authority's.
+    const other = try withData(a, b_t, anchors, .{ .crls = &.{try crlBy(a, root, t)} }, t);
+    try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, other, 0));
+    const both = try withData(a, b_t, anchors, .{ .crls = &.{ try crlBy(a, middle, t), try crlBy(a, root, t) } }, t);
+    try testing.expectEqual(@as(?Level, .b_lt), try levelOf(a, both, 0));
+}
+
+test "level makes no claim for a signature that does not cover a file, and none for a chain that never ends" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const Level = openssl.validation.Level;
+    const pki = try Pki.init(.p256);
+    defer pki.deinit();
+    var key = try pki.signingKey(a);
+    defer key.deinit();
+    var tsa: Tsa = .{ .who = pki.stamper, .above = pki.root.certificate, .keep = a };
+    const b_t = try signed(a, try plain(a), &key, .{ .time = t, .format = .cades_detached, .time_stamper = tsa.stamper() });
+    // The byte range no longer starts at the start.
+    const broken = try a.dupe(u8, b_t);
+    const at = std.mem.indexOf(u8, broken, "/ByteRange [0 ").?;
+    broken[at + "/ByteRange [".len] = '1';
+    try testing.expectEqual(@as(?Level, null), try levelOf(a, broken, 0));
+
+    // Twenty authorities, one under the other: longer than a chain is followed.
+    const top = try identity(.p256, "link", &authority_extensions, null, t - day, t + day);
+    defer top.deinit();
+    var above = top;
+    var certificates: std.ArrayList([]const u8) = .empty;
+    try certificates.append(a, try above.der(a));
+    var held: std.ArrayList(Identity) = .empty;
+    defer for (held.items) |link| link.deinit();
+    for (0..20) |_| {
+        const link = try identity(.p256, "link", &authority_extensions, above, t - day, t + day);
+        try held.append(a, link);
+        try certificates.append(a, try link.der(a));
+        above = link;
+    }
+    const person = try identity(.p256, "signer", &signer_extensions, above, t - day, t + day);
+    defer person.deinit();
+    var deep = try SigningKey.fromPem(try keyPem(a, person.key, "secret"), try certificatesPem(a, &.{person.certificate}), "secret");
+    defer deep.deinit();
+    const signed_deep = try signed(a, try plain(a), &deep, .{ .time = t, .format = .cades_detached, .time_stamper = tsa.stamper() });
+    const stored = try coreStore(a, signed_deep, .{ .certificates = certificates.items, .crls = &.{try crlBy(a, above, t)} });
+    try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, stored, 0));
+}
