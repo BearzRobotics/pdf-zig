@@ -45,7 +45,7 @@ print production, PDF/A and PDF/UA; each needs its own design first). Stage 6 re
    Unicode from glyph names in the program; a file with unsupported encryption.
 
 Each item that changes the display list, or is large, gets a decision in `docs/decisions/`
-(next number 0013) **before code**.
+(next number 0017) **before code**.
 
 ## How to work
 
