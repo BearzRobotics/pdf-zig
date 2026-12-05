@@ -154,6 +154,9 @@ attachments that are URLs.
   (kids, direct specifications, precedence, what is not a file), annotations, hostile trees (a cycle,
   depth, node and entry limits), bounded and failing `extract`, refusals, and carrying (taken names,
   direct and shared specifications, entries that are not files, the limit, rollback).
+- Against pikepdf (qpdf's reader), `attachcheck.py`, on a random sample of 1,500 of 4,000 PDFs on the
+  development machine (technical and other documents; counts only): 22 have attachments and **all 22 have
+  the same names and sizes of data**; 1,476 have none; 2 could not be compared.
 - Each safeguard removed in turn (`test/tools/mutants-attachments.py`, 61 changes): all are caught, after
   tests for seventeen. Two safeguards that could not differ in effect (a limit that `entries`
   already enforces) were removed from the code.
