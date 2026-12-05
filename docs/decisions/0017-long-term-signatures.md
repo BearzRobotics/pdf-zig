@@ -1,0 +1,111 @@
+# 0017: Long-term signatures: PAdES B-LT and B-LTA
+
+Status: **proposed** (2026-12-05). Stage 6, from stage 3's leftovers (decision 0007 put B-LT and
+B-LTA "later: they build on S3"). **Nothing is built.** Needs the maintainer's answers to the
+questions at the end before code.
+
+## Problem
+
+pdf-zig signs as `adbe.pkcs7.detached` or `ETSI.CAdES.detached` (B-B), and with a signature time
+stamp (B-T). It *reads* the Document Security Store (`dss.zig`) and uses what it finds when it
+verifies (decision 0008). It cannot yet **write** the two things that make a signature checkable
+long after its certificates expire:
+
+- **B-LT:** the validation data of a signature (the certificates of its chain, and the CRLs or OCSP
+  responses that say they were not revoked) stored in the file, in the catalog's `/DSS`
+  (ETSI EN 319 142-1, 5.4.2), added after signing by an incremental update.
+- **B-LTA:** a **document time stamp** (a signature dictionary of `/Type /DocTimeStamp`, `/SubFilter
+  /ETSI.RFC3161`) over the whole file including that store; later ones are added before the earlier
+  one's authority expires, each covering the data of the last.
+
+## What the maintainer has said (0007, 0008)
+
+pdf-zig **makes no network requests**. A program supplies a `TimeStamper` and, for verifying, the
+CRLs and OCSP responses. The same holds here: the library writes what it is given and says what
+is needed; fetching is the program's business.
+
+## Proposal
+
+A new module `src/validation.zig`, and one function in `sign.zig`. Every function writes an
+incremental update after the whole of the file given, so earlier signatures stay intact (a `DSS` and
+a document time stamp are not restricted by `DocMDP`, 0008).
+
+### 1. What is needed (`validation.needed`)
+
+For signature `i` of a document: the chain pdf-zig builds for its signer (the same code as
+verifying, so a chain pdf-zig cannot build is reported, not guessed), and for every certificate of
+it below its anchor the places that speak for its revocation: the OCSP responder URLs (the
+`id-ad-ocsp` access method of the authority information access extension) and the CRL
+distribution point URLs, with a ready DER `OCSPRequest` for each (RFC 6960 4.1). The result is data;
+**pdf-zig does not open the URLs**, and says that a URL from a certificate is untrusted input (a
+program fetching it should refuse local addresses and bound size and time). The same for the
+signature's own time stamp authority, and for the last document time stamp's.
+
+### 2. Adding it (`validation.add`)
+
+`validation.add(gpa, doc, data, w)`: `data` holds DER certificates, CRLs and OCSP responses the
+program fetched (and, optionally, the signature they are for). It
+
+- checks each with the verifying code (**a CRL or response that does not verify, or does not
+  speak for a certificate of the chain, is refused, not stored**), and drops what the file's `DSS`
+  already has (compared by bytes);
+- writes each as a stream and **adds** them to `/DSS /Certs`, `/CRLs` and `/OCSPs`, keeping what is
+  there (arrays are only appended to: an existing store is never shortened);
+- with `vri = true`, writes a `/VRI` entry for the signature (see the questions), sorting the same
+  data by signature.
+
+Limits are those of reading (`dss.max_items`, `dss.max_item_bytes`, `dss.max_total_bytes`); a
+store that would pass them is `error.TooLarge` and nothing is written.
+
+### 3. A document time stamp (`sign.documentTimeStamp`)
+
+`sign.documentTimeStamp(gpa, doc, options, stamper, w)`: adds an invisible signature field and a
+`/DocTimeStamp` dictionary whose `/Contents` is the time stamp token for the SHA-256 (or SHA-384 or
+SHA-512, as asked) hash of the byte ranges, got through the existing `TimeStamper`. It uses the
+machinery of `sign`: the same placeholder, byte range and reserve, and fails writing nothing if the
+token is longer than the room or its `messageImprint` is not the hash asked for. Only
+`ETSI.RFC3161` is written (not Adobe's older `adbe.pkcs7` forms).
+
+A signed document is made B-LTA by: `sign` with a time stamp (B-T), `validation.add`, then
+`documentTimeStamp`; and kept so by repeating `validation.add` (for the last stamp's authority) and
+`documentTimeStamp` before the last authority's certificate expires.
+
+### 4. Reading it back: what a file claims (`validation.level`)
+
+`validation.level(doc, i)` says, from structure only, which of B-B, B-T, B-LT and B-LTA the
+signature appears to have: signature time stamp present, data for every certificate of its chain in
+the store, a document time stamp after the store. **It is not a conformance check and says so**
+(0007: no conformance is claimed without an independent validator).
+
+### 5. The example
+
+`pdfsign` gains `--add-validation FILE...` (DER files the user fetched) and `--doc-timestamp`
+(through the same time stamp helper the other options use). The example fetches nothing either;
+`pdfsign --needed` prints what `needed` returns, one URL or request per line, for a script to use.
+
+## Steps
+
+A. `needed` (chain, URLs, OCSP requests); B. `add` (the store, VRI); C. `documentTimeStamp`;
+D. `level` and the example. One commit each. Tests from the standard where it has examples,
+hostile inputs (huge stores, a cycle in the chain, URLs with odd schemes, a response for another
+certificate), round trips through `trust.check` (with `-Dopenssl=true`), mutation runs for each
+step, and a comparison with local tools where installed (`pdfsig`, OpenSSL's `ocsp` and `crl`,
+pyHanko if present). **Sending files to an online validator needs the maintainer's permission**,
+and only files with throwaway keys would be sent.
+
+## Not here
+
+Fetching anything. Ed25519 signing. LTV for the *time stamp authorities'* own chains beyond what
+`needed` lists. Archive time stamps in the CAdES attribute sense (those are not PAdES). Signatures
+in encrypted files (pdf-zig cannot write them).
+
+## Questions for the maintainer
+
+1. **VRI:** write it? ETSI makes it optional, and reading ignores it; some validators use it (the
+   key is the SHA-1 of the signature's `/Contents`, in upper-case hex: to be checked against the
+   text before building). Proposed: yes, off by default.
+2. **OCSP requests:** build the DER `OCSPRequest` in pdf-zig (small, no dependency), or leave
+   it to the program? Proposed: build it; it needs only SHA-1 or SHA-256 of two fields.
+3. **A store with someone else's data:** when a file already has a `DSS`, merge (proposed) or
+   refuse?
+4. **Order:** this design, then the scans item (JBIG2 Huffman and MMR)?
