@@ -101,15 +101,15 @@ Forms in other scripts than WinAnsi are filled with an embedded font (done in st
 
 Design: `docs/decisions/0005-drawing-content.md`. **Progress:** B1 (new pages, built-in fonts, images, document information), B2 (stamps on
 existing pages), B3 (embedded TrueType fonts) and B4 (forms and text boxes in an embedded
-font) are done. Open in this stage: carrying document information, page labels and
-attachments into new documents.
+font) are done, and so is carrying document information, page labels and
+attachments into new documents (decision 0016).
 
 | Item | Size |
 |---|---|
 | On new pages: paths, colours, transparency, text in the standard 14 fonts, JPEG and raw images | L |
 | The same on top of existing pages (watermarks, page numbers, the invisible text layer of a scan) | M |
 | Embed TrueType fonts, with a Unicode map and subsetting; then forms and text boxes in any script | L |
-| Document information in new documents, and carrying it, page labels and attachments over | M |
+| Document information in new documents, and carrying it, page labels and attachments over (done, decision 0016) | M |
 
 ## Stage 3: signatures
 
@@ -199,7 +199,7 @@ detail.
 | From | Left over |
 |---|---|
 | 1: forms | ~~Symbol and ZapfDingbats encodings and widths, MacExpertEncoding, `a_b` ligature names~~ (done, decision 0012); ~~ignoring colour inside Type 3 `d1` glyphs~~ (done, decision 0013); ~~bevelled and inset borders~~ (done, decision 0014); ~~where text taller than its box goes~~ (done, decision 0015) |
-| 2: new documents | Carrying document information, page labels and attachments over |
+| 2: new documents | ~~Carrying document information, page labels and attachments over~~ (done, decision 0016) |
 | 3: signatures | Long-term signatures (PAdES B-LT and B-LTA, decision 0007). Also the limits that 0007 and 0008 record, to be looked at again: no Ed25519 signing, and the chain limit of RFC 5035 is not enforced. **An outside review and a check of PAdES conformance need others than the author;** sending files to a validator needs the maintainer's permission |
 | 4: scans | JBIG2's Huffman and MMR coding, halftones and rarer parts (decision 0009, step 4); less memory for large sets of symbols; whatever else stage 4's survey leaves open |
 | 5: Asian text | Whatever it leaves open |
@@ -256,9 +256,9 @@ writing. So for this collection the stage is rare: its worth is for files elsewh
 
 | Item | Size |
 |---|---|
-| Title, author and the other document information, XMP metadata (14.3) | S |
-| Page labels (12.4.2) | S |
-| List and extract attachments | S |
+| ~~Title, author and the other document information~~ (done, 0016); XMP metadata (14.3) | S |
+| ~~Page labels (12.4.2)~~ (done, 0016) | S |
+| ~~List and extract attachments~~ (done, 0016) | S |
 | Viewer preferences and the opening destination (no actions are run) | S |
 | Layers: list and toggle them; visibility expressions and automatic usage rules (8.11.4) | M |
 

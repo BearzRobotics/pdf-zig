@@ -34,8 +34,8 @@ print production, PDF/A and PDF/UA; each needs its own design first). Stage 6 re
 
 1. ~~**Forms**~~ done: symbol fonts and expert encodings (0012), the `d1` colour rule (0013),
    border styles (0014), the margin of field text (0015).
-2. **New documents:** carry document information, page labels and attachments into a new
-   document (`compose`).
+2. ~~**New documents:**~~ done: document information, page labels and attachments are read,
+   written and carried into new documents (0016, steps A to C).
 3. **Signatures:** PAdES B-LT and B-LTA (decision 0007); Ed25519 signing; the chain limit of
    RFC 5035 is not enforced. An outside review and a check of PAdES conformance need others than
    the author; sending files to an online validator needs the maintainer's permission.

@@ -1,6 +1,6 @@
 # 0016: Document information, page labels and attachments: reading, writing and carrying
 
-Status: **in progress** (2026-12-04): steps A, B and C built. Stage 6, from stage 2's leftovers ("carrying document
+Status: **built** (2026-12-05): steps A, B and C. Stage 6, from stage 2's leftovers ("carrying document
 information, page labels and attachments over"). The three reading items (information, page
 labels, attachments) were on the "around the page" list after stage 6; they are brought
 forward because carrying needs them.
