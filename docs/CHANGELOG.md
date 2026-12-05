@@ -22,6 +22,12 @@
   each page (12.4.2: decimal, Roman, letters, prefixes, starts); `Builder.setPageLabels` writes them and
   `ImportOptions.page_labels` makes imported pages keep their labels. `pdfmeta --labels` prints them.
 
+- **Attachments** (decision 0016, step C): `attachments.list` finds the files embedded in a document
+  (the name tree of 7.11.4, and with `annotations` the file attachment annotations), `attachments.extract`
+  gives a file's bytes within a limit the caller sets; `Builder.attach` adds a file and
+  `ImportOptions.attachments` carries the document's files into a new one. `pdfmeta --attachments`
+  lists them. pdf-zig never opens or runs an attachment: do not use its name as a path unchecked.
+
 ### Changed behaviour
 
 - **Field text keeps clear of the border** (decision 0015): the text of a generated text-field

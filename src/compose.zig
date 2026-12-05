@@ -24,6 +24,7 @@ const pages = @import("pages.zig");
 const outline = @import("outline.zig");
 const docinfo = @import("docinfo.zig");
 const labels = @import("labels.zig");
+const attachments = @import("attachments.zig");
 const interp = @import("interp.zig");
 const serial = @import("write.zig");
 const compose_form = @import("compose_form.zig");
@@ -55,6 +56,10 @@ pub const ImportOptions = struct {
     /// consecutive in one range extend one range; any other step starts a new one. A source without
     /// labels counts as numbered 1, 2, 3 (decision 0016). Labels set before are kept.
     page_labels: bool = false,
+    /// Copy the document's file attachments (7.11.4) into the new one, under the names they had
+    /// (a name already taken gets ` (2)`, ` (3)`). Nothing is decoded. File attachment annotations
+    /// on imported pages come with the pages whether this is set or not. (decision 0016)
+    attachments: bool = false,
     /// Import from an encrypted document. The new file is **not** encrypted
     /// (pdf-zig cannot encrypt), so this removes the source's protection.
     allow_decrypted_output: bool = false,
@@ -103,6 +108,8 @@ const PageRec = struct {
 
 const Layer = struct { num: u32, off: bool };
 
+const AttachRec = struct { name: []const u8, spec: object.Ref };
+
 pub const Builder = struct {
     gpa: Allocator,
     options: Options,
@@ -139,6 +146,8 @@ pub const Builder = struct {
     info: ?Dict = null,
     /// The page labels (`setPageLabels`, or carried by `importPages`), sorted by first page.
     page_labels: []const labels.Range = &.{},
+    /// File attachments: the name (UTF-8) and the file specification.
+    attachments: std.ArrayList(AttachRec) = .empty,
     bookmarks: std.ArrayList(compose_outline.Item) = .empty,
     /// What names and bookmarks take of `Options.max_bytes`.
     extra_bytes: usize = 0,
@@ -177,6 +186,7 @@ pub const Builder = struct {
         self.field_names.deinit(self.gpa);
         self.form_fonts.deinit(self.gpa);
         self.bookmarks.deinit(self.gpa);
+        self.attachments.deinit(self.gpa);
         self.drawn_images.deinit(self.gpa);
         self.arena.deinit();
         self.* = undefined;
@@ -294,6 +304,139 @@ pub const Builder = struct {
         self.page_labels = copy;
     }
 
+    /// What `attach` takes besides the name and the data.
+    pub const AttachOptions = struct {
+        /// The file's name as a viewer offers it when saving; the attachment's name if empty.
+        file_name: []const u8 = "",
+        description: []const u8 = "",
+        /// A media type such as `application/pdf`; none if empty.
+        mime: []const u8 = "",
+        /// A date as 7.9.4 writes it (`D:20261127120000Z`); none if empty.
+        modified: []const u8 = "",
+    };
+
+    /// Attaches a file (7.11.4) to the document under `name`: a viewer lists it by that name. The
+    /// bytes are compressed when that makes them smaller, and a checksum is written. A name that is
+    /// taken gets ` (2)`, ` (3)`, and so on: the name used is returned (it lives as long as the
+    /// builder). Invalid text, a media type that is not `type/subtype`, a date that is not 7.9.4's or
+    /// a name over 4096 bytes is `error.BadValue`; more than `attachments.max_attachments` files is
+    /// `error.TooLarge`. A call that fails adds nothing.
+    pub fn attach(self: *Builder, name: []const u8, data: []const u8, options: AttachOptions) Error![]const u8 {
+        const max_text = 4096;
+        for ([_][]const u8{ name, options.file_name, options.description }) |t| {
+            if (!std.unicode.utf8ValidateSlice(t)) return error.BadValue;
+        }
+        if (name.len == 0 or name.len > max_text or options.file_name.len > max_text or options.description.len > 64 * 1024) return error.BadValue;
+        if (options.mime.len > 0 and !isMediaType(options.mime)) return error.BadValue;
+        if (options.modified.len > 0 and !docinfo.isDate(options.modified)) return error.BadValue;
+        if (self.attachments.items.len >= attachments.max_attachments) return error.TooLarge;
+        const mark = self.snapshot();
+        errdefer self.restore(mark);
+        try self.charge(name.len *| 2 +| options.file_name.len *| 2 +| options.description.len *| 2 +| 512);
+        var scratch = std.heap.ArenaAllocator.init(self.gpa);
+        defer scratch.deinit();
+        const a = scratch.allocator();
+
+        const compressed = try pack.compress(self.gpa, data);
+        defer self.gpa.free(compressed);
+        const use_compressed = compressed.len < data.len;
+        var params: std.ArrayList(Entry) = .empty;
+        try params.append(a, .{ .key = "Size", .value = .{ .integer = @intCast(data.len) } });
+        if (options.modified.len > 0) try params.append(a, .{ .key = "ModDate", .value = .{ .string = try a.dupe(u8, options.modified) } });
+        const digest = std.crypto.hash.Md5.hashResult(data);
+        try params.append(a, .{ .key = "CheckSum", .value = .{ .string = try a.dupe(u8, &digest) } });
+        var entries: std.ArrayList(Entry) = .empty;
+        try entries.append(a, .{ .key = "Type", .value = .{ .name = "EmbeddedFile" } });
+        if (options.mime.len > 0) try entries.append(a, .{ .key = "Subtype", .value = .{ .name = options.mime } });
+        if (use_compressed) try entries.append(a, .{ .key = "Filter", .value = .{ .name = "FlateDecode" } });
+        try entries.append(a, .{ .key = "Params", .value = .{ .dict = .{ .entries = params.items } } });
+        const stream_num = try self.newNumber();
+        try self.emit(stream_num, .{ .stream = .{ .dict = .{ .entries = entries.items }, .data = if (use_compressed) compressed else data } });
+
+        const shown = if (options.file_name.len > 0) options.file_name else name;
+        // `/F` is a byte string for old readers: ASCII only.
+        const plain = try a.dupe(u8, shown);
+        for (plain) |*c| if (c.* >= 0x80 or c.* < 0x20) {
+            c.* = '_';
+        };
+        const stream_ref: Object = .{ .ref = .{ .num = stream_num } };
+        var spec: std.ArrayList(Entry) = .empty;
+        try spec.append(a, .{ .key = "Type", .value = .{ .name = "Filespec" } });
+        try spec.append(a, .{ .key = "F", .value = .{ .string = plain } });
+        try spec.append(a, .{ .key = "UF", .value = .{ .string = try serial.textString(a, shown) } });
+        try spec.append(a, .{ .key = "EF", .value = .{ .dict = try serial.makeDict(a, &.{ .{ "F", stream_ref }, .{ "UF", stream_ref } }) } });
+        if (options.description.len > 0) try spec.append(a, .{ .key = "Desc", .value = .{ .string = try serial.textString(a, options.description) } });
+        const spec_num = try self.newNumber();
+        try self.emit(spec_num, .{ .dict = .{ .entries = spec.items } });
+        // Objects that are not streams wait in a batch: give them their place.
+        try self.flush();
+
+        const used = try self.uniqueAttachmentName(name);
+        try self.attachments.append(self.gpa, .{ .name = used, .spec = .{ .num = spec_num } });
+        return used;
+    }
+
+    /// `name`, or `name (2)`, `name (3)`... the first that no attachment has. Allocated from the arena.
+    fn uniqueAttachmentName(self: *Builder, name: []const u8) Error![]const u8 {
+        const arena = self.arena.allocator();
+        var candidate = name;
+        var n: u32 = 1;
+        while (self.hasAttachment(candidate)) {
+            n += 1;
+            if (n > attachments.max_attachments + 2) return error.TooLarge;
+            candidate = try std.fmt.allocPrint(arena, "{s} ({d})", .{ name, n });
+        }
+        return if (candidate.ptr == name.ptr) try arena.dupe(u8, name) else candidate;
+    }
+
+    fn hasAttachment(self: *const Builder, name: []const u8) bool {
+        for (self.attachments.items) |rec| if (std.mem.eql(u8, rec.name, name)) return true;
+        return false;
+    }
+
+    /// Adds the document-level attachments of `doc` (called while importing, before the queue of
+    /// copied objects is worked off, so that their streams are copied too).
+    fn carryAttachments(self: *Builder, copy: *Copy, doc: *Document) Error!void {
+        var left: usize = serial.max_listed_bytes;
+        const found = try attachments.entries(copy.a, doc, &left);
+        for (found) |e| {
+            if (!attachments.isEmbedded(doc, e.value)) continue;
+            if (self.attachments.items.len >= attachments.max_attachments) return error.TooLarge;
+            const copied = try copy.value(copy.a, e.value);
+            const ref: object.Ref = switch (copied) {
+                .ref => |r| r,
+                // A file specification written in the tree itself: an object of its own now.
+                .dict => blk: {
+                    const num = try self.newNumber();
+                    try self.emit(num, copied);
+                    break :blk .{ .num = num };
+                },
+                else => continue,
+            };
+            const used = try self.uniqueAttachmentName(if (e.key.len > 0) e.key else "file");
+            try self.attachments.append(self.gpa, .{ .name = used, .spec = ref });
+        }
+    }
+
+    /// `/Names /EmbeddedFiles`: a flat name tree, sorted by the keys as they are written.
+    fn nameTree(self: *const Builder, a: Allocator) Allocator.Error!Dict {
+        const Item = struct { key: []u8, spec: object.Ref };
+        const items = try a.alloc(Item, self.attachments.items.len);
+        for (self.attachments.items, items) |rec, *item| item.* = .{ .key = try serial.textString(a, rec.name), .spec = rec.spec };
+        std.mem.sort(Item, items, {}, struct {
+            fn less(_: void, x: Item, y: Item) bool {
+                return std.mem.lessThan(u8, x.key, y.key);
+            }
+        }.less);
+        const pairs = try a.alloc(Object, items.len * 2);
+        for (items, 0..) |item, i| {
+            pairs[2 * i] = .{ .string = item.key };
+            pairs[2 * i + 1] = .{ .ref = item.spec };
+        }
+        const tree = try serial.makeDict(a, &.{.{ "Names", .{ .array = pairs } }});
+        return serial.makeDict(a, &.{.{ "EmbeddedFiles", .{ .dict = tree } }});
+    }
+
     /// Adds the labels that pages `indices` of `doc` had, for the pages just added at the end.
     fn carryPageLabels(self: *Builder, doc: *Document, indices: []const usize) Error!void {
         var scratch = std.heap.ArenaAllocator.init(self.gpa);
@@ -363,7 +506,7 @@ pub const Builder = struct {
             errdefer self.restore(mark);
             const oom_before = doc.oom_events;
             const repaired_before = doc.repaired;
-            try self.importOnce(doc, indices);
+            try self.importOnce(doc, indices, options);
             if (options.info and self.info == null) try self.setInfoFrom(doc);
             if (options.page_labels) try self.carryPageLabels(doc, indices);
             // An object that could not be read for want of memory was copied as null.
@@ -375,10 +518,10 @@ pub const Builder = struct {
         }
     }
 
-    const Snapshot = struct { body: usize, page_bytes: usize, offsets: usize, pages: usize, layers: usize, version2: bool, field_roots: usize, field_names: usize, form_fonts: usize, need_appearances: bool, bookmarks: usize, extra_bytes: usize, unpacked_bytes: usize, drawn_fonts: std.EnumArray(draw.Builtin, u32), drawn_images: usize, drawn_embedded: usize, info: ?Dict, page_labels: []const labels.Range };
+    const Snapshot = struct { body: usize, page_bytes: usize, offsets: usize, pages: usize, layers: usize, version2: bool, field_roots: usize, field_names: usize, form_fonts: usize, need_appearances: bool, bookmarks: usize, extra_bytes: usize, unpacked_bytes: usize, drawn_fonts: std.EnumArray(draw.Builtin, u32), drawn_images: usize, drawn_embedded: usize, info: ?Dict, page_labels: []const labels.Range, attachments: usize };
 
     fn snapshot(self: *const Builder) Snapshot {
-        return .{ .body = self.body.items.len, .page_bytes = self.page_bytes.items.len, .offsets = self.offsets.items.len, .pages = self.page_list.items.len, .layers = self.layers.items.len, .version2 = self.version2, .field_roots = self.field_roots.items.len, .field_names = self.field_names.count(), .form_fonts = self.form_fonts.count(), .need_appearances = self.need_appearances, .bookmarks = self.bookmarks.items.len, .extra_bytes = self.extra_bytes, .unpacked_bytes = self.unpacked_bytes, .drawn_fonts = self.drawn_fonts, .drawn_images = self.drawn_images.count(), .drawn_embedded = self.drawn_embedded.count(), .info = self.info, .page_labels = self.page_labels };
+        return .{ .body = self.body.items.len, .page_bytes = self.page_bytes.items.len, .offsets = self.offsets.items.len, .pages = self.page_list.items.len, .layers = self.layers.items.len, .version2 = self.version2, .field_roots = self.field_roots.items.len, .field_names = self.field_names.count(), .form_fonts = self.form_fonts.count(), .need_appearances = self.need_appearances, .bookmarks = self.bookmarks.items.len, .extra_bytes = self.extra_bytes, .unpacked_bytes = self.unpacked_bytes, .drawn_fonts = self.drawn_fonts, .drawn_images = self.drawn_images.count(), .drawn_embedded = self.drawn_embedded.count(), .info = self.info, .page_labels = self.page_labels, .attachments = self.attachments.items.len };
     }
 
     fn restore(self: *Builder, s: Snapshot) void {
@@ -400,6 +543,7 @@ pub const Builder = struct {
         self.freeEmbedded(s.drawn_embedded);
         self.info = s.info;
         self.page_labels = s.page_labels;
+        self.attachments.shrinkRetainingCapacity(s.attachments);
         self.pending.clear();
     }
 
@@ -411,7 +555,7 @@ pub const Builder = struct {
         return @intCast(num);
     }
 
-    fn importOnce(self: *Builder, doc: *Document, indices: []const usize) Error!void {
+    fn importOnce(self: *Builder, doc: *Document, indices: []const usize, options: ImportOptions) Error!void {
         var memory = std.heap.ArenaAllocator.init(self.gpa);
         defer memory.deinit();
         var scratch = std.heap.ArenaAllocator.init(self.gpa);
@@ -495,6 +639,8 @@ pub const Builder = struct {
             }
             try self.addPageRecord(page_num, try copy.page(a, p, list.entries[index].inh.resources, items.items), p.rotate);
         }
+
+        if (options.attachments) try self.carryAttachments(&copy, doc);
 
         // Everything referred to, and what that refers to, until nothing is left.
         var done: usize = 0;
@@ -627,6 +773,7 @@ pub const Builder = struct {
             catalog = try serial.dictWith(a, catalog, "Outlines", .{ .ref = .{ .num = root } });
         }
         if (self.page_labels.len > 0) catalog = try serial.dictWith(a, catalog, "PageLabels", .{ .dict = try self.labelTree(a) });
+        if (self.attachments.items.len > 0) catalog = try serial.dictWith(a, catalog, "Names", .{ .dict = try self.nameTree(a) });
         if (self.field_roots.items.len > 0) catalog = try serial.dictWith(a, catalog, "AcroForm", .{ .dict = try self.formDictionary(a) });
         if (self.layers.items.len > 0) catalog = try serial.dictWith(a, catalog, "OCProperties", .{ .dict = try self.layerProperties(a) });
         try tail.add(catalog_num, .{ .dict = catalog });
@@ -765,8 +912,6 @@ const Drawn = struct {
     }
 };
 
-/// Whether `s` is a date as 7.9.4 writes them: `D:` and a year, then pairs of
-/// digits as far as they go, and perhaps a time zone.
 /// The end of a file being written: what `write` adds after the body, without
 /// changing the builder.
 pub const Tail = struct {
@@ -859,6 +1004,20 @@ fn putObject(w: *Io.Writer, num: u32, o: Object) error{OutOfMemory}!void {
     w.print("{d} 0 obj\n", .{num}) catch return error.OutOfMemory;
     serial.writeObject(w, o) catch return error.OutOfMemory;
     w.writeAll("\nendobj\n") catch return error.OutOfMemory;
+}
+
+/// Whether `s` is a media type, `type/subtype`, each part a token of letters, digits and
+/// `!#$&^_.+-`.
+fn isMediaType(s: []const u8) bool {
+    if (s.len > 127) return false;
+    const slash = std.mem.indexOfScalar(u8, s, '/') orelse return false;
+    if (slash == 0 or slash == s.len - 1) return false;
+    for (s, 0..) |c, i| {
+        if (i == slash) continue;
+        const ok = std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "!#$&^_.+-", c) != null;
+        if (!ok) return false;
+    }
+    return true;
 }
 
 /// In `Copy.map`: an object that is not copied, so references to it are null.

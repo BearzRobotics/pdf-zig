@@ -2,10 +2,13 @@
 //! Prints the document information of a PDF file, one `key: value` line each, and its page labels
 //! (decision 0016):
 //!
-//!     zig build && zig-out/bin/pdfmeta FILE.pdf [--labels]
+//!     zig build && zig-out/bin/pdfmeta FILE.pdf [--labels] [--attachments]
 //!
 //! `page-labels: N ranges` says that the file has labels of its own; with `--labels` every page's
-//! label follows, a line `label PAGE: TEXT` each (PAGE from 1). Attachments are added as built.
+//! label follows, a line `label PAGE: TEXT` each (PAGE from 1). With `--attachments` each embedded
+//! file is a line `attachment N: NAME | FILE NAME | SIZE` (the size of the data when it is decoded,
+//! up to 64 MiB, else `-`), then one `annotation file PAGE: FILE NAME | SIZE` for the files of file
+//! attachment annotations. **Never use an attachment's name as a path without checking it.**
 
 const std = @import("std");
 const pdf = @import("pdf");
@@ -14,11 +17,22 @@ pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len < 2 or args.len > 3 or (args.len == 3 and !std.mem.eql(u8, args[2], "--labels"))) {
-        std.debug.print("usage: pdfmeta FILE [--labels]\n", .{});
+    var all_labels = false;
+    var all_attachments = false;
+    if (args.len < 2) {
+        std.debug.print("usage: pdfmeta FILE [--labels] [--attachments]\n", .{});
         return 2;
     }
-    const all_labels = args.len == 3;
+    for (args[2..]) |flag| {
+        if (std.mem.eql(u8, flag, "--labels")) {
+            all_labels = true;
+        } else if (std.mem.eql(u8, flag, "--attachments")) {
+            all_attachments = true;
+        } else {
+            std.debug.print("usage: pdfmeta FILE [--labels] [--attachments]\n", .{});
+            return 2;
+        }
+    }
     var file = std.Io.Dir.cwd().openFile(io, args[1], .{}) catch |err| {
         std.debug.print("pdfmeta: cannot open {s}: {s}\n", .{ args[1], @errorName(err) });
         return 1;
@@ -48,6 +62,20 @@ pub fn main(init: std.process.Init) !u8 {
     if (all_labels) {
         const list = try pdf.pages.PageList.build(&doc);
         for (0..list.entries.len) |page| try w.print("label {d}: {s}\n", .{ page + 1, try labels.label(arena.allocator(), page) });
+    }
+    if (all_attachments) {
+        const found = try pdf.attachments.list(arena.allocator(), &doc, .{ .annotations = true });
+        var n: usize = 0;
+        for (found) |att| {
+            var scratch = std.heap.ArenaAllocator.init(gpa);
+            defer scratch.deinit();
+            const size: ?usize = if (pdf.attachments.extract(scratch.allocator(), &doc, att, 64 << 20)) |data| data.len else |_| null;
+            if (att.source == .document) {
+                n += 1;
+                try w.print("attachment {d}: {s} | {s} | ", .{ n, att.name, att.file_name });
+            } else try w.print("annotation file {d}: {s} | ", .{ (att.page orelse 0) + 1, att.file_name });
+            if (size) |s| try w.print("{d}\n", .{s}) else try w.print("-\n", .{});
+        }
     }
     try w.flush();
     return 0;

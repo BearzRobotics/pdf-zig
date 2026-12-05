@@ -1,6 +1,6 @@
 # 0016: Document information, page labels and attachments: reading, writing and carrying
 
-Status: **in progress** (2026-12-04): steps A and B built. Stage 6, from stage 2's leftovers ("carrying document
+Status: **in progress** (2026-12-04): steps A, B and C built. Stage 6, from stage 2's leftovers ("carrying document
 information, page labels and attachments over"). The three reading items (information, page
 labels, attachments) were on the "around the page" list after stage 6; they are brought
 forward because carrying needs them.
@@ -129,3 +129,31 @@ attachments that are URLs.
   reordered, one page, several imports, earlier labels kept, a failed import, a snapshot restore.
 - Each safeguard removed in turn (`test/tools/mutants-labels.py`, 48 changes): all that compile are
   caught, after tests for twelve.
+
+## As built: step C, attachments
+
+`src/attachments.zig` (`Attachment`, `list`, `entries`, `extract`, `isEmbedded`), `Builder.attach`,
+`ImportOptions.attachments`, `pdfmeta --attachments`, `test/tools/attachcheck.py`. As proposed, with:
+
+- **Names:** the key of the name tree is `name`; `file_name` is `/UF`, else `/F` (an empty `/UF` is
+  skipped). The builder writes both, `/F` as ASCII (anything else becomes `_`), and both keys of `/EF`.
+- **Annotations** with `annotations = true` have an empty `name` and the page they are on; the
+  annotation's `/Contents` stands for a description the file lacks.
+- **`attach`** compresses only when that is smaller, writes `/Size`, an MD5 `/CheckSum`, and `/ModDate`
+  and `/Subtype` if given; a refused call (empty or non-UTF-8 text, a name over 4,096 bytes, a description
+  over 64 KiB, a media type that is not `type/subtype`, a date that is not 7.9.4's, past 10,000 files, or past
+  `Options.max_bytes`) leaves the builder as it was.
+- **Carrying** keeps the name (an empty key becomes `file`), numbers a taken name, copies a
+  specification written in the tree as an object of its own, and copies shared streams once. A
+  carry that fails (past 10,000 files) adds nothing.
+- Limits: 10,000 files, 8 levels and 100,000 nodes of the name tree.
+
+**Checked:**
+
+- Tests: files the builder writes and read back (old and new keys), name trees as files write them
+  (kids, direct specifications, precedence, what is not a file), annotations, hostile trees (a cycle,
+  depth, node and entry limits), bounded and failing `extract`, refusals, and carrying (taken names,
+  direct and shared specifications, entries that are not files, the limit, rollback).
+- Each safeguard removed in turn (`test/tools/mutants-attachments.py`, 61 changes): all are caught, after
+  tests for seventeen. Two safeguards that could not differ in effect (a limit that `entries`
+  already enforces) were removed from the code.

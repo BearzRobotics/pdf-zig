@@ -40,6 +40,7 @@ pub const truetype = @import("truetype.zig");
 pub const form = @import("form.zig");
 pub const docinfo = @import("docinfo.zig");
 pub const labels = @import("labels.zig");
+pub const attachments = @import("attachments.zig");
 pub const signature = @import("signature.zig");
 pub const verify = @import("verify.zig");
 pub const dss = @import("dss.zig");
@@ -102,6 +103,7 @@ test {
     _ = @import("border_tests.zig");
     _ = @import("docinfo.zig");
     _ = @import("labels.zig");
+    _ = @import("attachments.zig");
     _ = @import("jbig2.zig");
     _ = @import("jbig2_tests.zig");
     _ = @import("font_embed.zig");
