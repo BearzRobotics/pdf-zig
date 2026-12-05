@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-05)
+
+Stage 6, part one: forms and fonts, new documents, and long-term signatures (PAdES B-LT and
+B-LTA). Nothing here has been vetted or reviewed for security.
 
 ### New
 
@@ -10,8 +13,6 @@
 - **MacExpertEncoding** has its table (Annex D.4), and glyph variants (`Asmall`,
   `fouroldstyle`) have the text of their plain character.
 - Glyph names such as `f_f_i` have the text of their parts.
-
-### New
 
 - **Document information** (decision 0016, step A): `docinfo.read` gives the eight standard entries of
   a file's information as UTF-8; `Builder.setInfoFrom(doc)` and `ImportOptions.info` carry them into a
