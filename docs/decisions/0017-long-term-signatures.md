@@ -2,7 +2,7 @@
 
 Status: **accepted** by the maintainer (2026-12-05), with the answers proposed at the end: `VRI` on request,
 the OCSP request built in pdf-zig, an existing `DSS` merged into, then scans. Stage 6, from stage 3's
-leftovers (decision 0007 put B-LT and B-LTA "later: they build on S3"). Step A is built (see the end).
+leftovers (decision 0007 put B-LT and B-LTA "later: they build on S3"). Steps A and B are built (see the end).
 
 ## Problem
 
@@ -135,3 +135,35 @@ signature, a report of another signature and no anchors. Each safeguard removed 
 (`test/tools/mutants-validation.py -- -Dopenssl=true`): all are caught, after tests for fourteen. Two
 were left out: that a distribution point is a full name (the wrong choice reads a pointer that never
 looks like a URL, so no test can tell), and a failure inside `OCSP_cert_to_id` (it needs OpenSSL to fail).
+
+## As built: step B, adding the data
+
+`dss.add` (core, `src/dss.zig`) and `validation.add` (`pdf_openssl`). As proposed, with these points:
+
+- **Two halves.** The core writes: each item as a stream, appended to `/Certs`, `/CRLs` and `/OCSPs`
+  of the catalog's `/DSS`, whether the store, its arrays or the catalog hold them directly or by
+  reference. What is there is kept, **including entries `dss.read` cannot take**; an item whose bytes
+  are in the store already is not written again. A `/DSS` or array of another kind is
+  `error.DamagedStore` (nothing is guessed over); a store that would pass `max_items`,
+  `max_item_bytes` or `max_total_bytes` (counting what it holds) is `error.TooLarge`. Nothing to add
+  writes the file as it was. The OpenSSL half decides what may go in.
+- **What is let in:** certificates that parse; CRLs signed by an issuer of the chain (name, key usage
+  and signature); OCSP responses about a certificate of the chain, signed by its issuer or a delegate
+  the issuer entitled (the judge's own rules). **Anything else is refused and listed** (`Refused`:
+  kind, index, `unreadable` or `not_for_chain`); the rest is written. With no trusted chain nothing is
+  written (`no_chain`). **Freshness is not looked at**: a program that wants current data asks `needed`.
+- **VRI** (`Options.vri`): an entry `/Cert`, `/CRL`, `/OCSP` keyed by the upper-case hex SHA-1 of the
+  signature's `/Contents` as `Signature.value` gives it (decoded, with the zero padding the file has).
+  It names the data of the call, new or already in the store; an existing entry is added to.
+  **Not checked against the ETSI text**: whether the padding belongs in the hash.
+- **No extension is declared** for `/DSS` in files below PDF 2.0 (`sign` declares `ESIC` for
+  `ETSI.CAdES.detached`); whether it should be is to be settled against the text.
+
+**Checked:** tests of the core with stores held every way, doubled data, hostile stores and limits
+(memory failure at every allocation); with OpenSSL, throwaway chains: good and refused CRLs (another
+issuer, the signer's own, a wrong signature, a wrong name, junk, bytes after) and responses (another
+signer, another certificate, not successful, junk, bytes after), and the judge then finding the
+data in the file. Each safeguard removed in turn (`test/tools/mutants-dss-add.py`,
+`mutants-validation-add.py -- -Dopenssl=true`): all caught after five tests were added. Three are
+left out as equivalent (an unsuccessful response has no basic response either way; a CRL signed by the
+signer cannot pass its key usage; a chain of one).

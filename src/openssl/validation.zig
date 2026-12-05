@@ -14,6 +14,7 @@ const Allocator = std.mem.Allocator;
 const pdf = @import("pdf");
 const c = @import("c");
 const judge = @import("judge.zig");
+const revocation = @import("revocation.zig");
 
 const trust = pdf.trust;
 
@@ -170,4 +171,132 @@ fn ocspRequest(a: Allocator, certificate: *c.X509, issuer: *c.X509) Allocator.Er
     var end: [*c]u8 = out.ptr;
     if (c.i2d_OCSP_REQUEST(request, &end) != size) return null;
     return out;
+}
+
+// ---- adding ------------------------------------------------------------------------------------------
+
+/// What a program fetched, DER: certificates, CRLs, and whole `OCSPResponse`s.
+pub const Given = struct {
+    certificates: []const []const u8 = &.{},
+    crls: []const []const u8 = &.{},
+    ocsps: []const []const u8 = &.{},
+};
+
+pub const Options = struct {
+    /// Also write a `VRI` entry for the signature (ETSI EN 319 142-1, 5.4.2.3), keyed
+    /// by the SHA-1 of the signature's `/Contents`.
+    vri: bool = false,
+};
+
+pub const Kind = enum { certificate, crl, ocsp };
+
+pub const Why = enum {
+    /// Not DER of what it should be (or with bytes after it, or an OCSP response
+    /// whose status is not `successful`).
+    unreadable,
+    /// A list or a response that no certificate of the chain's issuers signed, or
+    /// is not about a certificate of the chain.
+    not_for_chain,
+};
+
+pub const Refused = struct { kind: Kind, index: usize, why: Why };
+
+pub const Result = union(enum) {
+    /// The file and the update was written. Items left out are listed; the rest were
+    /// added to the store or were in it already.
+    written: []const Refused,
+    /// Nothing was written: there is no trusted chain to say what data is for.
+    no_chain: trust.Outcome,
+};
+
+/// Writes the file of `doc` with what is in `given` added to its Document Security Store
+/// (`pdf.dss.add`), but only what **speaks for the chain** of `request` (the judge's own
+/// question for a signature, `trust.requestFor`): certificates that are certificates, CRLs
+/// signed by an issuer in the chain, and OCSP responses signed by one entitled to answer for
+/// it, about a certificate of the chain. The rest is refused and listed. Whether the data is
+/// current is not looked at: a program that wants what is current asks `needed` and
+/// fetches it. `a` holds the result (an arena); `gpa` the work.
+pub fn add(
+    gpa: Allocator,
+    a: Allocator,
+    doc: *pdf.Document,
+    request: trust.Request,
+    given: Given,
+    options: Options,
+    w: *std.Io.Writer,
+) pdf.dss.AddError!Result {
+    c.ERR_clear_error();
+    defer c.ERR_clear_error();
+    const signer = judge.parse(request.certificate) orelse return .{ .no_chain = .{ .chain = .{ .not_checked = .unsupported } } };
+    defer c.X509_free(signer);
+    var found = switch (try judge.build(a, signer, request)) {
+        .built => |b| b,
+        .refused => |outcome| return .{ .no_chain = outcome },
+    };
+    defer found.deinit();
+    const chain = found.links[0..found.count];
+
+    var refused: std.ArrayList(Refused) = .empty;
+    var certificates: std.ArrayList([]const u8) = .empty;
+    var crls: std.ArrayList([]const u8) = .empty;
+    var ocsps: std.ArrayList([]const u8) = .empty;
+    for (given.certificates, 0..) |der, i| {
+        if (readCertificate(der)) |parsed| {
+            c.X509_free(parsed);
+            try certificates.append(a, der);
+        } else try refused.append(a, .{ .kind = .certificate, .index = i, .why = .unreadable });
+    }
+    for (given.crls, 0..) |der, i| {
+        const crl = readCrl(der) orelse {
+            try refused.append(a, .{ .kind = .crl, .index = i, .why = .unreadable });
+            continue;
+        };
+        defer c.X509_CRL_free(crl);
+        if (revocation.crlSpeaks(crl, chain)) {
+            try crls.append(a, der);
+        } else try refused.append(a, .{ .kind = .crl, .index = i, .why = .not_for_chain });
+    }
+    for (given.ocsps, 0..) |der, i| {
+        const basic = readResponse(der) orelse {
+            try refused.append(a, .{ .kind = .ocsp, .index = i, .why = .unreadable });
+            continue;
+        };
+        defer c.OCSP_BASICRESP_free(basic);
+        if (revocation.responseSpeaks(basic, chain)) {
+            try ocsps.append(a, der);
+        } else try refused.append(a, .{ .kind = .ocsp, .index = i, .why = .not_for_chain });
+    }
+    try pdf.dss.add(gpa, doc, .{
+        .certificates = certificates.items,
+        .crls = crls.items,
+        .ocsps = ocsps.items,
+        .vri_for = if (options.vri) request.value else null,
+    }, w);
+    return .{ .written = refused.items };
+}
+
+fn readCertificate(der: []const u8) ?*c.X509 {
+    return judge.parse(der);
+}
+
+fn readCrl(der: []const u8) ?*c.X509_CRL {
+    const length = std.math.cast(c_long, der.len) orelse return null;
+    var next: [*c]const u8 = der.ptr;
+    const crl = c.d2i_X509_CRL(null, &next, length) orelse return null;
+    if (@intFromPtr(next) - @intFromPtr(der.ptr) != der.len) {
+        c.X509_CRL_free(crl);
+        return null;
+    }
+    return crl;
+}
+
+/// The basic response inside a whole, successful `OCSPResponse`.
+fn readResponse(der: []const u8) ?*c.OCSP_BASICRESP {
+    const length = std.math.cast(c_long, der.len) orelse return null;
+    var next: [*c]const u8 = der.ptr;
+    const response = c.d2i_OCSP_RESPONSE(null, &next, length) orelse return null;
+    defer c.OCSP_RESPONSE_free(response);
+    if (@intFromPtr(next) - @intFromPtr(der.ptr) != der.len) return null;
+    if (c.OCSP_response_status(response) != c.OCSP_RESPONSE_STATUS_SUCCESSFUL) return null;
+    return c.OCSP_response_get1_basic(response);
 }

@@ -220,10 +220,8 @@ fn current(this_update: i64, next_update: ?i64, expires: i64, request: trust.Req
 fn readCrl(status: *Status, crl: *c.X509_CRL, subject: Subject, expires: i64, request: trust.Request) void {
     const certificate = subject.certificate;
     const issuer = subject.issuer;
-    if (c.X509_NAME_cmp(c.X509_CRL_get_issuer(crl), c.X509_get_subject_name(issuer)) != 0) return;
-    if (c.X509_get_extension_flags(issuer) & c.EXFLAG_KUSAGE != 0 and c.X509_get_key_usage(issuer) & c.KU_CRL_SIGN == 0) return;
+    if (!crlFrom(crl, issuer)) return;
     const key = c.X509_get0_pubkey(issuer) orelse return;
-    if (c.X509_CRL_verify(crl, key) != 1) return;
 
     var entry: ?*c.X509_REVOKED = null;
     // 2: the entry takes a certificate off a list, which says nothing here.
@@ -249,6 +247,36 @@ fn readCrl(status: *Status, crl: *c.X509_CRL, subject: Subject, expires: i64, re
     // Without `nextUpdate` there is no telling how long it holds.
     const next_update = openssl.secondsSince1970(c.X509_CRL_get0_nextUpdate(crl) orelse return) orelse return;
     if (current(this_update, next_update, expires, request)) status.addGood(this_update);
+}
+
+/// Whether `issuer` issued and signed `crl`, and may sign lists.
+fn crlFrom(crl: *c.X509_CRL, issuer: *c.X509) bool {
+    if (c.X509_NAME_cmp(c.X509_CRL_get_issuer(crl), c.X509_get_subject_name(issuer)) != 0) return false;
+    if (c.X509_get_extension_flags(issuer) & c.EXFLAG_KUSAGE != 0 and c.X509_get_key_usage(issuer) & c.KU_CRL_SIGN == 0) return false;
+    const key = c.X509_get0_pubkey(issuer) orelse return false;
+    return c.X509_CRL_verify(crl, key) == 1;
+}
+
+/// Whether `crl` is signed by the issuer of a certificate of `chain` (the
+/// signer first, the anchor last): data that can speak for it.
+pub fn crlSpeaks(crl: *c.X509_CRL, chain: []const *c.X509) bool {
+    if (chain.len < 2) return false;
+    for (chain[1..]) |issuer| if (crlFrom(crl, issuer)) return true;
+    return false;
+}
+
+/// Whether `response` answers about a certificate of `chain` and is signed by
+/// someone entitled to speak for its issuer.
+pub fn responseSpeaks(response: *c.OCSP_BASICRESP, chain: []const *c.X509) bool {
+    if (chain.len < 2) return false;
+    for (chain[0 .. chain.len - 1], chain[1..]) |certificate, issuer| {
+        var i: c_int = 0;
+        while (i < c.OCSP_resp_count(response)) : (i += 1) {
+            const single = c.OCSP_resp_get0(response, i) orelse continue;
+            if (about(single, certificate, issuer) and speaker(response, issuer) != null) return true;
+        }
+    }
+    return false;
 }
 
 fn reasonOf(entry: *c.X509_REVOKED) c_long {

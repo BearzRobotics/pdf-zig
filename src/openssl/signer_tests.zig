@@ -847,3 +847,192 @@ test "needed keeps few, short, plain http and https URLs of a certificate, and c
     try testing.expectEqual(@as(usize, 5 + 8), second.items.len);
     try testing.expectEqual(@as(usize, 2), second.left_out);
 }
+
+// ---- adding validation data (decision 0017, step B) ---------------------------------------------------
+
+fn timeOf(at: i64, days: c_int) !*c.ASN1_TIME {
+    return c.ASN1_TIME_adj(null, @intCast(at), days, 0) orelse error.OpenSSL;
+}
+
+/// A CRL of `issuer`, listing nothing, current at `at`.
+fn crlBy(a: Allocator, issuer: Identity, at: i64) ![]const u8 {
+    return crlAs(a, issuer.certificate, issuer.key, at);
+}
+
+/// A CRL that says it is `named`'s, signed with `key`.
+fn crlAs(a: Allocator, named: *c.X509, key: *c.EVP_PKEY, at: i64) ![]const u8 {
+    const crl = c.X509_CRL_new() orelse return error.OpenSSL;
+    defer c.X509_CRL_free(crl);
+    const last = try timeOf(at, 0);
+    defer c.ASN1_TIME_free(last);
+    const next = try timeOf(at, 7);
+    defer c.ASN1_TIME_free(next);
+    if (c.X509_CRL_set_version(crl, 1) != 1 or c.X509_CRL_set_issuer_name(crl, c.X509_get_subject_name(named)) != 1 or
+        c.X509_CRL_set1_lastUpdate(crl, last) != 1 or c.X509_CRL_set1_nextUpdate(crl, next) != 1 or
+        c.X509_CRL_sign(crl, key, c.EVP_sha256()) <= 0) return error.OpenSSL;
+    const size = c.i2d_X509_CRL(crl, null);
+    const out = try a.alloc(u8, @intCast(size));
+    var end: [*c]u8 = out.ptr;
+    _ = c.i2d_X509_CRL(crl, &end);
+    return out;
+}
+
+/// A whole OCSP response, signed by `by`, saying `subject` (of `issuer`) is good at `at`.
+fn ocspBy(a: Allocator, by: Identity, subject: *c.X509, issuer: *c.X509, at: i64) ![]const u8 {
+    const id = c.OCSP_cert_to_id(null, subject, issuer) orelse return error.OpenSSL;
+    defer c.OCSP_CERTID_free(id);
+    const basic = c.OCSP_BASICRESP_new() orelse return error.OpenSSL;
+    defer c.OCSP_BASICRESP_free(basic);
+    const this = try timeOf(at, 0);
+    defer c.ASN1_TIME_free(this);
+    const next = try timeOf(at, 7);
+    defer c.ASN1_TIME_free(next);
+    if (c.OCSP_basic_add1_status(basic, id, c.V_OCSP_CERTSTATUS_GOOD, 0, null, this, next) == null or
+        c.OCSP_basic_sign(basic, by.certificate, by.key, c.EVP_sha256(), null, 0) != 1) return error.OpenSSL;
+    const response = c.OCSP_response_create(c.OCSP_RESPONSE_STATUS_SUCCESSFUL, basic) orelse return error.OpenSSL;
+    defer c.OCSP_RESPONSE_free(response);
+    return responseDer(a, response);
+}
+
+fn responseDer(a: Allocator, response: *c.OCSP_RESPONSE) ![]const u8 {
+    const size = c.i2d_OCSP_RESPONSE(response, null);
+    const out = try a.alloc(u8, @intCast(size));
+    var end: [*c]u8 = out.ptr;
+    _ = c.i2d_OCSP_RESPONSE(response, &end);
+    return out;
+}
+
+/// The signature of `bytes` and the judge's question for it.
+fn questionFor(a: Allocator, bytes: []const u8, anchors: []const []const u8, at: i64) !struct { doc: *pdf.Document, request: trust.Request } {
+    const doc = try a.create(pdf.Document);
+    doc.* = try pdf.Document.open(a, bytes, .{});
+    const found = try pdf.signature.list(a, doc, try pdf.pages.PageList.build(doc), .{});
+    const report = try verify.check(a, doc, found[0], openssl.verifier());
+    const request = (try trust.requestFor(a, doc, found[0], report, .{ .now = at, .anchors = anchors })).?;
+    return .{ .doc = doc, .request = request };
+}
+
+test "add stores what speaks for the chain, refuses and lists the rest, and the judge then finds the data in the file" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const pki = try Pki.init(.p256);
+    defer pki.deinit();
+    const stranger = try identity(.rsa, "stranger", &authority_extensions, null, t - day, t + day);
+    defer stranger.deinit();
+    const root: []const []const u8 = &.{try pki.root.der(a)};
+    var key = try pki.signingKey(a);
+    defer key.deinit();
+    const bytes = try signed(a, try plain(a), &key, .{ .time = t });
+    const asked = try questionFor(a, bytes, root, t);
+
+    // Before: nothing in the file says anything about revocation.
+    const before = (try check(a, bytes, .{ .now = t, .anchors = root })).trusted;
+    try testing.expect(before.revocation == .not_checked);
+
+    const good_crl = try crlBy(a, pki.root, t);
+    const good_ocsp = try ocspBy(a, pki.root, pki.leaf.certificate, pki.root.certificate, t);
+    const response_of_stamper = try ocspBy(a, pki.root, pki.stamper.certificate, pki.root.certificate, t);
+    const trailing = try std.mem.concat(a, u8, &.{ good_crl, "x" });
+    const tried_later = c.OCSP_response_create(c.OCSP_RESPONSE_STATUS_TRYLATER, null) orelse return error.OpenSSL;
+    defer c.OCSP_RESPONSE_free(tried_later);
+    const given: openssl.validation.Given = .{
+        .certificates = &.{ try pki.leaf.der(a), try pki.root.der(a), "not a certificate" },
+        .crls = &.{ good_crl, try crlBy(a, stranger, t), try crlBy(a, pki.leaf, t), try crlAs(a, pki.root.certificate, stranger.key, t), try crlAs(a, stranger.certificate, pki.root.key, t), "not a list", trailing },
+        .ocsps = &.{
+            good_ocsp,
+            try ocspBy(a, stranger, pki.leaf.certificate, pki.root.certificate, t),
+            response_of_stamper,
+            try responseDer(a, tried_later),
+            "not a response",
+            try std.mem.concat(a, u8, &.{ good_ocsp, "x" }),
+        },
+    };
+    var out: std.Io.Writer.Allocating = .init(a);
+    const result = try openssl.validation.add(testing.allocator, a, asked.doc, asked.request, given, .{}, &out.writer);
+    const refused = result.written;
+    const expected = [_]openssl.validation.Refused{
+        .{ .kind = .certificate, .index = 2, .why = .unreadable },
+        .{ .kind = .crl, .index = 1, .why = .not_for_chain },
+        .{ .kind = .crl, .index = 2, .why = .not_for_chain },
+        .{ .kind = .crl, .index = 3, .why = .not_for_chain },
+        .{ .kind = .crl, .index = 4, .why = .not_for_chain },
+        .{ .kind = .crl, .index = 5, .why = .unreadable },
+        .{ .kind = .crl, .index = 6, .why = .unreadable },
+        .{ .kind = .ocsp, .index = 1, .why = .not_for_chain },
+        .{ .kind = .ocsp, .index = 2, .why = .not_for_chain },
+        .{ .kind = .ocsp, .index = 3, .why = .unreadable },
+        .{ .kind = .ocsp, .index = 4, .why = .unreadable },
+        .{ .kind = .ocsp, .index = 5, .why = .unreadable },
+    };
+    try testing.expectEqualSlices(openssl.validation.Refused, &expected, refused);
+
+    const after = out.written();
+    try testing.expect(std.mem.startsWith(u8, after, bytes));
+    var doc = try pdf.Document.open(a, after, .{});
+    const store = try pdf.dss.read(a, &doc);
+    try testing.expectEqual(@as(usize, 2), store.certificates.len);
+    try testing.expectEqualSlices(u8, good_crl, store.crls[0]);
+    try testing.expectEqual(@as(usize, 1), store.crls.len);
+    try testing.expectEqual(@as(usize, 1), store.ocsps.len);
+    try testing.expectEqualSlices(u8, good_ocsp, store.ocsps[0]);
+
+    // The judge, given only the file, now finds the data: the signature was not touched.
+    const found = try pdf.signature.list(a, &doc, try pdf.pages.PageList.build(&doc), .{});
+    const integrity = try verify.check(a, &doc, found[0], openssl.verifier());
+    try testing.expect(integrity.integrity == .intact);
+    const trusted = try trust.check(a, &doc, found, found[0], integrity, openssl.verifier(), openssl.judge(), .{ .now = t, .anchors = root });
+    try testing.expect(trusted.revocation == .not_revoked);
+}
+
+test "add has nothing to say without a chain, and writes nothing" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const pki = try Pki.init(.p256);
+    defer pki.deinit();
+    const stranger = try identity(.rsa, "stranger", &authority_extensions, null, t - day, t + day);
+    defer stranger.deinit();
+    var key = try pki.signingKey(a);
+    defer key.deinit();
+    const bytes = try signed(a, try plain(a), &key, .{ .time = t });
+    // The anchor is someone else's, so no chain is built.
+    const asked = try questionFor(a, bytes, &.{try stranger.der(a)}, t);
+    var out: std.Io.Writer.Allocating = .init(a);
+    const result = try openssl.validation.add(testing.allocator, a, asked.doc, asked.request, .{ .crls = &.{try crlBy(a, pki.root, t)} }, .{}, &out.writer);
+    try testing.expect(result.no_chain.chain == .untrusted);
+    try testing.expectEqual(@as(usize, 0), out.written().len);
+}
+
+test "add writes a VRI entry for the signature on request, keyed by the SHA-1 of its value" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const pki = try Pki.init(.p256);
+    defer pki.deinit();
+    const root: []const []const u8 = &.{try pki.root.der(a)};
+    var key = try pki.signingKey(a);
+    defer key.deinit();
+    const bytes = try signed(a, try plain(a), &key, .{ .time = t });
+    const asked = try questionFor(a, bytes, root, t);
+    var out: std.Io.Writer.Allocating = .init(a);
+    const crl = try crlBy(a, pki.root, t);
+    _ = try openssl.validation.add(testing.allocator, a, asked.doc, asked.request, .{ .crls = &.{crl} }, .{ .vri = true }, &out.writer);
+
+    var digest: [20]u8 = undefined;
+    std.crypto.hash.Sha1.hash(asked.request.value, &digest, .{});
+    const name = std.fmt.bytesToHex(digest, .upper);
+    var doc = try pdf.Document.open(a, out.written(), .{});
+    const dss = doc.getDict(doc.catalog().?, "DSS").?;
+    const entry = doc.getDict(doc.getDict(dss, "VRI").?, &name).?;
+    try testing.expectEqual(@as(usize, 1), doc.getArray(entry, "CRL").?.len);
+    try testing.expectEqual(doc.getArray(dss, "CRLs").?[0].ref.num, doc.getArray(entry, "CRL").?[0].ref.num);
+    // Without the option, none.
+    var plain_out: std.Io.Writer.Allocating = .init(a);
+    _ = try openssl.validation.add(testing.allocator, a, asked.doc, asked.request, .{ .crls = &.{crl} }, .{}, &plain_out.writer);
+    var plain_doc = try pdf.Document.open(a, plain_out.written(), .{});
+    try testing.expect(plain_doc.getDict(plain_doc.getDict(plain_doc.catalog().?, "DSS").?, "VRI") == null);
+}

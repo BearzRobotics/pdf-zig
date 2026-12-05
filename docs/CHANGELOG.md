@@ -33,6 +33,11 @@
   points to ask, with a ready OCSP request; `trust.requestFor` makes the question for a signature of
   a document. Nothing is fetched.
 
+- **Long-term signatures, step B** (decision 0017): `dss.add` appends certificates, CRLs and OCSP
+  responses to a file's Document Security Store by an incremental update, keeping what is there, and
+  `validation.add` (`pdf_openssl`) lets in only what speaks for the signer's chain, listing what it
+  refuses; `vri` also writes the signature's `VRI` entry. Nothing is fetched.
+
 ### Changed behaviour
 
 - **Field text keeps clear of the border** (decision 0015): the text of a generated text-field
