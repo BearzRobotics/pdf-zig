@@ -225,6 +225,8 @@ pub const SigningKey = struct {
         const self: *SigningKey = @ptrCast(@alignCast(ptr));
         c.ERR_clear_error();
         defer c.ERR_clear_error();
+        // Whose values are tokens is `DocumentStamper`'s business.
+        if (request.format == .rfc3161) return error.SigningFailed;
         if (!holds(self.certificate, request.time)) return error.CertificateNotValid;
         const md = self.digest() catch return error.SigningFailed;
 
@@ -313,7 +315,7 @@ fn addTimeStamp(a: Allocator, info: *c.CMS_SignerInfo, stamper: sign.TimeStamper
     const nonce = c.BN_to_ASN1_INTEGER(number, null) orelse return error.SigningFailed;
     defer c.ASN1_INTEGER_free(nonce);
 
-    const request = try buildRequest(a, &imprint, nonce);
+    const request = try buildRequest(a, c.NID_sha256, &imprint, nonce);
     const response_der = try stamper.stamp(stamper.ptr, a, request);
     const token = try checkResponse(a, response_der, nonce);
 
@@ -330,19 +332,17 @@ fn addTimeStamp(a: Allocator, info: *c.CMS_SignerInfo, stamper: sign.TimeStamper
 
 /// A DER `TimeStampReq` (RFC 3161 2.4.1) that asks for the authority's
 /// certificate.
-fn buildRequest(a: Allocator, imprint: []const u8, nonce: *const c.ASN1_INTEGER) sign.SignerError![]const u8 {
+fn buildRequest(a: Allocator, nid: c_int, imprint: []const u8, nonce: *const c.ASN1_INTEGER) sign.SignerError![]const u8 {
     const request = c.TS_REQ_new() orelse return error.SigningFailed;
     defer c.TS_REQ_free(request);
     const message = c.TS_MSG_IMPRINT_new() orelse return error.SigningFailed;
     defer c.TS_MSG_IMPRINT_free(message);
     const algorithm = c.X509_ALGOR_new() orelse return error.SigningFailed;
     defer c.X509_ALGOR_free(algorithm);
-    if (c.X509_ALGOR_set0(algorithm, c.OBJ_nid2obj(c.NID_sha256), c.V_ASN1_NULL, null) != 1) return error.SigningFailed;
-    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
-    @memcpy(&digest, imprint);
+    if (c.X509_ALGOR_set0(algorithm, c.OBJ_nid2obj(nid), c.V_ASN1_NULL, null) != 1) return error.SigningFailed;
     if (c.TS_REQ_set_version(request, 1) != 1 or
         c.TS_MSG_IMPRINT_set_algo(message, algorithm) != 1 or
-        c.TS_MSG_IMPRINT_set_msg(message, &digest, digest.len) != 1 or
+        c.TS_MSG_IMPRINT_set_msg(message, @constCast(imprint.ptr), @intCast(imprint.len)) != 1 or
         c.TS_REQ_set_msg_imprint(request, message) != 1 or
         c.TS_REQ_set_nonce(request, nonce) != 1 or
         c.TS_REQ_set_cert_req(request, 1) != 1) return error.SigningFailed;
@@ -379,4 +379,58 @@ fn checkResponse(a: Allocator, der: []const u8, nonce: *const c.ASN1_INTEGER) si
     var end: [*c]u8 = out.ptr;
     if (c.i2d_PKCS7(token, &end) != size) return error.BadTimeStamp;
     return out;
+}
+
+/// A `pdf.sign.Signer` whose values are time-stamp tokens for the file, for
+/// `pdf.sign.documentTimeStamp`: it hashes the two pieces it is given, gets a
+/// token through the program's `TimeStamper`, and returns it only if the token's
+/// own signature checks out for exactly those bytes, with a digest and key that are
+/// not weak. **Whether the authority is trusted is for `trust.check` to say.**
+pub const DocumentStamper = struct {
+    stamper: sign.TimeStamper,
+    hash: Hash = .sha256,
+
+    pub const Hash = enum { sha256, sha384, sha512 };
+
+    pub fn signer(self: *DocumentStamper) sign.Signer {
+        return .{ .ptr = self, .vtable = &.{ .max_size = stampSize, .sign = stampRun } };
+    }
+
+    fn stampSize(_: *anyopaque, _: bool) usize {
+        return time_stamp_room;
+    }
+
+    fn stampRun(ptr: *anyopaque, a: Allocator, request: sign.Request) sign.SignerError![]const u8 {
+        const self: *DocumentStamper = @ptrCast(@alignCast(ptr));
+        c.ERR_clear_error();
+        defer c.ERR_clear_error();
+        if (request.format != .rfc3161) return error.SigningFailed;
+        var imprint: [64]u8 = undefined;
+        const nid: c_int, const length: usize = switch (self.hash) {
+            .sha256 => .{ c.NID_sha256, hashPieces(std.crypto.hash.sha2.Sha256, request.signed, &imprint) },
+            .sha384 => .{ c.NID_sha384, hashPieces(std.crypto.hash.sha2.Sha384, request.signed, &imprint) },
+            .sha512 => .{ c.NID_sha512, hashPieces(std.crypto.hash.sha2.Sha512, request.signed, &imprint) },
+        };
+
+        var random: [16]u8 = undefined;
+        if (c.RAND_bytes(&random, random.len) != 1) return error.SigningFailed;
+        const number = c.BN_bin2bn(&random, random.len, null) orelse return error.SigningFailed;
+        defer c.BN_free(number);
+        const nonce = c.BN_to_ASN1_INTEGER(number, null) orelse return error.SigningFailed;
+        defer c.ASN1_INTEGER_free(nonce);
+
+        const asked = try buildRequest(a, nid, imprint[0..length], nonce);
+        const token = try checkResponse(a, try self.stamper.stamp(self.stamper.ptr, a, asked), nonce);
+        const checked = try verify.ask(a, openssl.verifier(), .{ .format = .rfc3161, .value = token, .signed = request.signed });
+        if (checked.integrity != .intact or checked.weak.any()) return error.BadTimeStamp;
+        return token;
+    }
+};
+
+fn hashPieces(comptime Hash: type, pieces: [2][]const u8, out: *[64]u8) usize {
+    var h = Hash.init(.{});
+    h.update(pieces[0]);
+    h.update(pieces[1]);
+    h.final(out[0..Hash.digest_length]);
+    return Hash.digest_length;
 }

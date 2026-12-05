@@ -38,6 +38,7 @@ pub const validation = @import("validation.zig");
 const signing = @import("signer.zig");
 /// A private key that signs, through `pdf.sign.Signer`.
 pub const SigningKey = signing.SigningKey;
+pub const DocumentStamper = signing.DocumentStamper;
 pub const KeyError = signing.KeyError;
 pub const max_chain = signing.max_chain;
 pub const max_password_bytes = signing.max_password_bytes;

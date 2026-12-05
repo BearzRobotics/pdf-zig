@@ -2,7 +2,7 @@
 
 Status: **accepted** by the maintainer (2026-12-05), with the answers proposed at the end: `VRI` on request,
 the OCSP request built in pdf-zig, an existing `DSS` merged into, then scans. Stage 6, from stage 3's
-leftovers (decision 0007 put B-LT and B-LTA "later: they build on S3"). Steps A and B are built (see the end).
+leftovers (decision 0007 put B-LT and B-LTA "later: they build on S3"). Steps A, B and C are built (see the end).
 
 ## Problem
 
@@ -167,3 +167,28 @@ data in the file. Each safeguard removed in turn (`test/tools/mutants-dss-add.py
 `mutants-validation-add.py -- -Dopenssl=true`): all caught after five tests were added. Three are
 left out as equivalent (an unsuccessful response has no basic response either way; a CRL signed by the
 signer cannot pass its key usage; a chain of one).
+
+## As built: step C, the document time stamp
+
+`sign.documentTimeStamp` (core) and `DocumentStamper` (`pdf_openssl`). As proposed, with these changes:
+
+- **The token is got by a `Signer`, not a `TimeStamper` alone.** The core would otherwise need to
+  build a `TimeStampReq`, read the response and read inside the token. Instead `documentTimeStamp`
+  is `sign` with the new `Format.rfc3161` (`/SubFilter /ETSI.RFC3161`, `/Type /DocTimeStamp`, no
+  `/M`, claims or references), and the signer it is given returns the token. `DocumentStamper`
+  (`.stamper`, `.hash` of SHA-256, SHA-384 or SHA-512) hashes the two pieces, asks the program's
+  `TimeStamper` with a nonce, and returns the token **only if** the response is granted, answers this
+  request, and its token verifies for exactly these bytes with a digest and key that are not weak.
+  Otherwise nothing is written. `sign` refuses `.rfc3161`, and the signing key and the stamper each
+  refuse the other's format.
+- **A certified file takes a stamp** (`checkCertification` is not applied); the stamp is a new
+  invisible signature field (`StampOptions.field`, page and name), and the file read back must list
+  it as covering all of it. A second stamp covers the first.
+- **Whether the authority is trusted is for `trust.check` to say** (`time_stamp_anchors`).
+
+**Checked:** with a throwaway authority: a stamp over a file with a signature and a store, all three
+hashes, judged trusted; every spoiled answer of the authority refused as for signature time stamps
+(wrong imprint, replay, refused digest, truncated, garbage and others), a weak authority key, a token
+longer than the room, a bad time, the two kinds of signer swapped, a certified file, two stamps in a
+row. Each safeguard removed in turn (`test/tools/mutants-doc-stamp.py -- -Dopenssl=true`): all caught.
+Not yet checked: a stamp read by another tool (`pdfsig`, pyHanko), in the comparison of step D.

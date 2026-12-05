@@ -38,6 +38,12 @@
   `validation.add` (`pdf_openssl`) lets in only what speaks for the signer's chain, listing what it
   refuses; `vri` also writes the signature's `VRI` entry. Nothing is fetched.
 
+- **Long-term signatures, step C** (decision 0017): `sign.documentTimeStamp` adds a document time
+  stamp (`/DocTimeStamp`, `ETSI.RFC3161`) over the whole file, including its store and earlier
+  signatures, also to a certified file; `DocumentStamper` (`pdf_openssl`) gets and checks the token
+  through the program's `TimeStamper` (SHA-256, SHA-384 or SHA-512). `sign` refuses
+  `Format.rfc3161`.
+
 ### Changed behaviour
 
 - **Field text keeps clear of the border** (decision 0015): the text of a generated text-field

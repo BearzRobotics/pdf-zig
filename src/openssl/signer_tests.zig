@@ -163,6 +163,8 @@ const Tsa = struct {
     who: Identity,
     above: *c.X509,
     /// What it does to the request before answering, or to the answer after.
+    /// Also takes SHA-384 and SHA-512.
+    wide: bool = false,
     spoil: enum { nothing, imprint, no_certificate, trailing_byte, truncated, replay, refuse, rejected, unavailable, garbage } = .nothing,
     /// The last answer, for `replay`. Its memory is the test's.
     last: []const u8 = "",
@@ -228,6 +230,7 @@ const Tsa = struct {
             c.TS_RESP_CTX_set_certs(context, @ptrCast(certs)) != 1 or
             c.TS_RESP_CTX_set_def_policy(context, policy) != 1 or
             c.TS_RESP_CTX_add_md(context, accepted) != 1) return error.OpenSSL;
+        if (self.wide and (c.TS_RESP_CTX_add_md(context, c.EVP_sha384()) != 1 or c.TS_RESP_CTX_add_md(context, c.EVP_sha512()) != 1)) return error.OpenSSL;
         const source = c.BIO_new_mem_buf(request.ptr, @intCast(request.len)) orelse return error.OpenSSL;
         defer _ = c.BIO_free(source);
         const response = c.TS_RESP_create_response(context, source) orelse return error.OpenSSL;
@@ -1035,4 +1038,139 @@ test "add writes a VRI entry for the signature on request, keyed by the SHA-1 of
     _ = try openssl.validation.add(testing.allocator, a, asked.doc, asked.request, .{ .crls = &.{crl} }, .{}, &plain_out.writer);
     var plain_doc = try pdf.Document.open(a, plain_out.written(), .{});
     try testing.expect(plain_doc.getDict(plain_doc.getDict(plain_doc.catalog().?, "DSS").?, "VRI") == null);
+}
+
+// ---- document time stamps (decision 0017, step C) ------------------------------------------------------
+
+/// `documentTimeStamp`, written to memory: nothing is written when it fails.
+fn stamped(a: Allocator, bytes: []const u8, options: sign.StampOptions, with: sign.Signer) ![]const u8 {
+    var doc = try pdf.Document.open(a, bytes, .{});
+    defer doc.deinit();
+    var out: std.Io.Writer.Allocating = .init(a);
+    sign.documentTimeStamp(a, &doc, options, with, &out.writer) catch |err| {
+        try testing.expectEqual(@as(usize, 0), out.written().len);
+        return err;
+    };
+    return out.written();
+}
+
+test "a document time stamp covers the file with its signatures and store, and the judge trusts it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const pki = try Pki.init(.p256);
+    defer pki.deinit();
+    var key = try pki.signingKey(a);
+    defer key.deinit();
+    var tsa: Tsa = .{ .who = pki.stamper, .above = pki.root.certificate, .keep = a, .wide = true };
+    const root: []const []const u8 = &.{try pki.root.der(a)};
+    const first = try signed(a, try plain(a), &key, .{ .time = t, .format = .cades_detached });
+
+    // The store goes in between: the stamp covers it.
+    const asked = try questionFor(a, first, root, t);
+    var with_store: std.Io.Writer.Allocating = .init(a);
+    _ = try openssl.validation.add(testing.allocator, a, asked.doc, asked.request, .{ .crls = &.{try crlBy(a, pki.root, t)} }, .{}, &with_store.writer);
+
+    for ([_]openssl.DocumentStamper.Hash{ .sha256, .sha384, .sha512 }) |hash| {
+        var stamper: openssl.DocumentStamper = .{ .stamper = tsa.stamper(), .hash = hash };
+        const out = try stamped(a, with_store.written(), .{ .time = t }, stamper.signer());
+        try testing.expect(std.mem.startsWith(u8, out, with_store.written()));
+
+        var doc = try pdf.Document.open(a, out, .{});
+        const found = try pdf.signature.list(a, &doc, try pdf.pages.PageList.build(&doc), .{});
+        try testing.expectEqual(@as(usize, 2), found.len);
+        var stamp: ?pdf.signature.Signature = null;
+        for (found) |s| if (s.kind == .timestamp) {
+            stamp = s;
+        };
+        const s = stamp.?;
+        try testing.expectEqualStrings("ETSI.RFC3161", s.sub_filter.?);
+        try testing.expectEqual(out.len, s.coverage.sound.end);
+        // It claims no time, name or reference of its own.
+        const d = doc.resolve(doc.getObject(s.field_num).asDict().?.get("V").?).asDict().?;
+        try testing.expectEqualStrings("DocTimeStamp", d.get("Type").?.name);
+        try testing.expect(d.get("M") == null and d.get("Name") == null and d.get("Reference") == null);
+
+        const result = try check(a, out, .{ .now = t + 60, .anchors = root, .time_stamp_anchors = root, .accept_unchecked_time_stamps = true });
+        try testing.expect(result.integrity.integrity == .intact);
+        try testing.expect(result.trusted.chain == .trusted);
+        // The signature before it is as it was.
+        const before = try verify.check(a, &doc, found[0], openssl.verifier());
+        try testing.expect(before.integrity == .intact);
+    }
+}
+
+test "a document time stamp is refused whole when anything is wrong with it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const pki = try Pki.init(.p256);
+    defer pki.deinit();
+    var key = try pki.signingKey(a);
+    defer key.deinit();
+    var tsa: Tsa = .{ .who = pki.stamper, .above = pki.root.certificate, .keep = a };
+    const original = try plain(a);
+    var stamper: openssl.DocumentStamper = .{ .stamper = tsa.stamper() };
+    for ([_]struct { @FieldType(Tsa, "spoil"), sign.SignerError }{
+        .{ .unavailable, error.TimeStampUnavailable },
+        .{ .garbage, error.BadTimeStamp },
+        .{ .truncated, error.BadTimeStamp },
+        .{ .trailing_byte, error.BadTimeStamp },
+        .{ .refuse, error.BadTimeStamp },
+        .{ .rejected, error.BadTimeStamp },
+        .{ .replay, error.BadTimeStamp },
+        .{ .imprint, error.BadTimeStamp },
+        .{ .no_certificate, error.BadTimeStamp },
+    }) |spoiled| {
+        tsa.spoil = spoiled[0];
+        testing.expectError(spoiled[1], stamped(a, original, .{ .time = t }, stamper.signer())) catch |err| {
+            std.debug.print("spoiled by {t}\n", .{spoiled[0]});
+            return err;
+        };
+        try testing.expectEqual(@as(c_ulong, 0), c.ERR_peek_error());
+    }
+    tsa.spoil = .nothing;
+    // An authority whose key is too weak to rely on.
+    const weak = try identity(.rsa_short, "weak stamps", &stamper_extensions, pki.root, t - day, t + day);
+    defer weak.deinit();
+    var weak_tsa: Tsa = .{ .who = weak, .above = pki.root.certificate, .keep = a };
+    var weak_stamper: openssl.DocumentStamper = .{ .stamper = weak_tsa.stamper() };
+    try testing.expectError(error.BadTimeStamp, stamped(a, original, .{ .time = t }, weak_stamper.signer()));
+    // A token that does not fit the room.
+    try testing.expectError(error.ValueTooLarge, stamped(a, original, .{ .time = t, .reserve = 100 }, stamper.signer()));
+    // A time no file can name.
+    try testing.expectError(error.BadTime, stamped(a, original, .{ .time = -1 }, stamper.signer()));
+    // The two kinds of signer are not taken for each other.
+    try testing.expectError(error.SigningFailed, stamped(a, original, .{ .time = t }, key.signer()));
+    var doc = try pdf.Document.open(a, original, .{});
+    var out: std.Io.Writer.Allocating = .init(a);
+    try testing.expectError(error.WrongFormat, sign.sign(a, &doc, .{ .time = t, .format = .rfc3161 }, stamper.signer(), &out.writer));
+    try testing.expectError(error.SigningFailed, sign.sign(a, &doc, .{ .time = t }, stamper.signer(), &out.writer));
+    try testing.expectEqual(@as(usize, 0), out.written().len);
+}
+
+test "a certified file is given a time stamp, which a signature would not be" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const pki = try Pki.init(.p256);
+    defer pki.deinit();
+    var key = try pki.signingKey(a);
+    defer key.deinit();
+    var tsa: Tsa = .{ .who = pki.stamper, .above = pki.root.certificate, .keep = a };
+    var stamper: openssl.DocumentStamper = .{ .stamper = tsa.stamper() };
+    const certified = try signed(a, try plain(a), &key, .{ .time = t, .certify = .nothing });
+    try testing.expectError(error.CertificationForbids, signed(a, certified, &key, .{ .time = t }));
+    const out = try stamped(a, certified, .{ .time = t }, stamper.signer());
+    const root: []const []const u8 = &.{try pki.root.der(a)};
+    const result = try check(a, out, .{ .now = t + 60, .anchors = root, .time_stamp_anchors = root, .accept_unchecked_time_stamps = true });
+    try testing.expect(result.integrity.integrity == .intact);
+    // Two stamps, one after the other, each over the last.
+    const again = try stamped(a, out, .{ .time = t }, stamper.signer());
+    var doc = try pdf.Document.open(a, again, .{});
+    const found = try pdf.signature.list(a, &doc, try pdf.pages.PageList.build(&doc), .{});
+    try testing.expectEqual(@as(usize, 3), found.len);
 }

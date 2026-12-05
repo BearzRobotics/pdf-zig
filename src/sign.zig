@@ -41,11 +41,15 @@ pub const Format = enum {
     /// `ETSI.CAdES.detached`, with only what PAdES baseline signatures allow
     /// (ETSI EN 319 142-1, 6.3).
     cades_detached,
+    /// `ETSI.RFC3161`: the value is a time-stamp token for the file, in a
+    /// document time stamp (`documentTimeStamp`). Not for `sign`.
+    rfc3161,
 
     pub fn subFilter(self: Format) []const u8 {
         return switch (self) {
             .pkcs7_detached => "adbe.pkcs7.detached",
             .cades_detached => "ETSI.CAdES.detached",
+            .rfc3161 => "ETSI.RFC3161",
         };
     }
 };
@@ -187,6 +191,9 @@ pub const Error = write.Error || draw.StampError || SignerError || error{
     FileTooLarge,
     /// The file read back does not hold the signature as it should.
     WrongResult,
+    /// `sign` was given the format of a document time stamp, or
+    /// `documentTimeStamp` was given another signer's kind of value.
+    WrongFormat,
 };
 
 pub const max_claim_bytes = 4096;
@@ -198,6 +205,43 @@ const placeholder_number = 9_999_999_999;
 /// nothing. To change the file and sign it, write the change first and open the
 /// result: each is then a revision of its own.
 pub fn sign(gpa: Allocator, doc: *Document, options: Options, signer: Signer, w: *Io.Writer) Error!void {
+    if (options.format == .rfc3161) return error.WrongFormat;
+    return writeSignature(gpa, doc, options, signer, w);
+}
+
+/// What a document time stamp is made with.
+pub const StampOptions = struct {
+    /// An invisible field is added: its page and name (the default is the first
+    /// page, and the first free `SignatureN`).
+    field: NewField = .{},
+    /// The time of the request, which no file entry states (the token has the
+    /// authority's own). It is checked to be a time a file can name.
+    time: i64,
+    /// Room for the token in bytes, in place of `Signer.VTable.max_size`.
+    reserve: ?usize = null,
+};
+
+/// Writes the file of `doc` followed by a **document time stamp** (ISO 32000-2
+/// 12.8.5; ETSI EN 319 142-1, 5.4.3): a signature field whose value, of `/Type
+/// /DocTimeStamp` and `/SubFilter /ETSI.RFC3161`, holds a time-stamp token for the
+/// whole file before it. `stamper` is a signer whose values are tokens (for
+/// `pdf_openssl`, `DocumentStamper`): it is asked for `Format.rfc3161` and must
+/// refuse another. Like `sign`, it fails writing nothing, and the file read back
+/// must list the stamp as covering all of it.
+///
+/// A time stamp is not a change a certification forbids (12.8.2.2), so it is added
+/// to a certified file; the stamp covers the earlier signatures and the store.
+pub fn documentTimeStamp(gpa: Allocator, doc: *Document, options: StampOptions, stamper: Signer, w: *Io.Writer) Error!void {
+    return writeSignature(gpa, doc, .{
+        .field = .{ .new = options.field },
+        .format = .rfc3161,
+        .time = options.time,
+        .reserve = options.reserve,
+    }, stamper, w);
+}
+
+fn writeSignature(gpa: Allocator, doc: *Document, options: Options, signer: Signer, w: *Io.Writer) Error!void {
+    const stamp = options.format == .rfc3161;
     // Everything before the signer's own work.
     var upd = try Update.init(gpa, doc);
     defer upd.deinit();
@@ -220,7 +264,7 @@ pub fn sign(gpa: Allocator, doc: *Document, options: Options, signer: Signer, w:
     if (fields.len >= form.max_fields) return error.TooManySignatures;
     const signatures = try signature.list(a, doc, list, .{});
     if (signatures.len >= signature.max_examined) return error.TooManySignatures;
-    try checkCertification(doc, signatures, options);
+    if (!stamp) try checkCertification(doc, signatures, options);
     const target = try checkTarget(a, doc, &upd, list, fields, options);
     const lock = try checkLocks(doc, fields, target);
 
@@ -237,13 +281,13 @@ pub fn sign(gpa: Allocator, doc: *Document, options: Options, signer: Signer, w:
     const zeros = try a.alloc(u8, reserve);
     @memset(zeros, 0);
     try entries.appendSlice(a, &.{
-        .{ .key = "Type", .value = .{ .name = "Sig" } },
+        .{ .key = "Type", .value = .{ .name = if (stamp) "DocTimeStamp" else "Sig" } },
         .{ .key = "Filter", .value = .{ .name = "Adobe.PPKLite" } },
         .{ .key = "SubFilter", .value = .{ .name = options.format.subFilter() } },
         .{ .key = "ByteRange", .value = try write.numbers(a, &.{ 0, placeholder_number, placeholder_number, placeholder_number }) },
         .{ .key = "Contents", .value = .{ .string = zeros } },
-        .{ .key = "M", .value = .{ .string = date } },
     });
+    if (!stamp) try entries.append(a, .{ .key = "M", .value = .{ .string = date } });
     for ([_]struct { []const u8, ?[]const u8 }{
         .{ "Name", options.claims.name },
         .{ "Reason", options.claims.reason },
