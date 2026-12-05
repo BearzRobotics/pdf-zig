@@ -58,7 +58,7 @@ fn run(_: *anyopaque, a: Allocator, request: trust.Request) Allocator.Error!trus
 }
 
 /// The certificate that is exactly `der`, or null.
-fn parse(der: []const u8) ?*c.X509 {
+pub fn parse(der: []const u8) ?*c.X509 {
     const length = std.math.cast(c_long, der.len) orelse return null;
     var next: [*c]const u8 = der.ptr;
     const certificate = c.d2i_X509(null, &next, length) orelse return null;
@@ -114,64 +114,107 @@ fn only(answer: trust.Chain) trust.Outcome {
     return .{ .chain = answer };
 }
 
-fn chain(a: Allocator, signer: *c.X509, request: trust.Request) Allocator.Error!trust.Outcome {
-    const time = std.math.cast(c.time_t, request.time) orelse return only(failed);
+/// A chain OpenSSL built and the anchor it ends at. The links are owned.
+pub const Built = struct {
+    links: [max_intermediates + 2]*c.X509,
+    count: usize,
+    /// Which of `Request.anchors` the last link is.
+    anchor: usize,
 
-    var anchors = Certificates.init() orelse return only(failed);
+    pub fn deinit(self: *Built) void {
+        for (self.links[0..self.count]) |link| c.X509_free(link);
+        self.count = 0;
+    }
+};
+
+pub const Build = union(enum) {
+    built: Built,
+    /// Why there is no trusted chain: the judge's answer.
+    refused: trust.Outcome,
+};
+
+/// Builds the chain of `signer` to one of `request.anchors`, for `request.time`
+/// and `request.purpose`. No revocation is looked at.
+pub fn build(a: Allocator, signer: *c.X509, request: trust.Request) Allocator.Error!Build {
+    const time = std.math.cast(c.time_t, request.time) orelse return refused(failed);
+
+    var anchors = Certificates.init() orelse return refused(failed);
     defer anchors.deinit();
     // Which of `request.anchors` each is: one that cannot be read is left out.
     var indices: std.ArrayList(usize) = .empty;
     for (request.anchors, 0..) |der, i| {
         const certificate = parse(der) orelse continue;
-        if (!anchors.take(certificate)) return only(failed);
+        if (!anchors.take(certificate)) return refused(failed);
         try indices.append(a, i);
     }
 
-    var help = Certificates.init() orelse return only(failed);
+    var help = Certificates.init() orelse return refused(failed);
     defer help.deinit();
     // The caller's first: of two that would do, OpenSSL takes the first.
-    if (!addAll(&help, request.certificates[0])) return only(failed);
-    if (!addCarried(&help, request)) return only(failed);
-    for (request.certificates[1..]) |list| if (!addAll(&help, list)) return only(failed);
+    if (!addAll(&help, request.certificates[0])) return refused(failed);
+    if (!addCarried(&help, request)) return refused(failed);
+    for (request.certificates[1..]) |list| if (!addAll(&help, list)) return refused(failed);
 
-    const context = c.X509_STORE_CTX_new() orelse return only(failed);
+    const context = c.X509_STORE_CTX_new() orelse return refused(failed);
     defer c.X509_STORE_CTX_free(context);
     // No store: nothing is trusted but what the next call gives.
-    if (c.X509_STORE_CTX_init(context, null, signer, @ptrCast(help.stack)) != 1) return only(failed);
+    if (c.X509_STORE_CTX_init(context, null, signer, @ptrCast(help.stack)) != 1) return refused(failed);
     c.X509_STORE_CTX_set0_trusted_stack(context, @ptrCast(anchors.stack));
-    const parameters = c.X509_STORE_CTX_get0_param(context) orelse return only(failed);
+    const parameters = c.X509_STORE_CTX_get0_param(context) orelse return refused(failed);
     // An anchor need not be a root: the caller's trust starts where they say.
-    if (c.X509_VERIFY_PARAM_set_flags(parameters, c.X509_V_FLAG_PARTIAL_CHAIN) != 1) return only(failed);
+    if (c.X509_VERIFY_PARAM_set_flags(parameters, c.X509_V_FLAG_PARTIAL_CHAIN) != 1) return refused(failed);
     c.X509_VERIFY_PARAM_set_auth_level(parameters, security_level);
     c.X509_VERIFY_PARAM_set_time(parameters, time);
     c.X509_VERIFY_PARAM_set_depth(parameters, max_intermediates);
 
     const result = c.X509_verify_cert(context);
-    if (result < 0) return only(failed);
+    if (result < 0) return refused(failed);
     const code = c.X509_STORE_CTX_get_error(context);
-    if (result != 1) return only(refusal(code));
-    if (code != c.X509_V_OK) return only(failed);
+    if (result != 1) return refused(refusal(code));
+    if (code != c.X509_V_OK) return refused(failed);
 
-    const built: *const c.OPENSSL_STACK = @ptrCast(c.X509_STORE_CTX_get0_chain(context) orelse return only(failed));
+    const built: *const c.OPENSSL_STACK = @ptrCast(c.X509_STORE_CTX_get0_chain(context) orelse return refused(failed));
     const count = c.OPENSSL_sk_num(built);
-    if (count < 1) return only(failed);
-    if (!allowedFor(signer, request.purpose)) return only(untrusted(.wrong_purpose));
+    if (count < 1) return refused(failed);
+    if (!allowedFor(signer, request.purpose)) return refused(untrusted(.wrong_purpose));
 
     // Which anchor it ends at. OpenSSL should not succeed without one.
     const top = item(built, count - 1);
     const end = for (indices.items, 0..) |index, at| {
         if (c.X509_cmp(item(@ptrCast(anchors.stack), @intCast(at)), top) == 0) break index;
-    } else return only(failed);
+    } else return refused(failed);
 
-    var links: [max_intermediates + 2]*c.X509 = undefined;
-    if (count > links.len) return only(failed);
-    for (links[0..@intCast(count)], 0..) |*link, i| link.* = item(built, @intCast(i));
+    var out: Built = .{ .links = undefined, .count = 0, .anchor = end };
+    if (count > out.links.len) return refused(failed);
+    for (0..@intCast(count)) |i| {
+        const link = item(built, @intCast(i));
+        // The context frees its own; this chain outlives it.
+        if (c.X509_up_ref(link) != 1) {
+            out.deinit();
+            return refused(failed);
+        }
+        out.links[out.count] = link;
+        out.count += 1;
+    }
+    return .{ .built = out };
+}
+
+fn refused(answer: trust.Chain) Build {
+    return .{ .refused = only(answer) };
+}
+
+fn chain(a: Allocator, signer: *c.X509, request: trust.Request) Allocator.Error!trust.Outcome {
+    var found = switch (try build(a, signer, request)) {
+        .built => |b| b,
+        .refused => |outcome| return outcome,
+    };
+    defer found.deinit();
     var data: revocation.Data = .{};
     defer data.deinit();
     try data.read(a, request);
     return .{
-        .chain = .{ .trusted = .{ .anchor = end } },
-        .revocation = revocation.check(&data, links[0..@intCast(count)], request),
+        .chain = .{ .trusted = .{ .anchor = found.anchor } },
+        .revocation = revocation.check(&data, found.links[0..found.count], request),
     };
 }
 

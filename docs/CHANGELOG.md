@@ -28,6 +28,11 @@
   `ImportOptions.attachments` carries the document's files into a new one. `pdfmeta --attachments`
   lists them. pdf-zig never opens or runs an attachment: do not use its name as a path unchecked.
 
+- **Long-term signatures, step A** (decision 0017, `pdf_openssl`): `validation.needed` lists, for
+  each certificate of a signer's chain below its anchor, the OCSP responders and CRL distribution
+  points to ask, with a ready OCSP request; `trust.requestFor` makes the question for a signature of
+  a document. Nothing is fetched.
+
 ### Changed behaviour
 
 - **Field text keeps clear of the border** (decision 0015): the text of a generated text-field

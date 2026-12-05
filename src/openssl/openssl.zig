@@ -34,6 +34,7 @@ const c = @import("c");
 const verify = pdf.verify;
 /// The `pdf.trust.Judge`: whether a signer is trusted.
 pub const judge = @import("judge.zig").judge;
+pub const validation = @import("validation.zig");
 const signing = @import("signer.zig");
 /// A private key that signs, through `pdf.sign.Signer`.
 pub const SigningKey = signing.SigningKey;

@@ -317,6 +317,38 @@ pub fn check(
     return report;
 }
 
+/// The question `check` puts to a judge about the certificate of `s`, **at `options.now`**
+/// (time stamps are not looked at): what a program needs to build the same chain, for
+/// instance to see which revocation data to fetch (decision 0017). Null if `integrity` is not
+/// of an intact signature of this document, or there are no anchors for it.
+/// Allocate from an arena; the request borrows from `options`, the file and `s`.
+pub fn requestFor(
+    a: Allocator,
+    doc: *Document,
+    s: signature.Signature,
+    integrity: verify.Report,
+    options: Options,
+) Allocator.Error!?Request {
+    const evidence = switch (integrity.integrity) {
+        .intact => |e| e,
+        .altered, .not_checked => return null,
+    };
+    if (verify.signedPieces(doc, s) == null or !std.meta.eql(integrity.coverage, s.coverage)) return null;
+    const format = verify.Format.fromSubFilter(s.sub_filter orelse return null) orelse return null;
+    const purpose: Purpose = if (format == .rfc3161) .time_stamp else .signer;
+    const anchors = if (purpose == .signer) options.anchors else options.time_stamp_anchors;
+    const direct: []const []const u8 = if (purpose == .signer) options.trusted_certificates else &.{};
+    if (anchors.len == 0 and direct.len == 0) return null;
+    var store: dss.Store = .{};
+    if (options.use_file_data) store = try dss.read(a, doc);
+    const asking: Asking = .{ .a = a, .judge = undefined, .options = options, .store = store };
+    var request = asking.request(purpose, evidence.certificate, format, s.value, s.certificates, options.now);
+    request.anchors = anchors;
+    request.trusted_certificates = direct;
+    if (purpose == .time_stamp) request.stamped = (evidence.stamped_time orelse return null) +| evidence.stamped_accuracy;
+    return request;
+}
+
 /// What every question to a judge shares.
 const Asking = struct {
     a: Allocator,

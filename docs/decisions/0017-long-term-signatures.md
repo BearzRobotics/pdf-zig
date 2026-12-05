@@ -1,8 +1,8 @@
 # 0017: Long-term signatures: PAdES B-LT and B-LTA
 
-Status: **proposed** (2026-12-05). Stage 6, from stage 3's leftovers (decision 0007 put B-LT and
-B-LTA "later: they build on S3"). **Nothing is built.** Needs the maintainer's answers to the
-questions at the end before code.
+Status: **accepted** by the maintainer (2026-12-05), with the answers proposed at the end: `VRI` on request,
+the OCSP request built in pdf-zig, an existing `DSS` merged into, then scans. Stage 6, from stage 3's
+leftovers (decision 0007 put B-LT and B-LTA "later: they build on S3"). Step A is built (see the end).
 
 ## Problem
 
@@ -109,3 +109,29 @@ in encrypted files (pdf-zig cannot write them).
 3. **A store with someone else's data:** when a file already has a `DSS`, merge (proposed) or
    refuse?
 4. **Order:** this design, then the scans item (JBIG2 Huffman and MMR)?
+
+## As built: step A, what is needed
+
+`src/openssl/validation.zig` (`needed`, `Needed`, `Item`), `trust.requestFor`, and `judge.build`
+(the chain building of the judge, now shared). As proposed, with these points:
+
+- **It lives in `pdf_openssl`, not in the core.** The core has no certificate parser, and the chain
+  is built by OpenSSL; `needed` takes the judge's own `trust.Request`, which `trust.requestFor` makes
+  for a signature of a document (null if it is not intact, is of another document, or has no
+  anchors). The writing steps (B and C) will have their file-writing half in the core, as proposed.
+- **Checked at `options.now`.** Time stamps are not looked at: the chain is the one for the present.
+- **URLs:** `http` and `https` only (any case), up to 2,048 bytes, printable ASCII without spaces,
+  a host, at most 8 of each kind per certificate; others are counted in `left_out`. A name that is
+  not a URI (a DNS name in a distribution point) is passed over, not counted.
+- **The OCSP request** is made with OpenSSL (`OCSP_cert_to_id`, SHA-1 as most responders expect, no
+  nonce), and a test compares its bytes with OpenSSL's own for each pair of certificates.
+- The anchor's own revocation is never asked about.
+
+**Checked:** tests with throwaway certificates (a chain of three with URLs on each certificate
+and on the anchor, one that is its own anchor, the wrong anchor, junk, expiry; ten URLs of each kind;
+hostile URLs: too long, no host, nothing after the scheme, a space, a byte over 0x7e, a DEL, another
+scheme, capitals); and from a signed document, the question for its chain, refused for an altered
+signature, a report of another signature and no anchors. Each safeguard removed in turn
+(`test/tools/mutants-validation.py -- -Dopenssl=true`): all are caught, after tests for fourteen. Two
+were left out: that a distribution point is a full name (the wrong choice reads a pointer that never
+looks like a URL, so no test can tell), and a failure inside `OCSP_cert_to_id` (it needs OpenSSL to fail).

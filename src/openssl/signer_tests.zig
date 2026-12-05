@@ -610,3 +610,240 @@ test "the certificates between the signer and its authority go into the signatur
     const result = try check(a, out, .{ .now = now(), .anchors = &.{try root.der(a)} });
     try testing.expect(result.trusted.chain == .trusted);
 }
+
+// ---- what revocation data a chain needs (decision 0017, step A) ----------------------
+
+const with_urls = [_]Extension{
+    .{ c.NID_basic_constraints, "critical,CA:FALSE" },
+    .{ c.NID_key_usage, "critical,digitalSignature" },
+    .{ c.NID_ext_key_usage, "emailProtection" },
+    .{ c.NID_info_access, "OCSP;URI:http://ocsp.example/signer,OCSP;URI:ldap://ocsp.example/x,OCSP;URI:file:///etc/passwd,OCSP;URI:https://ocsp2.example/s" },
+    .{ c.NID_crl_distribution_points, "URI:http://crl.example/signer.crl,URI:ftp://crl.example/x.crl" },
+};
+const root_with_urls = [_]Extension{
+    .{ c.NID_basic_constraints, "critical,CA:TRUE" },
+    .{ c.NID_key_usage, "critical,keyCertSign,cRLSign" },
+    .{ c.NID_info_access, "OCSP;URI:http://ocsp.example/root" },
+    .{ c.NID_crl_distribution_points, "URI:http://crl.example/root.crl" },
+};
+const authority_with_urls = [_]Extension{
+    .{ c.NID_basic_constraints, "critical,CA:TRUE" },
+    .{ c.NID_key_usage, "critical,keyCertSign,cRLSign" },
+    .{ c.NID_info_access, "OCSP;URI:http://ocsp.example/ca" },
+};
+
+/// What OpenSSL makes of a request for `certificate` under `issuer`.
+fn ocspRequestFor(a: Allocator, certificate: *c.X509, issuer: *c.X509) ![]const u8 {
+    const id = c.OCSP_cert_to_id(null, certificate, issuer) orelse return error.OpenSSL;
+    const request = c.OCSP_REQUEST_new() orelse return error.OpenSSL;
+    defer c.OCSP_REQUEST_free(request);
+    if (c.OCSP_request_add0_id(request, id) == null) return error.OpenSSL;
+    const size = c.i2d_OCSP_REQUEST(request, null);
+    const out = try a.alloc(u8, @intCast(size));
+    var end: [*c]u8 = out.ptr;
+    _ = c.i2d_OCSP_REQUEST(request, &end);
+    return out;
+}
+
+fn requestOf(certificate: []const u8, anchors: []const []const u8, help: []const []const u8, at: i64) trust.Request {
+    return .{
+        .purpose = .signer,
+        .certificate = certificate,
+        .format = .x509_rsa_sha1,
+        .value = &.{},
+        .anchors = anchors,
+        .trusted_certificates = &.{},
+        .certificates = .{ help, &.{}, &.{} },
+        .crls = .{ &.{}, &.{} },
+        .ocsps = .{ &.{}, &.{} },
+        .time = at,
+        .now = at,
+    };
+}
+
+test "needed lists the places that speak for each certificate below the anchor, and nothing else" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const root = try identity(.p256, "root", &root_with_urls, null, t - day, t + day);
+    defer root.deinit();
+    const middle = try identity(.p256, "middle", &authority_with_urls, root, t - day, t + day);
+    defer middle.deinit();
+    const person = try identity(.p256, "person", &with_urls, middle, t - day, t + day);
+    defer person.deinit();
+    const root_der = try root.der(a);
+    const answer = try openssl.validation.needed(a, requestOf(try person.der(a), &.{root_der}, &.{try middle.der(a)}, t));
+    const found = answer.needed;
+    // Signer, authority, anchor.
+    try testing.expectEqual(@as(usize, 3), found.chain.len);
+    try testing.expectEqualSlices(u8, root_der, found.chain[2]);
+    // Only http and https are kept; one ftp, one ldap and one file URL are left out.
+    try testing.expectEqual(@as(usize, 3), found.left_out);
+    var ocsp: usize = 0;
+    var crl: usize = 0;
+    for (found.items) |item| {
+        try testing.expect(std.mem.startsWith(u8, item.url, "http"));
+        switch (item.source) {
+            .ocsp => {
+                ocsp += 1;
+                // A request that OpenSSL reads back, for one certificate.
+                var next: [*c]const u8 = item.request.ptr;
+                const parsed = c.d2i_OCSP_REQUEST(null, &next, @intCast(item.request.len)) orelse return error.OpenSSL;
+                defer c.OCSP_REQUEST_free(parsed);
+                try testing.expectEqual(@as(c_int, 1), c.OCSP_request_onereq_count(parsed));
+                try testing.expectEqual(item.request.len, @intFromPtr(next) - @intFromPtr(item.request.ptr));
+                // For the certificate and the authority above it, not another pair.
+                const wanted = [_][2]*c.X509{ .{ person.certificate, middle.certificate }, .{ middle.certificate, root.certificate } };
+                try testing.expectEqualSlices(u8, try ocspRequestFor(a, wanted[item.certificate][0], wanted[item.certificate][1]), item.request);
+            },
+            .crl => {
+                crl += 1;
+                try testing.expectEqualStrings("", item.request);
+                try testing.expectEqual(@as(usize, 0), item.certificate);
+            },
+        }
+        // Nothing is asked about the anchor.
+        try testing.expect(item.certificate < 2);
+    }
+    // The signer: two OCSP and one CRL; the authority: one OCSP.
+    try testing.expectEqual(@as(usize, 3), ocsp);
+    try testing.expectEqual(@as(usize, 1), crl);
+}
+
+test "needed says why there is no chain, and asks nothing of a certificate that is its own anchor" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const root = try identity(.p256, "root", &authority_extensions, null, t - day, t + day);
+    defer root.deinit();
+    const person = try identity(.p256, "person", &with_urls, root, t - day, t + day);
+    defer person.deinit();
+    const stranger = try identity(.p256, "stranger", &authority_extensions, null, t - day, t + day);
+    defer stranger.deinit();
+    // The wrong anchor.
+    const wrong = try openssl.validation.needed(a, requestOf(try person.der(a), &.{try stranger.der(a)}, &.{}, t));
+    try testing.expect(wrong.no_chain.chain == .untrusted);
+    // Not a certificate.
+    const junk = try openssl.validation.needed(a, requestOf("not DER", &.{try root.der(a)}, &.{}, t));
+    try testing.expect(junk.no_chain.chain == .not_checked);
+    // Expired by the time asked.
+    const late = try openssl.validation.needed(a, requestOf(try person.der(a), &.{try root.der(a)}, &.{}, t + 3 * day));
+    try testing.expect(late.no_chain.chain == .untrusted);
+    // A chain of two (signer under anchor): asks about the signer only.
+    const two = (try openssl.validation.needed(a, requestOf(try person.der(a), &.{try root.der(a)}, &.{}, t))).needed;
+    try testing.expectEqual(@as(usize, 2), two.chain.len);
+    for (two.items) |item| try testing.expectEqual(@as(usize, 0), item.certificate);
+}
+
+test "a signature of a document gives the question for its chain, and only when it is intact and has anchors" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pki = try Pki.init(.p256);
+    defer pki.deinit();
+    const root: []const []const u8 = &.{try pki.root.der(a)};
+    var key = try pki.signingKey(a);
+    defer key.deinit();
+    const bytes = try signed(a, try plain(a), &key, .{ .time = now() });
+
+    const doc = try a.create(pdf.Document);
+    doc.* = try pdf.Document.open(a, bytes, .{});
+    const found = try pdf.signature.list(a, doc, try pdf.pages.PageList.build(doc), .{});
+    const report = try verify.check(a, doc, found[0], openssl.verifier());
+    const options: trust.Options = .{ .now = now(), .anchors = root };
+    const request = (try trust.requestFor(a, doc, found[0], report, options)).?;
+    try testing.expectEqualSlices(u8, try pki.leaf.der(a), request.certificate);
+    try testing.expectEqual(trust.Purpose.signer, request.purpose);
+    const answer = try openssl.validation.needed(a, request);
+    try testing.expectEqual(@as(usize, 2), answer.needed.chain.len);
+    try testing.expectEqualSlices(u8, root[0], answer.needed.chain[1]);
+
+    // No anchors: no question.
+    try testing.expectEqual(@as(?trust.Request, null), try trust.requestFor(a, doc, found[0], report, .{ .now = now() }));
+    // A signature that is not intact: no question.
+    const altered = try a.dupe(u8, bytes);
+    altered[20] ^= 1;
+    const doc2 = try a.create(pdf.Document);
+    doc2.* = try pdf.Document.open(a, altered, .{});
+    const found2 = try pdf.signature.list(a, doc2, try pdf.pages.PageList.build(doc2), .{});
+    const report2 = try verify.check(a, doc2, found2[0], openssl.verifier());
+    try testing.expect(report2.integrity != .intact);
+    try testing.expectEqual(@as(?trust.Request, null), try trust.requestFor(a, doc2, found2[0], report2, options));
+    // A report of another signature: no question.
+    const twice = try signed(a, bytes, &key, .{ .time = now() });
+    const doc3 = try a.create(pdf.Document);
+    doc3.* = try pdf.Document.open(a, twice, .{});
+    const both = try pdf.signature.list(a, doc3, try pdf.pages.PageList.build(doc3), .{});
+    try testing.expect(both.len == 2);
+    const other = try verify.check(a, doc3, both[0], openssl.verifier());
+    try testing.expectEqual(@as(?trust.Request, null), try trust.requestFor(a, doc3, both[1], other, options));
+}
+
+test "needed keeps few, short, plain http and https URLs of a certificate, and counts the rest" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const root = try identity(.p256, "root", &authority_extensions, null, t - day, t + day);
+    defer root.deinit();
+    // Exactly these are kept, and the rest counted. The bad ones are: too long, no host, nothing
+    // after the scheme, a space, a byte over 0x7e, a DEL, another scheme. Capitals in the scheme
+    // are fine.
+    var access: std.ArrayList(u8) = .empty;
+    const long = try a.alloc(u8, 2100);
+    @memset(long, 'a');
+    try access.print(a, "OCSP;URI:http://{s}.example/,OCSP;URI:http:///nohost,OCSP;URI:http://,OCSP;URI:http://sp ace.example/,OCSP;URI:http://caf\xc3\xa9.example/,OCSP;URI:http://a\x7fb.example/,OCSP;URI:ftp://x.example/,", .{long});
+    try access.appendSlice(a, "OCSP;URI:HTTP://UPPER.example/,OCSP;URI:HTTPS://CAPS.example/y");
+    const extensions = [_]Extension{
+        .{ c.NID_basic_constraints, "critical,CA:FALSE" },
+        .{ c.NID_key_usage, "critical,digitalSignature" },
+        .{ c.NID_ext_key_usage, "emailProtection" },
+        .{ c.NID_info_access, (try a.dupeSentinel(u8, access.items, 0)).ptr },
+    };
+    const person = try identity(.p256, "person", &extensions, root, t - day, t + day);
+    defer person.deinit();
+    const answer = try openssl.validation.needed(a, requestOf(try person.der(a), &.{try root.der(a)}, &.{}, t));
+    const found = answer.needed;
+    try testing.expectEqual(@as(usize, 2), found.items.len);
+    try testing.expectEqualStrings("HTTP://UPPER.example/", found.items[0].url);
+    try testing.expectEqualStrings("HTTPS://CAPS.example/y", found.items[1].url);
+    try testing.expectEqual(@as(usize, 7), found.left_out);
+
+    // Ten good ones: the first eight are kept.
+    var many: std.ArrayList(u8) = .empty;
+    for (0..10) |i| try many.print(a, "OCSP;URI:http://ocsp{d}.example/x,", .{i});
+    const crowded_extensions = [_]Extension{
+        .{ c.NID_basic_constraints, "critical,CA:FALSE" },
+        .{ c.NID_key_usage, "critical,digitalSignature" },
+        .{ c.NID_ext_key_usage, "emailProtection" },
+        .{ c.NID_info_access, (try a.dupeSentinel(u8, many.items[0 .. many.items.len - 1], 0)).ptr },
+    };
+    const crowded = try identity(.p256, "crowded", &crowded_extensions, root, t - day, t + day);
+    defer crowded.deinit();
+    const eight = (try openssl.validation.needed(a, requestOf(try crowded.der(a), &.{try root.der(a)}, &.{}, t))).needed;
+    try testing.expectEqual(@as(usize, 8), eight.items.len);
+    for (eight.items, 0..) |item, i| try testing.expectEqualStrings(try std.fmt.allocPrint(a, "http://ocsp{d}.example/x", .{i}), item.url);
+    try testing.expectEqual(@as(usize, 2), eight.left_out);
+
+    // Five responders and ten distribution points, and a name that is not a URL: the limit is of
+    // each kind, and a name of another kind is passed over, not counted.
+    var responders: std.ArrayList(u8) = .empty;
+    for (0..5) |i| try responders.print(a, "OCSP;URI:http://ocsp{d}.example/x,", .{i});
+    var points: std.ArrayList(u8) = .empty;
+    for (0..10) |i| try points.print(a, "URI:http://crl{d}.example/x.crl,", .{i});
+    try points.appendSlice(a, "DNS:crl.example");
+    const mixed = [_]Extension{
+        .{ c.NID_basic_constraints, "critical,CA:FALSE" },
+        .{ c.NID_key_usage, "critical,digitalSignature" },
+        .{ c.NID_ext_key_usage, "emailProtection" },
+        .{ c.NID_info_access, (try a.dupeSentinel(u8, responders.items[0 .. responders.items.len - 1], 0)).ptr },
+        .{ c.NID_crl_distribution_points, (try a.dupeSentinel(u8, points.items, 0)).ptr },
+    };
+    const other = try identity(.p256, "other", &mixed, root, t - day, t + day);
+    defer other.deinit();
+    const second = (try openssl.validation.needed(a, requestOf(try other.der(a), &.{try root.der(a)}, &.{}, t))).needed;
+    try testing.expectEqual(@as(usize, 5 + 8), second.items.len);
+    try testing.expectEqual(@as(usize, 2), second.left_out);
+}
