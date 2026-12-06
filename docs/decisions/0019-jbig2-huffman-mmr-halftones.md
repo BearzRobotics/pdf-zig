@@ -151,8 +151,8 @@ by run codes, refinement with its own arithmetic decoder over RSIZE bytes). Writ
 
 **Checked:**
 - **Annex H of T.88 itself**: pages 1 and 2 of its datastream (Huffman dictionaries, a Huffman text
-  region, an MMR generic region) decode to the ITU's reference image **everywhere but the halftone
-  region**, which is step C. This is a test now (the standard's bytes, without the halftone segments).
+  region, an MMR generic region) decode to the ITU's reference image **including the halftone
+  region** since step C. This is a test now (the standard's bytes, the whole of both pages).
 - ITU's conformance data (kept local, not committed; terms unclear): **TT9 and TT10 (generic regions
   by MMR and by arithmetic coding) decode with 0 differing bits.** TT1 is annex H's datastream. **TT2 to
   TT8 do not decode** in pdf-zig, **nor in Poppler or jbig2dec** (which fail in the same places: the
@@ -168,3 +168,27 @@ by run codes, refinement with its own arithmetic decoder over RSIZE bytes). Writ
   every allocation failing; 4000 damaged streams.
 - Each safeguard removed in turn (`test/tools/mutants-huffman.py`): all caught after tests were
   added for 24 that the first run missed; two are equivalent (left as comments with reasons).
+
+## As built: step C, halftones
+
+`jbig2.zig`: pattern dictionaries (type 16; the collective bitmap by MMR or arithmetic coding with the
+first adaptive pixel at `-HDPW`, which is why `Generic.Pixel` is `i16` now) and halftone regions
+(types 20, 22, 23; the gray-scale image of annex C by bit planes from the top, Gray coded; one
+arithmetic decoder and one set of statistics across the planes; MMR planes one after another).
+`ccitt.decodeMmr` reports whether it saw the end-of-block code, and a halftone MMR plane without it
+is `BadData` since the next plane cannot be found. Under MMR the template and skip bits are not read.
+A skipped cell costs no decoding and is 0. A value with no pattern is `BadData`. An intermediate
+halftone region is kept like the other intermediate regions. Costs: pattern pixels and statistics;
+region pixels, cells times planes plus one, statistics, and each drawn pattern.
+
+**Checked:**
+- **Annex H of T.88, pages 1 and 2 in full**: the MMR halftone of page 1 and the arithmetic one of
+  page 2 decode to the ITU's reference images (they are one picture) with 0 differing pixels.
+- Own encoder: dictionaries by every template and by MMR (with and without the end-of-block code),
+  patterns of width 1 to 255, 1 to 300 patterns; grids that are turned, offset, tighter than the
+  patterns, cut by the region, and touching its edges; all five operators and both default pixels;
+  every template with and without skipping; refusals for each rule; exact cost; limits; every
+  allocation failing; 4000 damaged streams.
+- Each safeguard removed in turn (`test/tools/mutants-halftone.py`): all caught after tests were
+  added for the 7 that the first run missed (one of which was a loose cost bound, now exact); two
+  are equivalent (MMR ignores the template and skip bits; left as comments with reasons).

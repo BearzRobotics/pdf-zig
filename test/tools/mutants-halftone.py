@@ -1,0 +1,46 @@
+# Safeguards of decision 0019, step C (halftones in JBIG2).
+# Run: python3 test/tools/mutate.py test/tools/mutants-halftone.py
+J = "src/jbig2.zig"
+C = "src/ccitt.zig"
+M = [
+ ("dictionary flags", J, [("if (flags & 0xF8 != 0 or width == 0 or height == 0) return error.BadData;", "if (width == 0 or height == 0) return error.BadData;")]),
+ ("pattern width", J, [("if (flags & 0xF8 != 0 or width == 0 or height == 0) return error.BadData;", "if (flags & 0xF8 != 0 or height == 0) return error.BadData;")]),
+ ("pattern height", J, [("if (flags & 0xF8 != 0 or width == 0 or height == 0) return error.BadData;", "if (flags & 0xF8 != 0 or width == 0) return error.BadData;")]),
+ ("pattern count", J, [("        if (count > self.limits.max_symbols) return error.TooLarge;\n        const sheet_width", "        const sheet_width")]),
+ ("pattern pixels", J, [("        if (pixels > self.limits.max_pixels) return error.TooLarge;\n        try self.spend(pixels + item_cost);\n        var sheet", "        try self.spend(pixels + item_cost);\n        var sheet")]),
+ ("pattern cost", J, [("        try self.spend(pixels + item_cost);\n        var sheet", "        var sheet")]),
+ ("pattern statistics cost", J, [("            try self.spend(contexts);\n            const states = try self.a.alloc(arith.State, contexts);\n            defer self.a.free(states);\n            @memset(states, 0);\n            var decoder: arith.Decoder = .init(data[at..]);\n            sheet", "            const states = try self.a.alloc(arith.State, contexts);\n            defer self.a.free(states);\n            @memset(states, 0);\n            var decoder: arith.Decoder = .init(data[at..]);\n            sheet")]),
+ ("pattern first pixel", J, [("params.at[0] = .{ .x = -@as(i16, width), .y = 0 };", "params.at[0] = .{ .x = -@as(i16, width) + 1, .y = 0 };")]),
+ ("pattern template", J, [(".template = @truncate(flags >> 1), .typical = false, .at = standardPixels(@truncate(flags >> 1)) };\n            params.at[0]", ".template = 0, .typical = false, .at = standardPixels(0) };\n            params.at[0]")]),
+ ("pattern cut", J, [("sheet.pixels[y * sheet_width + i * width ..][0..width]);", "sheet.pixels[y * sheet_width + (i * width) / 2 ..][0..width]);")]),
+ ("halftone dictionaries", J, [("if (head.page == 0 or head.refers.len != 1) return error.BadData;\n        const patterns", "if (head.page == 0) return error.BadData;\n        const patterns")]),
+ ("halftone page", J, [("if (head.page == 0 or head.refers.len != 1) return error.BadData;\n        const patterns", "if (head.refers.len != 1) return error.BadData;\n        const patterns")]),
+ ("halftone operator", J, [("        if ((flags >> 4) & 7 > 4) return error.BadData;\n", "")]),
+ # Equivalent: the template is only used by the arithmetic planes; under MMR it is not read.
+ # ("halftone mmr template", J, [("const template: u2 = if (mmr) 0 else @truncate(flags >> 1);", "const template: u2 = @truncate(flags >> 1);")]),
+ # Equivalent: the skip mask is only used by the arithmetic planes; under MMR it is built and ignored.
+ # ("halftone mmr skipping", J, [("const skipping = !mmr and flags & 8 != 0;", "const skipping = flags & 8 != 0;")]),
+ ("halftone region pixels", J, [("        const pixels = @as(u64, region.width) * region.height;\n        if (pixels > self.limits.max_pixels) return error.TooLarge;\n        const cells", "        const pixels = @as(u64, region.width) * region.height;\n        const cells")]),
+ ("halftone cells", J, [("        if (cells > self.limits.max_pixels) return error.TooLarge;\n        const planes", "        const planes")]),
+ ("halftone cost", J, [("        try self.spend(pixels + cells * (@as(u64, planes) + 1) + item_cost);\n", "")]),
+ ("halftone statistics cost", J, [("            try self.spend(params.contexts());\n", "")]),
+ ("skip left", J, [("if (x + pattern_width <= 0 or x >= region.width or y + pattern_height <= 0 or y >= region.height)", "if (x + pattern_width < 0 or x >= region.width or y + pattern_height <= 0 or y >= region.height)")]),
+ ("skip right", J, [("if (x + pattern_width <= 0 or x >= region.width or y + pattern_height <= 0 or y >= region.height)", "if (x + pattern_width <= 0 or x > region.width or y + pattern_height <= 0 or y >= region.height)")]),
+ ("skip top", J, [("if (x + pattern_width <= 0 or x >= region.width or y + pattern_height <= 0 or y >= region.height)", "if (x + pattern_width <= 0 or x >= region.width or y + pattern_height < 0 or y >= region.height)")]),
+ ("skip bottom", J, [("if (x + pattern_width <= 0 or x >= region.width or y + pattern_height <= 0 or y >= region.height)", "if (x + pattern_width <= 0 or x >= region.width or y + pattern_height <= 0 or y > region.height)")]),
+ ("end of plane", J, [("                if (!made.ended) return error.BadData;\n", "")]),
+ ("next plane", J, [("rest = rest[made.consumed..];", "rest = rest[0..];")]),
+ ("gray code", J, [("                for (plane.pixels, above.pixels) |*v, w| v.* ^= w;\n", "")]),
+ ("gray weight", J, [("g.* |= @as(u32, v) << @intCast(plane_number);", "g.* |= @as(u32, v) << @intCast(planes - 1 - plane_number);")]),
+ ("gray range", J, [("            if (value >= patterns.list.len) return error.BadData;\n", "            if (value > patterns.list.len) return error.BadData;\n")]),
+ ("grid x", J, [("return (@as(i64, grid_x) + @as(i64, @intCast(mg)) * step_y + @as(i64, @intCast(ng)) * step_x) >> 8;", "return (@as(i64, grid_x) + @as(i64, @intCast(mg)) * (step_y +| step_x) + @as(i64, @intCast(ng)) * step_x) >> 8;")]),
+ ("grid y", J, [("return (@as(i64, grid_y) + @as(i64, @intCast(mg)) * step_x - @as(i64, @intCast(ng)) * step_y) >> 8;", "return (@as(i64, grid_y) + @as(i64, @intCast(mg)) * step_x + @as(i64, @intCast(ng)) * step_y) >> 8;")]),
+ ("grid rounding", J, [("return (@as(i64, grid_x) + @as(i64, @intCast(mg)) * step_y + @as(i64, @intCast(ng)) * step_x) >> 8;", "return @divTrunc(@as(i64, grid_x) + @as(i64, @intCast(mg)) * step_y + @as(i64, @intCast(ng)) * step_x, 256);")]),
+ ("background", J, [("        const background: u1 = @truncate(flags >> 7);\n        // The template", "        const background: u1 = 0;\n        // The template")]),
+ ("operator", J, [("const operator: Operator = @fromBackingInt(@as(u3, @truncate(flags >> 4)));\n        const background", "const operator: Operator = .@\"or\";\n        const background")]),
+ ("skip kept zero", J, [("            if (skip) |mask| if (mask.pixels[y * bitmap.width + x] != 0) continue;\n", "")]),
+ ("fast rows with skip", J, [("if (nominal and y >= 2 and skip == null) {", "if (nominal and y >= 2) {")]),
+ ("end of block seen", C, [("    var ended = false;\n    if (bits.left()", "    var ended = true;\n    if (bits.left()")]),
+ ("intermediate halftone", J, [("Type.intermediate_text, Type.intermediate_generic, Type.intermediate_refinement, Type.intermediate_halftone => {", "Type.intermediate_text, Type.intermediate_generic, Type.intermediate_refinement => {")]),
+ ("dictionary refers", J, [("Type.profiles, Type.pattern_dictionary => return error.BadData,", "Type.profiles => return error.BadData,")]),
+]

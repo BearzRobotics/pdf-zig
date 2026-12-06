@@ -246,7 +246,13 @@ pub const MmrError = error{ BadData, TooLarge, OutOfMemory };
 /// `consumed` is how many bytes of `data` the coding takes: after the last row an end-of-block
 /// code (two end-of-line codes), if there is one, is part of it, and so is the padding up to a
 /// byte. Rows that would take more than `max` bytes are `error.TooLarge`.
-pub const Mmr = struct { pixels: []u8, consumed: usize };
+pub const Mmr = struct {
+    pixels: []u8,
+    consumed: usize,
+    /// Whether the end-of-block code was there: where the byte count is not known (the bitplanes of
+    /// a halftone region), it is the only way to find where the next one starts.
+    ended: bool,
+};
 
 pub fn decodeMmr(a: Allocator, data: []const u8, width: u32, height: u32, max: usize) MmrError!Mmr {
     if (width == 0 or height == 0) return error.BadData;
@@ -269,12 +275,16 @@ pub fn decodeMmr(a: Allocator, data: []const u8, width: u32, height: u32, max: u
         std.mem.swap(std.ArrayList(u32), &ref, &cur);
     }
     // The end-of-block code is there or not (6.2.6); the data goes on after the next byte.
-    if (bits.left() >= 24 and bits.peek(24) == 0x001001) bits.skip(24);
+    var ended = false;
+    if (bits.left() >= 24 and bits.peek(24) == 0x001001) {
+        bits.skip(24);
+        ended = true;
+    }
     bits.alignByte();
     if (bits.pos / 8 > data.len) return error.BadData;
     // `appendRow` makes white 1, the padding bits too: turned over, they are 0.
     for (out.items) |*byte| byte.* = ~byte.*;
-    return .{ .pixels = try out.toOwnedSlice(a), .consumed = bits.pos / 8 };
+    return .{ .pixels = try out.toOwnedSlice(a), .consumed = bits.pos / 8, .ended = ended };
 }
 
 /// Appends a row from its change positions: white from 0, black from the first

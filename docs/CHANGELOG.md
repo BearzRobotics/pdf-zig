@@ -15,7 +15,11 @@
   new.
 - **Huffman coding** decodes (step B): symbol dictionaries, text regions and custom code tables
   (segment type 53), with the standard tables B.1 to B.15. Checked against annex H of T.88 and
-  ITU's conformance data TT9 and TT10. Halftones are still unsupported.
+  ITU's conformance data TT9 and TT10.
+- **Halftones** decode (step C): pattern dictionaries (type 16) and halftone regions (types 20, 22,
+  23), by arithmetic coding or MMR, with skipping and all combination operators. Annex H of T.88 now
+  decodes to the ITU's reference images in full. Colour and the other reserved segment types are still
+  unsupported.
 
 ### Changed
 

@@ -529,10 +529,10 @@ test "what is damaged is refused, and what is not built is said to be unsupporte
         .{ &.{ page, try segment(a, 1, 38, 1, "", try genericData(a, 8, 8, .{}, 0, &.{ .{ 0, 0 }, .{ -3, -1 }, .{ 2, -2 }, .{ -2, -2 } }, coded)) }, error.BadData },
         .{ &.{ page, try segment(a, 1, 38, 1, "", try genericData(a, 8, 8, .{}, 0, &.{ .{ 3, -1 }, .{ 1, 0 }, .{ 2, -2 }, .{ -2, -2 } }, coded)) }, error.BadData },
         .{ &.{ page, try segment(a, 1, 38, 1, "", try genericData(a, 8, 8, .{}, 6, &.{.{ -1, 1 }}, coded)) }, error.BadData },
-        // Not built: other regions, dictionaries, tables, colour, and what is
-        // reserved.
-        .{ &.{ page, try segment(a, 1, 20, 1, "", good) }, error.Unsupported },
-        .{ &.{ page, try segment(a, 1, 16, 1, "", good) }, error.Unsupported },
+        // Halftones are built (decision 0019, step C): these are not what they must be.
+        .{ &.{ page, try segment(a, 1, 20, 1, "", good) }, error.BadData },
+        .{ &.{ page, try segment(a, 1, 16, 1, "", good) }, error.BadData },
+        // Not built: colour, and what is reserved.
         // A code table is built (decision 0019), and "x" is not one.
         .{ &.{ page, try segment(a, 1, 53, 1, "", "x") }, error.BadData },
         .{ &.{ page, try segment(a, 1, 54, 1, "", "x") }, error.Unsupported },
@@ -2475,11 +2475,10 @@ test "Huffman symbol dictionaries: tables that the segment sends" {
     try dictionaryCase(a, .{ .dh = 3, .dw = 3 }, &classes, &all, &.{ own_dh, own_dw });
 }
 
-// ---- pages 1 and 2 of the datastream in annex H: Huffman symbols and text, and MMR ----------
+// ---- pages 1 and 2 of the datastream in annex H: Huffman symbols and text, MMR and halftones ----
 
-/// The datastream of H.2 (T.88, annex H), the global dictionary and the segments of each of the first
-/// two pages **without their halftone regions** (a pattern dictionary and a halftone region, which
-/// pdf-zig does not read until step C of decision 0019).
+/// The datastream of H.2 (T.88, annex H): the global dictionary, and the segments of each of the
+/// first two pages.
 const annex_h_huffman_globals = "\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x18\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\xe9\xcb\xf4" ++
     "\x00\x26\xaf\x04\xbf\xf0\x78\x2f\xe0\x00\x40";
 const annex_h_page_1 = "\x00\x00\x00\x01\x30\x00\x01\x00\x00\x00\x13\x00\x00\x00\x40\x00\x00\x00\x38\x00\x00\x00\x00\x00" ++
@@ -2489,16 +2488,26 @@ const annex_h_page_1 = "\x00\x00\x00\x01\x30\x00\x01\x00\x00\x00\x13\x00\x00\x00
     "\x00\x01\x00\x0c\x09\x00\x10\x00\x00\x00\x05\x01\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" ++
     "\x00\x00\x00\x00\x0c\x40\x07\x08\x70\x41\xd0\x00\x00\x00\x04\x27\x00\x01\x00\x00\x00\x2c\x00\x00" ++
     "\x00\x36\x00\x00\x00\x2c\x00\x00\x00\x04\x00\x00\x00\x0b\x00\x01\x26\xa0\x71\xce\xa7\xff\xff\xff" ++
-    "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xf8\xf0\x00\x00\x00\x07\x31\x00" ++
-    "\x01\x00\x00\x00\x00";
+    "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xf8\xf0\x00\x00\x00\x05\x10\x01" ++
+    "\x01\x00\x00\x00\x2d\x01\x04\x04\x00\x00\x00\x0f\x20\xd1\x84\x61\x18\x45\xf2\xf9\x7c\x8f\x11\xc3" ++
+    "\x9e\x45\xf2\xf9\x7d\x42\x85\x0a\xaa\x84\x62\x2f\xee\xec\x44\x62\x22\x35\x2a\x0a\x83\xb9\xdc\xee" ++
+    "\x77\x80\x00\x00\x00\x06\x17\x20\x05\x01\x00\x00\x00\x57\x00\x00\x00\x20\x00\x00\x00\x24\x00\x00" ++
+    "\x00\x10\x00\x00\x00\x0f\x00\x01\x00\x00\x00\x08\x00\x00\x00\x09\x00\x00\x00\x00\x00\x00\x00\x00" ++
+    "\x04\x00\x00\x00\xaa\xaa\xaa\xaa\x80\x08\x00\x80\x36\xd5\x55\x6b\x5a\xd4\x00\x40\x04\x2e\xe9\x52" ++
+    "\xd2\xd2\xd2\x8a\xa5\x4a\x00\x20\x02\x23\xe0\x95\x24\xb4\x92\x8a\x4a\x92\x54\x92\xd2\x4a\x29\x2a" ++
+    "\x49\x40\x04\x00\x40\x00\x00\x00\x07\x31\x00\x01\x00\x00\x00\x00";
 const annex_h_page_2 = "\x00\x00\x00\x08\x30\x00\x02\x00\x00\x00\x13\x00\x00\x00\x40\x00\x00\x00\x38\x00\x00\x00\x00\x00" ++
     "\x00\x00\x00\x01\x00\x00\x00\x00\x00\x09\x00\x01\x02\x00\x00\x00\x1b\x08\x00\x02\xff\x00\x00\x00" ++
     "\x02\x00\x00\x00\x02\x4f\xe7\x8c\x20\x0e\x1d\xc7\xcf\x01\x11\xc4\xb2\x6f\xff\xac\x00\x00\x00\x0a" ++
     "\x07\x40\x00\x09\x02\x00\x00\x00\x1f\x00\x00\x00\x25\x00\x00\x00\x08\x00\x00\x00\x04\x00\x00\x00" ++
     "\x01\x00\x0c\x08\x00\x00\x00\x05\x8d\x6e\x5a\x12\x40\x85\xff\xac\x00\x00\x00\x0b\x27\x00\x02\x00" ++
     "\x00\x00\x23\x00\x00\x00\x36\x00\x00\x00\x2c\x00\x00\x00\x04\x00\x00\x00\x0b\x00\x08\x03\xff\xfd" ++
-    "\xff\x02\xfe\xfe\xfe\x04\xee\xed\x87\xfb\xcb\x2b\xff\xac\x00\x00\x00\x0e\x31\x00\x02\x00\x00\x00" ++
-    "\x00";
+    "\xff\x02\xfe\xfe\xfe\x04\xee\xed\x87\xfb\xcb\x2b\xff\xac\x00\x00\x00\x0c\x10\x01\x02\x00\x00\x00" ++
+    "\x1c\x06\x04\x04\x00\x00\x00\x0f\x90\x71\x6b\x6d\x99\xa7\xaa\x49\x7d\xf2\xe5\x48\x1f\xdc\x68\xbc" ++
+    "\x6e\x40\xbb\xff\xac\x00\x00\x00\x0d\x17\x20\x0c\x02\x00\x00\x00\x3e\x00\x00\x00\x20\x00\x00\x00" ++
+    "\x24\x00\x00\x00\x10\x00\x00\x00\x0f\x00\x02\x00\x00\x00\x08\x00\x00\x00\x09\x00\x00\x00\x00\x00" ++
+    "\x00\x00\x00\x04\x00\x00\x00\x87\xcb\x82\x1e\x66\xa4\x14\xeb\x3c\x4a\x15\xfa\xcc\xd6\xf3\xb1\x6f" ++
+    "\x4c\xed\xbf\xa7\xbf\xff\xac\x00\x00\x00\x0e\x31\x00\x02\x00\x00\x00\x00";
 const annex_h_picture_1 = [56][]const u8{
     "................................................................",
     ".....####....####...####....####....####........................",
@@ -2515,42 +2524,42 @@ const annex_h_picture_1 = [56][]const u8{
     "....######################################################......",
     "....##..................................................##......",
     "....##..................................................##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
+    "....##................................#...#...#.........##......",
+    "....##................#..##..##..##..##.###.###.........##......",
+    "....##........................#..##..##..##..##.........##......",
+    "....##.......................................#..........##......",
+    "....##............................#...#...#...#.........##......",
+    "....##............#..##..##..##..##.###.###.###.........##......",
+    "....##....................#..##..##..##..##..###........##......",
+    "....##...................................#...#..........##......",
+    "....##........................#...#...#...#..##.........##......",
+    "....##...........##..##..##..##.###.###.###.###.........##......",
+    "....##................#..##..##..##..##..#######........##......",
+    "....##...............................#...#...#..........##......",
+    "....##....................#...#...#...#..##..##.........##......",
+    "....##...........##..##..##.###.###.###.###.###.........##......",
+    "....##............#..##..##..##..##..###########........##......",
+    "....##...........................#...#...#...##.........##......",
+    "....##................#...#...#...#..##..##..##.........##......",
+    "....##...........##..##.###.###.###.###.###.####........##......",
+    "....##...........##..##..##..##..###############........##......",
+    "....##.......................#...#...#...##..##.........##......",
+    "....##............#...#...#...#..##..##..##.###.........##......",
+    "....##...........##.###.###.###.###.###.########........##......",
+    "....##...........##..##..##..###################........##......",
+    "....##...................#...#...#...##..##..##.........##......",
+    "....##............#...#...#..##..##..##.###.####........##......",
+    "....##..........###.###.###.###.###.############........##......",
+    "....##...........##..##..#######################........##......",
+    "....##...............#...#...#...##..##..##..##.........##......",
+    "....##............#...#..##..##..##.###.########........##......",
+    "....##..........###.###.###.###.################........##......",
+    "....##...........##..###########################........##......",
+    "....##...........#...#...#...##..##..##..##..###........##......",
+    "....##............#..##..##..##.###.############........##......",
+    "....##..........###.###.###.####################........##......",
+    "....##...........###############################........##......",
+    "....##...........#...#...##..##..##..##..#######........##......",
     "....##..................................................##......",
     "....##..................................................##......",
     "....######################################################......",
@@ -2573,42 +2582,42 @@ const annex_h_picture_2 = [56][]const u8{
     "....######################################################......",
     "....##..................................................##......",
     "....##..................................................##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
-    "....##..........????????????????????????????????........##......",
+    "....##................................#...#...#.........##......",
+    "....##................#..##..##..##..##.###.###.........##......",
+    "....##........................#..##..##..##..##.........##......",
+    "....##.......................................#..........##......",
+    "....##............................#...#...#...#.........##......",
+    "....##............#..##..##..##..##.###.###.###.........##......",
+    "....##....................#..##..##..##..##..###........##......",
+    "....##...................................#...#..........##......",
+    "....##........................#...#...#...#..##.........##......",
+    "....##...........##..##..##..##.###.###.###.###.........##......",
+    "....##................#..##..##..##..##..#######........##......",
+    "....##...............................#...#...#..........##......",
+    "....##....................#...#...#...#..##..##.........##......",
+    "....##...........##..##..##.###.###.###.###.###.........##......",
+    "....##............#..##..##..##..##..###########........##......",
+    "....##...........................#...#...#...##.........##......",
+    "....##................#...#...#...#..##..##..##.........##......",
+    "....##...........##..##.###.###.###.###.###.####........##......",
+    "....##...........##..##..##..##..###############........##......",
+    "....##.......................#...#...#...##..##.........##......",
+    "....##............#...#...#...#..##..##..##.###.........##......",
+    "....##...........##.###.###.###.###.###.########........##......",
+    "....##...........##..##..##..###################........##......",
+    "....##...................#...#...#...##..##..##.........##......",
+    "....##............#...#...#..##..##..##.###.####........##......",
+    "....##..........###.###.###.###.###.############........##......",
+    "....##...........##..##..#######################........##......",
+    "....##...............#...#...#...##..##..##..##.........##......",
+    "....##............#...#..##..##..##.###.########........##......",
+    "....##..........###.###.###.###.################........##......",
+    "....##...........##..###########################........##......",
+    "....##...........#...#...#...##..##..##..##..###........##......",
+    "....##............#..##..##..##.###.############........##......",
+    "....##..........###.###.###.####################........##......",
+    "....##...........###############################........##......",
+    "....##...........#...#...##..##..##..##..#######........##......",
     "....##..................................................##......",
     "....##..................................................##......",
     "....######################################################......",
@@ -2616,14 +2625,12 @@ const annex_h_picture_2 = [56][]const u8{
     "................................................................",
 };
 
-test "pages 1 and 2 of the datastream in annex H: Huffman symbols and text, and MMR" {
+test "pages 1 and 2 of the datastream in annex H: Huffman symbols and text, MMR, and halftones" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    // What the standard shows, but for the halftone region at x 16 to 47, y 15 to 50.
     inline for (.{ .{ annex_h_page_1, annex_h_picture_1 }, .{ annex_h_page_2, annex_h_picture_2 } }) |page| {
         const got = try jbig2.decode(arena.allocator(), annex_h_huffman_globals, page[0], 64, 56, .{});
         for (page[1], 0..) |expected, y| for (expected, 0..) |c, x| {
-            if (c == '?') continue;
             const bit = got[y * 8 + x / 8] >> @intCast(7 - x % 8) & 1;
             try testing.expectEqual(@as(u1, if (c == '#') 1 else 0), @as(u1, @truncate(bit)));
         };
@@ -2885,5 +2892,433 @@ test "changed Huffman streams are decoded or refused, without harm" {
         }
         const length = if (r.uintLessThan(u8, 4) == 0) r.uintLessThan(usize, data.len) else data.len;
         _ = jbig2.decode(work.allocator(), "", data[0..length], 80, 56, limits) catch {};
+    }
+}
+
+// ---- halftones: pattern dictionaries and halftone regions (decision 0019, step C) -----------
+
+/// Adds the bits of `picture` in the generic coding of `template`, where the first adaptive pixel
+/// may be elsewhere than table 5 puts it, and pixels that `skip` marks are not coded.
+fn putGenericWith(e: *Encoder, states: []arith.State, picture: Picture, template: u2, first: ?[2]i64, skip: ?Picture) !void {
+    for (0..picture.height) |y| for (0..picture.width) |x| {
+        if (skip) |mask| if (mask.get(@intCast(x), @intCast(y)) == 1) {
+            try testing.expectEqual(@as(u8, 0), picture.pixels[y * picture.width + x]);
+            continue;
+        };
+        var context: u16 = 0;
+        for (layouts[template]) |spot| {
+            const offset: [2]i64 = switch (spot) {
+                .fixed => |o| .{ o[0], o[1] },
+                .adaptive => |i| if (i == 0 and first != null) first.? else .{ nominal[template][i][0], nominal[template][i][1] },
+            };
+            context = (context << 1) | picture.get(@as(i64, @intCast(x)) + offset[0], @as(i64, @intCast(y)) + offset[1]);
+        }
+        try e.encode(&states[context], picture.get(@intCast(x), @intCast(y)));
+    };
+}
+
+const DictionaryKind = union(enum) { arithmetic: u2, mmr, mmr_without_end };
+
+/// The data of a pattern dictionary segment of `patterns`, which are all of one size.
+fn patternData(a: Allocator, kind: DictionaryKind, patterns: []const Picture) ![]const u8 {
+    const width = patterns[0].width;
+    const height = patterns[0].height;
+    const sheet: Picture = .{ .width = @intCast(width * patterns.len), .height = height, .pixels = try a.alloc(u8, width * patterns.len * height) };
+    for (patterns, 0..) |one, i| for (0..height) |y| @memcpy(sheet.pixels[y * sheet.width + i * width ..][0..width], one.pixels[y * width ..][0..width]);
+    var out: std.ArrayList(u8) = .empty;
+    const flags: u8 = switch (kind) {
+        .arithmetic => |template| @as(u8, template) << 1,
+        else => 1,
+    };
+    try out.appendSlice(a, &.{ flags, @intCast(width), @intCast(height) });
+    try int(a, &out, u32, @intCast(patterns.len - 1));
+    switch (kind) {
+        .arithmetic => |template| {
+            var e = try Encoder.init(a);
+            const states = try a.alloc(arith.State, 1 << 16);
+            @memset(states, 0);
+            try putGenericWith(&e, states, sheet, template, .{ -@as(i64, width), 0 }, null);
+            try out.appendSlice(a, try e.finish());
+        },
+        .mmr => try out.appendSlice(a, try mmr(a, sheet, true)),
+        .mmr_without_end => try out.appendSlice(a, try mmr(a, sheet, false)),
+    }
+    return out.items;
+}
+
+const Halftone = struct {
+    /// The region.
+    width: u32,
+    height: u32,
+    place: Place = .{},
+    mmr: bool = false,
+    template: u2 = 0,
+    skip: bool = false,
+    operator: u3 = 0,
+    background: u1 = 0,
+    grid_width: u32,
+    grid_height: u32,
+    x: i32 = 0,
+    y: i32 = 0,
+    step_x: u16,
+    step_y: u16 = 0,
+    /// Bit planes whose MMR coding lacks the end-of-block code.
+    mmr_without_end: bool = false,
+};
+
+fn planesFor(count: usize) u8 {
+    var n: u8 = 0;
+    while ((@as(usize, 1) << @intCast(n)) < count) n += 1;
+    return n;
+}
+
+fn cellAt(h: Halftone, ng: usize, mg: usize) [2]i64 {
+    const g: i64 = @intCast(ng);
+    const m: i64 = @intCast(mg);
+    return .{
+        (@as(i64, h.x) + m * h.step_y + g * h.step_x) >> 8,
+        (@as(i64, h.y) + m * h.step_x - g * h.step_y) >> 8,
+    };
+}
+
+/// The data of a halftone region segment with the gray values `gray` (row by row), and what it
+/// must draw. A skipped cell has the value 0, which `gray` is changed to say.
+fn halftoneData(a: Allocator, h: Halftone, patterns: []const Picture, gray: []u32, expected: *Picture) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for ([_]u32{ h.width, h.height, h.place.x, h.place.y }) |v| try int(a, &out, u32, v);
+    try out.append(a, h.place.operator);
+    const flags: u8 = @as(u8, @intFromBool(h.mmr)) | @as(u8, h.template) << 1 | @as(u8, @intFromBool(h.skip)) << 3 | @as(u8, h.operator) << 4 | @as(u8, h.background) << 7;
+    try out.append(a, flags);
+    for ([_]u32{ h.grid_width, h.grid_height }) |v| try int(a, &out, u32, v);
+    for ([_]i32{ h.x, h.y }) |v| try int(a, &out, i32, v);
+    for ([_]u16{ h.step_x, h.step_y }) |v| try int(a, &out, u16, v);
+
+    const pw: i64 = patterns[0].width;
+    const ph: i64 = patterns[0].height;
+    const mask: Picture = .{ .width = h.grid_width, .height = h.grid_height, .pixels = try a.alloc(u8, @as(usize, h.grid_width) * h.grid_height) };
+    @memset(mask.pixels, 0);
+    for (0..h.grid_height) |mg| for (0..h.grid_width) |ng| {
+        const at = cellAt(h, ng, mg);
+        if (h.skip and (at[0] + pw <= 0 or at[0] >= h.width or at[1] + ph <= 0 or at[1] >= h.height)) {
+            mask.pixels[mg * h.grid_width + ng] = 1;
+            gray[mg * h.grid_width + ng] = 0;
+        }
+    };
+    const planes = planesFor(patterns.len);
+    var e = try Encoder.init(a);
+    const states = try a.alloc(arith.State, 1 << 16);
+    @memset(states, 0);
+    var j: u8 = planes;
+    while (j > 0) {
+        j -= 1;
+        const plane: Picture = .{ .width = h.grid_width, .height = h.grid_height, .pixels = try a.alloc(u8, gray.len) };
+        for (plane.pixels, gray) |*p, g| p.* = @intCast(((g >> @intCast(j)) ^ (if (j + 1 < planes) g >> @intCast(j + 1) else 0)) & 1);
+        if (h.mmr) {
+            try out.appendSlice(a, try mmr(a, plane, !h.mmr_without_end));
+        } else {
+            try putGenericWith(&e, states, plane, h.template, null, if (h.skip) mask else null);
+        }
+    }
+    if (!h.mmr) try out.appendSlice(a, try e.finish());
+
+    // What it draws, as 6.6.5.2 says.
+    expected.* = .{ .width = h.width, .height = h.height, .pixels = try a.alloc(u8, @as(usize, h.width) * h.height) };
+    @memset(expected.pixels, h.background);
+    for (0..h.grid_height) |mg| for (0..h.grid_width) |ng| {
+        const at = cellAt(h, ng, mg);
+        const pattern = patterns[gray[mg * h.grid_width + ng]];
+        for (0..pattern.height) |y| for (0..pattern.width) |x| {
+            const px = at[0] + @as(i64, @intCast(x));
+            const py = at[1] + @as(i64, @intCast(y));
+            if (px < 0 or py < 0 or px >= h.width or py >= h.height) continue;
+            const here = &expected.pixels[@intCast(py * h.width + px)];
+            const over = pattern.pixels[y * pattern.width + x];
+            here.* = switch (h.operator) {
+                0 => here.* | over,
+                1 => here.* & over,
+                2 => here.* ^ over,
+                3 => 1 ^ here.* ^ over,
+                else => over,
+            };
+        };
+    };
+    return out.items;
+}
+
+fn expectHalftone(a: Allocator, kind: DictionaryKind, patterns: []const Picture, h: Halftone, gray: []u32) !void {
+    var expected: Picture = undefined;
+    const data = try halftoneData(a, h, patterns, gray, &expected);
+    const bytes = try stream(a, &.{
+        try pageInfo(a, h.width, h.height, 0),
+        try segment(a, 1, 16, 1, "", try patternData(a, kind, patterns)),
+        try segment(a, 2, 23, 1, &.{1}, data),
+    });
+    try expectImage(a, bytes, expected);
+}
+
+test "pattern dictionaries of every kind and size give the patterns that were coded" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sizes = [_][3]u32{ .{ 4, 4, 16 }, .{ 130, 3, 3 }, .{ 255, 2, 2 }, .{ 1, 1, 2 }, .{ 7, 5, 1 }, .{ 9, 2, 5 } };
+    const kinds = [_]DictionaryKind{ .{ .arithmetic = 0 }, .{ .arithmetic = 1 }, .{ .arithmetic = 2 }, .{ .arithmetic = 3 }, .mmr, .mmr_without_end };
+    for (sizes, 0..) |size, n| for (kinds) |kind| {
+        const patterns = try a.alloc(Picture, size[2]);
+        for (patterns, 0..) |*p, i| p.* = try shape(a, size[0], size[1], @intCast(n * 100 + i));
+        const gray = try a.alloc(u32, size[2]);
+        for (gray, 0..) |*g, i| g.* = @intCast(i);
+        try expectHalftone(a, kind, patterns, .{
+            .width = size[0] * size[2],
+            .height = size[1],
+            .grid_width = size[2],
+            .grid_height = 1,
+            .step_x = @intCast(size[0] * 256),
+        }, gray);
+    };
+}
+
+fn randomGray(a: Allocator, count: usize, patterns: usize, seed: u64) ![]u32 {
+    var random = std.Random.DefaultPrng.init(seed);
+    const gray = try a.alloc(u32, count);
+    for (gray) |*g| g.* = random.random().uintLessThan(u32, @intCast(patterns));
+    return gray;
+}
+
+test "halftone regions: grids that are turned, offset, tighter than the patterns, and cut by the region" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Five patterns: three planes, of which the values reach only 4.
+    var patterns: [5]Picture = undefined;
+    for (&patterns, 0..) |*p, i| p.* = try shape(a, 6, 5, @intCast(70 + i));
+    const grids = [_]Halftone{
+        .{ .width = 50, .height = 36, .grid_width = 8, .grid_height = 7, .step_x = 6 * 256 },
+        .{ .width = 50, .height = 36, .grid_width = 8, .grid_height = 7, .step_x = 4 * 256 },
+        .{ .width = 50, .height = 36, .grid_width = 9, .grid_height = 8, .step_x = 1500, .step_y = 300, .x = 256 * 3, .y = 700 },
+        .{ .width = 30, .height = 22, .grid_width = 9, .grid_height = 8, .step_x = 1300, .step_y = 450, .x = -700, .y = 5000 },
+        .{ .width = 17, .height = 11, .grid_width = 12, .grid_height = 12, .step_x = 6 * 256, .x = -256 * 8, .y = -256 * 7 },
+        .{ .width = 40, .height = 30, .grid_width = 20, .grid_height = 20, .step_x = 0x00FF, .step_y = 0xFFFF / 3 },
+        // Cells that just touch the region: one pattern ends at its left edge, one starts at its right.
+        .{ .width = 12, .height = 12, .grid_width = 5, .grid_height = 5, .step_x = 6 * 256, .x = -6 * 256 },
+    };
+    var seed: u64 = 1;
+    for (grids) |grid| {
+        for (0..5) |operator| {
+            for ([_]u1{ 0, 1 }) |background| {
+                var g = grid;
+                g.operator = @intCast(operator);
+                g.background = background;
+                seed += 1;
+                const gray = try randomGray(a, grid.grid_width * grid.grid_height, 5, seed);
+                try expectHalftone(a, .{ .arithmetic = 0 }, &patterns, g, gray);
+            }
+        }
+        // The templates, with skipping and without, and MMR.
+        for (0..4) |template| for ([_]bool{ false, true }) |skipping| {
+            var g = grid;
+            g.template = @intCast(template);
+            g.skip = skipping;
+            seed += 1;
+            const gray = try randomGray(a, grid.grid_width * grid.grid_height, 5, seed);
+            try expectHalftone(a, .{ .arithmetic = @intCast(template) }, &patterns, g, gray);
+        };
+        var g = grid;
+        g.mmr = true;
+        seed += 1;
+        try expectHalftone(a, .mmr, &patterns, g, try randomGray(a, grid.grid_width * grid.grid_height, 5, seed));
+    }
+}
+
+test "halftone regions: one pattern needs no planes, and many patterns many" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]usize{ 1, 2, 3, 4, 17, 64, 300 }) |count| {
+        const patterns = try a.alloc(Picture, count);
+        for (patterns, 0..) |*p, i| p.* = try shape(a, 3, 3, @intCast(900 + i));
+        for ([_]bool{ false, true }) |as_mmr| {
+            const gray = try randomGray(a, 12 * 9, count, count);
+            try expectHalftone(a, .{ .arithmetic = 0 }, patterns, .{ .width = 36, .height = 27, .grid_width = 12, .grid_height = 9, .step_x = 3 * 256, .mmr = as_mmr }, gray);
+        }
+    }
+}
+
+/// The segments of a page with the patterns as a dictionary, and a halftone region from `data`.
+fn halftoneParts(a: Allocator, dictionary: []const u8, data: []const u8, width: u32, height: u32) ![]const []const u8 {
+    return a.dupe([]const u8, &.{
+        try pageInfo(a, width, height, 0),
+        try segment(a, 1, 16, 1, "", dictionary),
+        try segment(a, 2, 23, 1, &.{1}, data),
+    });
+}
+
+test "pattern dictionaries and halftone regions that break the rules are refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var patterns: [4]Picture = undefined;
+    for (&patterns, 0..) |*p, i| p.* = try shape(a, 4, 4, @intCast(40 + i));
+    const dictionary = try patternData(a, .{ .arithmetic = 0 }, &patterns);
+    const mmr_dictionary = try patternData(a, .mmr, &patterns);
+    const h: Halftone = .{ .width = 16, .height = 8, .grid_width = 4, .grid_height = 2, .step_x = 1024 };
+    var expected: Picture = undefined;
+    const gray = try randomGray(a, 8, 4, 5);
+    const data = try halftoneData(a, h, &patterns, gray, &expected);
+    // As it is: it decodes.
+    try expectImage(a, try stream(a, try halftoneParts(a, dictionary, data, 16, 8)), expected);
+
+    // Pattern dictionaries: reserved flags, a pattern of no size, and cut data.
+    for ([_]struct { usize, u8 }{ .{ 0, 0x08 }, .{ 0, 0x80 }, .{ 1, 0 }, .{ 2, 0 } }) |case| {
+        const bad = try a.dupe(u8, dictionary);
+        if (case[1] == 0) bad[case[0]] = 0 else bad[case[0]] |= case[1];
+        try refuses(a, try halftoneParts(a, bad, data, 16, 8), 16, 8, error.BadData);
+    }
+    try refuses(a, try halftoneParts(a, dictionary[0..6], data, 16, 8), 16, 8, error.BadData);
+    try refuses(a, try halftoneParts(a, mmr_dictionary[0 .. 7 + (mmr_dictionary.len - 7) / 2], data, 16, 8), 16, 8, error.BadData);
+    // A dictionary that refers to another segment.
+    try refuses(a, &.{ try pageInfo(a, 16, 8, 0), try segment(a, 1, 16, 1, "", dictionary), try segment(a, 2, 16, 1, &.{1}, dictionary) }, 16, 8, error.BadData);
+
+    // Halftone regions: reserved operators, cut headers, the wrong number of dictionaries or a
+    // segment that is none, and a segment of no page.
+    for ([_]u8{ 5, 6, 7 }) |op| {
+        const bad = try a.dupe(u8, data);
+        bad[17] = (bad[17] & 0x8F) | op << 4;
+        try refuses(a, try halftoneParts(a, dictionary, bad, 16, 8), 16, 8, error.BadData);
+    }
+    try refuses(a, try halftoneParts(a, dictionary, data[0..30], 16, 8), 16, 8, error.BadData);
+    try refuses(a, &.{ try pageInfo(a, 16, 8, 0), try segment(a, 1, 16, 1, "", dictionary), try segment(a, 2, 23, 1, "", data) }, 16, 8, error.BadData);
+    try refuses(a, &.{ try pageInfo(a, 16, 8, 0), try segment(a, 1, 16, 1, "", dictionary), try segment(a, 2, 16, 1, "", dictionary), try segment(a, 3, 23, 1, &.{ 1, 2 }, data) }, 16, 8, error.BadData);
+    try refuses(a, &.{ try pageInfo(a, 16, 8, 0), try segment(a, 1, 23, 1, &.{0}, data) }, 16, 8, error.BadData);
+    try refuses(a, &.{ try pageInfo(a, 16, 8, 0), try segment(a, 1, 16, 0, "", dictionary), try segment(a, 2, 23, 0, &.{1}, data) }, 16, 8, error.BadData);
+
+    // A value that no pattern has: three patterns, and the value 3.
+    const three = try patternData(a, .{ .arithmetic = 0 }, patterns[0..3]);
+    var wild = try a.dupe(u32, &.{ 0, 1, 2, 3, 0, 1, 2, 3 });
+    const wild_data = try halftoneData(a, h, &patterns, wild[0..], &expected);
+    try refuses(a, try halftoneParts(a, three, wild_data, 16, 8), 16, 8, error.BadData);
+
+    // MMR planes without their end-of-block codes cannot be told apart.
+    var many = h;
+    many.mmr = true;
+    many.mmr_without_end = true;
+    wild = try a.dupe(u32, &.{ 0, 1, 2, 3, 0, 1, 2, 3 });
+    try refuses(a, try halftoneParts(a, dictionary, try halftoneData(a, many, &patterns, wild[0..], &expected), 16, 8), 16, 8, error.BadData);
+
+    // Under MMR the template and skipping bits are not read.
+    many.mmr_without_end = false;
+    wild = try a.dupe(u32, &.{ 0, 1, 2, 3, 0, 1, 2, 3 });
+    const kept = try a.dupe(u8, try halftoneData(a, many, &patterns, wild[0..], &expected));
+    kept[17] |= 0x0E;
+    try expectImage(a, try stream(a, try halftoneParts(a, dictionary, kept, 16, 8)), expected);
+}
+
+test "halftones are paid for, and cut at the limits" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var patterns: [4]Picture = undefined;
+    for (&patterns, 0..) |*p, i| p.* = try shape(a, 4, 4, @intCast(40 + i));
+    const dictionary = try patternData(a, .{ .arithmetic = 0 }, &patterns);
+    const h: Halftone = .{ .width = 16, .height = 8, .grid_width = 4, .grid_height = 2, .step_x = 1024 };
+    var expected: Picture = undefined;
+    const data = try halftoneData(a, h, &patterns, try randomGray(a, 8, 4, 5), &expected);
+    const page = try pageInfo(a, 16, 8, 0);
+    const base = try leastWork(a, try stream(a, &.{page}), 16, 8);
+    const with_dictionary = try leastWork(a, try stream(a, &.{ page, try segment(a, 1, 16, 1, "", dictionary) }), 16, 8);
+    // The collective bitmap (16 by 4, four patterns) and the statistics of the template.
+    try testing.expect(with_dictionary >= base + 16 * 4 + (1 << 16));
+    const with_region = try leastWork(a, try stream(a, try halftoneParts(a, dictionary, data, 16, 8)), 16, 8);
+    // The region, and two planes of 8 cells and the cells themselves, with their statistics.
+    try testing.expect(with_region >= with_dictionary + 16 * 8 + 8 * 3 + (1 << 16));
+    // Exactly: the region and its cells (3 per cell: two planes and the value), their statistics,
+    // the drawing of the region on the page, and the item; the patterns, which fall outside the
+    // region, are not drawn.
+    var away = h;
+    away.x = -256 * 100;
+    away.y = -256 * 100;
+    const data_away = try halftoneData(a, away, &patterns, try randomGray(a, 8, 4, 5), &expected);
+    const outside = try leastWork(a, try stream(a, try halftoneParts(a, dictionary, data_away, 16, 8)), 16, 8);
+    try testing.expectEqual(with_dictionary + 16 * 8 + 8 * 3 + 16 + (1 << 16) + 16 * 8, outside);
+    // A dictionary alone is cut by the pixels it may have.
+    // The page is smaller than the dictionary's 64 pixels, so that only the dictionary is cut.
+    const only = try stream(a, &.{ try pageInfo(a, 4, 4, 0), try segment(a, 1, 16, 1, "", dictionary) });
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", only, 4, 4, .{ .max_pixels = 63 }));
+    _ = try jbig2.decode(a, "", only, 4, 4, .{ .max_pixels = 64 });
+
+    // Too many patterns, too large a collective bitmap, a region or a grid too large.
+    const parts = try halftoneParts(a, dictionary, data, 16, 8);
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", try stream(a, parts), 16, 8, .{ .max_symbols = 3 }));
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", try stream(a, parts), 16, 8, .{ .max_pixels = 100 }));
+    const big_region = try a.dupe(u8, data);
+    std.mem.writeInt(u32, big_region[0..4], 60, .big);
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", try stream(a, try halftoneParts(a, dictionary, big_region, 16, 8)), 16, 8, .{ .max_pixels = 128 }));
+    const big_grid = try a.dupe(u8, data);
+    std.mem.writeInt(u32, big_grid[18..22], 200, .big);
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", try stream(a, try halftoneParts(a, dictionary, big_grid, 16, 8)), 16, 8, .{ .max_pixels = 128 }));
+    // A grid whose cells together cost more than the work allowed.
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", try stream(a, parts), 16, 8, .{ .max_work = with_region - 1 }));
+}
+
+test "an intermediate halftone region draws nothing" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var patterns: [2]Picture = undefined;
+    for (&patterns, 0..) |*p, i| p.* = try shape(a, 4, 4, @intCast(i));
+    var expected: Picture = undefined;
+    const h: Halftone = .{ .width = 8, .height = 4, .grid_width = 2, .grid_height = 1, .step_x = 1024 };
+    const data = try halftoneData(a, h, &patterns, try randomGray(a, 2, 2, 1), &expected);
+    const bytes = try stream(a, &.{
+        try pageInfo(a, 8, 4, 0),
+        try segment(a, 1, 16, 1, "", try patternData(a, .{ .arithmetic = 0 }, &patterns)),
+        try segment(a, 2, 20, 1, &.{1}, data),
+    });
+    const blank: Picture = .{ .width = 8, .height = 4, .pixels = try a.alloc(u8, 32) };
+    @memset(blank.pixels, 0);
+    try expectImage(a, bytes, blank);
+}
+
+fn decodeHalftoneOnce(a: Allocator, bytes: []const u8) !void {
+    a.free(try jbig2.decode(a, "", bytes, 16, 8, .{}));
+}
+
+fn halftoneSeeds(keep: Allocator) ![]const []const u8 {
+    var patterns: [4]Picture = undefined;
+    for (&patterns, 0..) |*p, i| p.* = try shape(keep, 4, 4, @intCast(40 + i));
+    var expected: Picture = undefined;
+    var out: std.ArrayList([]const u8) = .empty;
+    for ([_]DictionaryKind{ .{ .arithmetic = 0 }, .{ .arithmetic = 2 }, .mmr }) |kind| {
+        var h: Halftone = .{ .width = 16, .height = 8, .grid_width = 4, .grid_height = 2, .step_x = 1024, .skip = kind != .mmr, .mmr = kind == .mmr };
+        if (kind == .arithmetic) h.template = kind.arithmetic;
+        const data = try halftoneData(keep, h, &patterns, try randomGray(keep, 8, 4, 3), &expected);
+        try out.append(keep, try stream(keep, try halftoneParts(keep, try patternData(keep, kind, &patterns), data, 16, 8)));
+    }
+    return out.items;
+}
+
+test "halftone streams survive every allocation failing" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for (try halftoneSeeds(arena.allocator())) |bytes| try testing.checkAllAllocationFailures(testing.allocator, decodeHalftoneOnce, .{bytes});
+}
+
+test "changed halftone streams are decoded or refused, without harm" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const seeds = try halftoneSeeds(arena.allocator());
+    var random = std.Random.DefaultPrng.init(0x4a11);
+    const r = random.random();
+    const limits: jbig2.Limits = .{ .max_pixels = 1 << 18, .max_work = 1 << 20, .max_symbols = 1 << 10 };
+    var work = std.heap.ArenaAllocator.init(testing.allocator);
+    defer work.deinit();
+    for (0..4000) |i| {
+        _ = work.reset(.retain_capacity);
+        const data = try work.allocator().dupe(u8, seeds[i % seeds.len]);
+        for (0..1 + r.uintLessThan(usize, 3)) |_| {
+            const at = r.uintLessThan(usize, data.len);
+            data[at] = if (r.boolean()) r.int(u8) else data[at] ^ (@as(u8, 1) << r.int(u3));
+        }
+        const length = if (r.uintLessThan(u8, 4) == 0) r.uintLessThan(usize, data.len) else data.len;
+        _ = jbig2.decode(work.allocator(), "", data[0..length], 16, 8, limits) catch {};
     }
 }

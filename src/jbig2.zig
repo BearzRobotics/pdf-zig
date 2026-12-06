@@ -145,6 +145,10 @@ fn u32At(data: []const u8, at: usize) u32 {
 /// Segment types (7.3).
 const Type = struct {
     const symbol_dictionary = 0;
+    const pattern_dictionary = 16;
+    const intermediate_halftone = 20;
+    const immediate_halftone = 22;
+    const immediate_lossless_halftone = 23;
     const intermediate_text = 4;
     const intermediate_generic = 36;
     const intermediate_refinement = 40;
@@ -181,9 +185,14 @@ const Segment = struct {
     dictionary: ?*const Dictionary = null,
     /// Set for a code table (annex B).
     table: ?*const huffman.Table = null,
+    /// Set for a pattern dictionary (6.7).
+    patterns: ?*const Patterns = null,
     /// Set for an intermediate region, until a refinement takes it (8.2).
     kept: ?Kept = null,
 };
+
+/// The patterns of a pattern dictionary: all of the same size.
+const Patterns = struct { list: []const Bitmap };
 
 /// An intermediate region's own buffer.
 const Kept = struct { bitmap: Bitmap, region: Region };
@@ -259,6 +268,8 @@ const Decode = struct {
             switch (head.kind) {
                 Type.page_information => try self.pageInformation(head, data),
                 Type.symbol_dictionary => try self.symbolDictionary(head, data),
+                Type.pattern_dictionary => try self.patternDictionary(head, data),
+                Type.intermediate_halftone, Type.immediate_halftone, Type.immediate_lossless_halftone => try self.halftoneRegion(head, data),
                 Type.intermediate_text, Type.immediate_text, Type.immediate_lossless_text => try self.textRegion(head, data),
                 Type.intermediate_generic, Type.immediate_generic, Type.immediate_lossless_generic => try self.genericRegion(head, data),
                 Type.intermediate_refinement, Type.immediate_refinement, Type.immediate_lossless_refinement => try self.refinementRegion(head, data),
@@ -311,7 +322,7 @@ const Decode = struct {
         entry.value_ptr.* = .{ .page = page, .kind = kind };
         // These types may refer to none, and a refinement to one (7.3.1).
         if (referred != 0) switch (kind) {
-            Type.intermediate_generic, Type.immediate_generic, Type.immediate_lossless_generic, Type.page_information, Type.end_of_page, Type.end_of_stripe, Type.end_of_file, Type.profiles => return error.BadData,
+            Type.intermediate_generic, Type.immediate_generic, Type.immediate_lossless_generic, Type.page_information, Type.end_of_page, Type.end_of_stripe, Type.end_of_file, Type.profiles, Type.pattern_dictionary => return error.BadData,
             Type.intermediate_refinement, Type.immediate_refinement, Type.immediate_lossless_refinement => if (referred > 1) return error.BadData,
             else => {},
         };
@@ -381,12 +392,12 @@ const Decode = struct {
         @memset(states, 0);
         var decoder: arith.Decoder = .init(coded);
         const bitmap: Bitmap = try .init(self.a, region.width, region.height, 0);
-        decodeGeneric(&decoder, states, params, bitmap);
+        decodeGeneric(&decoder, states, params, bitmap, null);
         try self.deliver(page, head, region, bitmap);
     }
 
     /// MMR data as a bitmap, with the bytes it took.
-    fn mmrBitmap(self: *Decode, data: []const u8, width: u32, height: u32, max: usize) Error!struct { bitmap: Bitmap, consumed: usize } {
+    fn mmrBitmap(self: *Decode, data: []const u8, width: u32, height: u32, max: usize) Error!struct { bitmap: Bitmap, consumed: usize, ended: bool } {
         const made = ccitt.decodeMmr(self.a, data, width, height, max) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooLarge => error.TooLarge,
@@ -400,14 +411,14 @@ const Decode = struct {
                 bitmap.pixels[y * width + x] = (made.pixels[y * stride + x / 8] >> @intCast(7 - x % 8)) & 1;
             }
         }
-        return .{ .bitmap = bitmap, .consumed = made.consumed };
+        return .{ .bitmap = bitmap, .consumed = made.consumed, .ended = made.ended };
     }
 
     /// Draws an immediate region into the page, or keeps an intermediate one
     /// for a refinement (8.2).
     fn deliver(self: *Decode, page: Bitmap, head: Header, region: Region, bitmap: Bitmap) Error!void {
         switch (head.kind) {
-            Type.intermediate_text, Type.intermediate_generic, Type.intermediate_refinement => {
+            Type.intermediate_text, Type.intermediate_generic, Type.intermediate_refinement, Type.intermediate_halftone => {
                 self.seen.getPtr(head.number).?.kept = .{ .bitmap = bitmap, .region = region };
             },
             else => {
@@ -415,6 +426,147 @@ const Decode = struct {
                 self.a.free(bitmap.pixels);
             },
         }
+    }
+
+    /// A pattern dictionary segment (7.4.4, with the procedure of 6.7).
+    fn patternDictionary(self: *Decode, head: Header, data: []const u8) Error!void {
+        var at: usize = 0;
+        const flags = try take(u8, data, &at);
+        const width = try take(u8, data, &at);
+        const height = try take(u8, data, &at);
+        const last = try take(u32, data, &at);
+        if (flags & 0xF8 != 0 or width == 0 or height == 0) return error.BadData;
+        const mmr = flags & 1 != 0;
+        const count = @as(u64, last) + 1;
+        if (count > self.limits.max_symbols) return error.TooLarge;
+        const sheet_width: u32 = @intCast(count * width);
+        const pixels = @as(u64, sheet_width) * height;
+        if (pixels > self.limits.max_pixels) return error.TooLarge;
+        try self.spend(pixels + item_cost);
+        var sheet: Bitmap = undefined;
+        if (mmr) {
+            const max = std.math.cast(usize, pixels / 8 + height) orelse return error.TooLarge;
+            sheet = (try self.mmrBitmap(data[at..], sheet_width, height, max)).bitmap;
+        } else {
+            // Table 27: the first adaptive pixel is one pattern to the left.
+            var params: Generic = .{ .template = @truncate(flags >> 1), .typical = false, .at = standardPixels(@truncate(flags >> 1)) };
+            params.at[0] = .{ .x = -@as(i16, width), .y = 0 };
+            const contexts = params.contexts();
+            try self.spend(contexts);
+            const states = try self.a.alloc(arith.State, contexts);
+            defer self.a.free(states);
+            @memset(states, 0);
+            var decoder: arith.Decoder = .init(data[at..]);
+            sheet = try .init(self.a, sheet_width, height, 0);
+            decodeGeneric(&decoder, states, params, sheet, null);
+        }
+        defer self.a.free(sheet.pixels);
+        // Cut into the patterns, side by side (6.7.5).
+        const list = try self.a.alloc(Bitmap, @intCast(count));
+        for (list, 0..) |*one, i| {
+            one.* = try .init(self.a, width, height, 0);
+            for (0..height) |y| @memcpy(one.pixels[y * width ..][0..width], sheet.pixels[y * sheet_width + i * width ..][0..width]);
+        }
+        const patterns = try self.a.create(Patterns);
+        patterns.* = .{ .list = list };
+        self.seen.getPtr(head.number).?.patterns = patterns;
+    }
+
+    /// A halftone region segment (7.4.5, with the procedure of 6.6 and annex C).
+    fn halftoneRegion(self: *Decode, head: Header, data: []const u8) Error!void {
+        const page = self.page orelse return error.BadData;
+        if (head.page == 0 or head.refers.len != 1) return error.BadData;
+        const patterns = self.seen.get(head.refers[0]).?.patterns orelse return error.BadData;
+        const region: Region = try .read(data);
+        var at: usize = Region.size;
+        const flags = try take(u8, data, &at);
+        const grid_width = try take(u32, data, &at);
+        const grid_height = try take(u32, data, &at);
+        const grid_x = try take(i32, data, &at);
+        const grid_y = try take(i32, data, &at);
+        const step_x = try take(u16, data, &at);
+        const step_y = try take(u16, data, &at);
+        if ((flags >> 4) & 7 > 4) return error.BadData;
+        const operator: Operator = @fromBackingInt(@as(u3, @truncate(flags >> 4)));
+        const background: u1 = @truncate(flags >> 7);
+        // The template and skipping are not used with MMR (their bits are not read).
+        const mmr = flags & 1 != 0;
+        const template: u2 = if (mmr) 0 else @truncate(flags >> 1);
+        const skipping = !mmr and flags & 8 != 0;
+        if (region.width == 0 or region.height == 0) return;
+        const pixels = @as(u64, region.width) * region.height;
+        if (pixels > self.limits.max_pixels) return error.TooLarge;
+        const cells = @as(u64, grid_width) * grid_height;
+        if (cells > self.limits.max_pixels) return error.TooLarge;
+        const planes = codeLength(patterns.list.len);
+        try self.spend(pixels + cells * (@as(u64, planes) + 1) + item_cost);
+        const width = grid_width;
+        const height = grid_height;
+
+        // The skip mask of 6.6.5.1: the cells whose patterns fall outside the region.
+        var skip: ?Bitmap = null;
+        if (skipping) {
+            const mask: Bitmap = try .init(self.a, width, height, 0);
+            const pattern_width: i64 = patterns.list[0].width;
+            const pattern_height: i64 = patterns.list[0].height;
+            for (0..height) |mg| for (0..width) |ng| {
+                const x = cellX(grid_x, step_x, step_y, mg, ng);
+                const y = cellY(grid_y, step_x, step_y, mg, ng);
+                if (x + pattern_width <= 0 or x >= region.width or y + pattern_height <= 0 or y >= region.height) mask.pixels[mg * width + ng] = 1;
+            };
+            skip = mask;
+        }
+
+        // The gray-scale image (annex C): bit planes from the top, each Gray coded, so each is
+        // XORed with the one above it.
+        const gray = try self.a.alloc(u32, @intCast(cells));
+        @memset(gray, 0);
+        var params: Generic = .{ .template = template, .typical = false, .at = standardPixels(template) };
+        var states: []arith.State = &.{};
+        var decoder: arith.Decoder = .init("");
+        if (!mmr and cells > 0 and planes > 0) {
+            try self.spend(params.contexts());
+            states = try self.a.alloc(arith.State, params.contexts());
+            @memset(states, 0);
+            decoder = .init(data[at..]);
+        }
+        var rest = data[at..];
+        var previous: ?Bitmap = null;
+        var plane_number: u8 = planes;
+        while (plane_number > 0 and cells > 0) {
+            plane_number -= 1;
+            var plane: Bitmap = undefined;
+            if (mmr) {
+                const max = std.math.cast(usize, self.limits.max_pixels / 8 + height) orelse return error.TooLarge;
+                const made = try self.mmrBitmap(rest, width, height, max);
+                // Where each plane ends is known only by its end-of-block code.
+                if (!made.ended) return error.BadData;
+                rest = rest[made.consumed..];
+                plane = made.bitmap;
+            } else {
+                plane = try .init(self.a, width, height, 0);
+                decodeGeneric(&decoder, states, params, plane, skip);
+            }
+            if (previous) |above| {
+                for (plane.pixels, above.pixels) |*v, w| v.* ^= w;
+                self.a.free(above.pixels);
+            }
+            for (gray, plane.pixels) |*g, v| g.* |= @as(u32, v) << @intCast(plane_number);
+            previous = plane;
+        }
+        if (previous) |last| self.a.free(last.pixels);
+        if (skip) |mask| self.a.free(mask.pixels);
+        if (states.len > 0) self.a.free(states);
+
+        // Draw the patterns (6.6.5.2).
+        const bitmap: Bitmap = try .init(self.a, region.width, region.height, background);
+        for (0..height) |mg| for (0..width) |ng| {
+            const value = gray[mg * width + ng];
+            if (value >= patterns.list.len) return error.BadData;
+            try self.draw(bitmap, patterns.list[value], cellX(grid_x, step_x, step_y, mg, ng), cellY(grid_y, step_x, step_y, mg, ng), operator);
+        };
+        self.a.free(gray);
+        try self.deliver(page, head, region, bitmap);
     }
 
     /// A generic refinement region segment (7.4.7).
@@ -603,7 +755,7 @@ const Decode = struct {
                 if (width < 0) return error.BadData;
                 const bitmap = try self.newSymbol(width, height);
                 if (!refine) {
-                    decodeGeneric(&decoder, statistics.generic, coding.generic, bitmap);
+                    decodeGeneric(&decoder, statistics.generic, coding.generic, bitmap, null);
                 } else {
                     const count = aggregates.decode(&decoder) orelse return error.BadData;
                     if (count < 1 or count > self.limits.max_symbols) return error.BadData;
@@ -1228,6 +1380,25 @@ const TextCoder = struct {
 
 /// The length of a symbol ID: enough bits for `count` of them. `count` is at
 /// most `Limits.max_symbols`.
+/// The adaptive pixels where table 5 puts them: those that gray-scale bit planes and patterns use
+/// (table C.4).
+fn standardPixels(template: u2) [4]Generic.Pixel {
+    return switch (template) {
+        0 => .{ .{ .x = 3, .y = -1 }, .{ .x = -3, .y = -1 }, .{ .x = 2, .y = -2 }, .{ .x = -2, .y = -2 } },
+        1 => .{ .{ .x = 3, .y = -1 }, .{ .x = 0, .y = 0 }, .{ .x = 0, .y = 0 }, .{ .x = 0, .y = 0 } },
+        2, 3 => .{ .{ .x = 2, .y = -1 }, .{ .x = 0, .y = 0 }, .{ .x = 0, .y = 0 }, .{ .x = 0, .y = 0 } },
+    };
+}
+
+/// Where the pattern of the cell `ng`, `mg` of a halftone grid goes (6.6.5.2).
+fn cellX(grid_x: i32, step_x: u16, step_y: u16, mg: usize, ng: usize) i64 {
+    return (@as(i64, grid_x) + @as(i64, @intCast(mg)) * step_y + @as(i64, @intCast(ng)) * step_x) >> 8;
+}
+
+fn cellY(grid_y: i32, step_x: u16, step_y: u16, mg: usize, ng: usize) i64 {
+    return (@as(i64, grid_y) + @as(i64, @intCast(mg)) * step_x - @as(i64, @intCast(ng)) * step_y) >> 8;
+}
+
 fn codeLength(count: usize) u5 {
     return if (count <= 1) 0 else @intCast(std.math.log2_int_ceil(usize, count));
 }
@@ -1252,7 +1423,7 @@ const Corner = enum(u2) {
 fn readAdaptive(coding: *Generic, data: []const u8, at: *usize) Error!void {
     const count: usize = if (coding.template == 0) 4 else 1;
     for (coding.at[0..count]) |*pixel| {
-        pixel.* = .{ .x = @bitCast(try take(u8, data, at)), .y = @bitCast(try take(u8, data, at)) };
+        pixel.* = .{ .x = @as(i8, @bitCast(try take(u8, data, at))), .y = @as(i8, @bitCast(try take(u8, data, at))) };
         if (!pixel.decodedBefore()) return error.BadData;
     }
 }
@@ -1291,8 +1462,9 @@ const Generic = struct {
     at: [4]Pixel = @splat(.{ .x = 0, .y = 0 }),
 
     const Pixel = struct {
-        x: i8,
-        y: i8,
+        // Wider than the bytes of a region segment: a pattern dictionary's first is `-HDPW`.
+        x: i16,
+        y: i16,
 
         /// Whether it lies where pixels are already decoded (figure 7).
         fn decodedBefore(self: Pixel) bool {
@@ -1339,7 +1511,7 @@ const Refinement = struct {
 
 fn readRefinementPixels(params: *Refinement, data: []const u8, at: *usize) Error!void {
     for ([_]*Generic.Pixel{ &params.own, &params.other }) |pixel| {
-        pixel.* = .{ .x = @bitCast(try take(u8, data, at)), .y = @bitCast(try take(u8, data, at)) };
+        pixel.* = .{ .x = @as(i8, @bitCast(try take(u8, data, at))), .y = @as(i8, @bitCast(try take(u8, data, at))) };
     }
     // The one in the reference may be anywhere.
     if (!params.own.decodedBefore()) return error.BadData;
@@ -1472,7 +1644,7 @@ fn contextOf(bitmap: Bitmap, params: Generic, x: i64, y: i64) u16 {
 
 /// The generic region decoding procedure with arithmetic coding (6.2.5).
 /// `bitmap` is all zeros.
-fn decodeGeneric(decoder: *arith.Decoder, states: []arith.State, params: Generic, bitmap: Bitmap) void {
+fn decodeGeneric(decoder: *arith.Decoder, states: []arith.State, params: Generic, bitmap: Bitmap, skip: ?Bitmap) void {
     const nominal = params.nominal();
     var typical: u1 = 0;
     for (0..bitmap.height) |y| {
@@ -1486,13 +1658,15 @@ fn decodeGeneric(decoder: *arith.Decoder, states: []arith.State, params: Generic
         }
         // The first two rows, and any with adaptive pixels elsewhere, are
         // done pixel by pixel from their definition.
-        if (nominal and y >= 2) {
+        if (nominal and y >= 2 and skip == null) {
             switch (params.template) {
                 inline 0...3 => |t| decodeRowNominal(t, decoder, states, bitmap, y),
             }
             continue;
         }
         for (0..bitmap.width) |x| {
+            // A pixel that is skipped is 0 (6.2.5.7), and costs no decoding.
+            if (skip) |mask| if (mask.pixels[y * bitmap.width + x] != 0) continue;
             const context = contextOf(bitmap, params, @intCast(x), @intCast(y));
             bitmap.pixels[y * bitmap.width + x] = decoder.decode(&states[context]);
         }
