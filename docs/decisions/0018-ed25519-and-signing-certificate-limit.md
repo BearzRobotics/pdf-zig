@@ -1,7 +1,7 @@
 # 0018: Ed25519 signing, and the limit a signature puts on its chain
 
 Status: **accepted** by the maintainer (2026-12-05), with the answers proposed at the end (questions
-1 to 3; the scans question is still open). Stage 6, from stage 3's leftovers (decision 0007 put
+1 to 3; and the scan work stays in the plan). Stage 6, from stage 3's leftovers (decision 0007 put
 Ed25519 signing off; decision 0008 left the chain limit of RFC 5035 unenforced).
 
 ## Problem
@@ -109,5 +109,5 @@ conformance.
 2. **A chain that needs an intermediate outside the signer's list is `untrusted`** (proposed).
    The alternative is `not_checked`, which says pdf-zig does not know; but the signer did say.
 3. Ed448: leave refused (proposed)?
-4. Order: this design, then the scans item (JBIG2 Huffman and MMR), which decision 0009 put off:
-   build it, or drop it from the plan?
+4. Order: this design, then the scans item (JBIG2 Huffman and MMR). **Answered (2026-12-05): the
+   maintainer wants the scan work built;** it is not dropped.
