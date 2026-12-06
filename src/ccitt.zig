@@ -236,6 +236,47 @@ pub fn decode(a: Allocator, data: []const u8, p: Params, max: usize) Error![]u8 
     return out.toOwnedSlice(a);
 }
 
+pub const MmrError = error{ BadData, TooLarge, OutOfMemory };
+
+/// MMR data, as JBIG2 has it (T.88 6.2.6): T.6 coding of `width` by `height` pixels, whose
+/// rows follow each other with no end-of-line codes. Unlike `decode` it is strict: a damaged or
+/// short row, or the extension code, is `error.BadData`.
+///
+/// `pixels` has `height` rows of `(width + 7) / 8` bytes, **a 1 bit being black**, the padding 0.
+/// `consumed` is how many bytes of `data` the coding takes: after the last row an end-of-block
+/// code (two end-of-line codes), if there is one, is part of it, and so is the padding up to a
+/// byte. Rows that would take more than `max` bytes are `error.TooLarge`.
+pub const Mmr = struct { pixels: []u8, consumed: usize };
+
+pub fn decodeMmr(a: Allocator, data: []const u8, width: u32, height: u32, max: usize) MmrError!Mmr {
+    if (width == 0 or height == 0) return error.BadData;
+    const cols: usize = width;
+    const stride = (cols + 7) / 8;
+    const size = std.math.mul(usize, stride, height) catch return error.TooLarge;
+    if (size > max) return error.TooLarge;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try out.ensureTotalCapacityPrecise(a, size);
+    var bits: Bits = .{ .data = data };
+    var ref: std.ArrayList(u32) = .empty;
+    defer ref.deinit(a);
+    var cur: std.ArrayList(u32) = .empty;
+    defer cur.deinit(a);
+    for (0..height) |_| {
+        cur.clearRetainingCapacity();
+        if (!try codeLine2d(a, &bits, ref.items, &cur, cols)) return error.BadData;
+        try appendRow(a, &out, cur.items, cols, stride);
+        std.mem.swap(std.ArrayList(u32), &ref, &cur);
+    }
+    // The end-of-block code is there or not (6.2.6); the data goes on after the next byte.
+    if (bits.left() >= 24 and bits.peek(24) == 0x001001) bits.skip(24);
+    bits.alignByte();
+    if (bits.pos / 8 > data.len) return error.BadData;
+    // `appendRow` makes white 1, the padding bits too: turned over, they are 0.
+    for (out.items) |*byte| byte.* = ~byte.*;
+    return .{ .pixels = try out.toOwnedSlice(a), .consumed = bits.pos / 8 };
+}
+
 /// Appends a row from its change positions: white from 0, black from the first
 /// change, and so on. Bits are 1 for white here (`decode` flips for BlackIs1).
 fn appendRow(a: Allocator, out: *std.ArrayList(u8), changes: []const u32, cols: usize, stride: usize) Allocator.Error!void {

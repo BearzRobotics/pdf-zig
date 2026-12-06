@@ -9,6 +9,11 @@
   `SignerError.KeyNotForFormat` otherwise. OpenSSL verifies the value; **Poppler's `pdfsig` 26.01 calls
   it invalid**, so not every reader takes it.
 
+### JBIG2
+
+- **MMR generic regions** decode (decision 0019, step A) where they were `.codec`. `ccitt.decodeMmr` is
+  new. Huffman coding and halftones are still unsupported.
+
 ### Changed
 
 - **The limit of RFC 5035 is enforced** (decision 0018, step B): certificates that a

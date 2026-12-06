@@ -278,7 +278,7 @@ pub fn build(b: *std.Build) void {
         mod.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("test/fixtures/{s}", .{name})) });
     }
 
-    for ([_][]const u8{ "generic.jb2", "generic_tpgd.jb2", "symbols.jb2", "text.jb2", "text_poppler.pbm" }) |name| {
+    for ([_][]const u8{ "generic.jb2", "generic_tpgd.jb2", "mmr.jb2", "mmr_inverted.jb2", "symbols.jb2", "text.jb2", "text_poppler.pbm" }) |name| {
         mod.addAnonymousImport(b.fmt("jbig2/{s}", .{name}), .{ .root_source_file = b.path(b.fmt("test/fixtures/jbig2/{s}", .{name})) });
     }
 

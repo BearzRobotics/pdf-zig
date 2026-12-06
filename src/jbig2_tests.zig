@@ -520,7 +520,8 @@ test "what is damaged is refused, and what is not built is said to be unsupporte
         .{ &.{ page, try segment(a, 1, 38, 1, "", try with(a, good, 16, 5)) }, error.BadData },
         .{ &.{ page, try segment(a, 1, 38, 1, "", try with(a, good, 16, 0x10)) }, error.BadData },
         .{ &.{ page, try segment(a, 1, 38, 1, "", try with(a, good, 16, 8)) }, error.Unsupported },
-        .{ &.{ page, try segment(a, 1, 38, 1, "", try with(a, good, 17, 1)) }, error.Unsupported },
+        // MMR is built (decision 0019): arithmetic data is not valid T.6.
+        .{ &.{ page, try segment(a, 1, 38, 1, "", try with(a, good, 17, 1)) }, error.BadData },
         .{ &.{ page, try segment(a, 1, 38, 1, "", try with(a, good, 17, 16)) }, error.Unsupported },
         .{ &.{ page, try segment(a, 1, 38, 1, "", try with(a, good, 17, 0x20)) }, error.BadData },
         .{ &.{ page, try segment(a, 1, 38, 1, "", good[0..25]) }, error.BadData },
@@ -1618,4 +1619,221 @@ test "changed symbol and refinement streams are decoded or refused, without harm
         }
         _ = jbig2.decode(arena.allocator(), parts[0], parts[1], 37, 8, limits) catch {};
     }
+}
+
+// ---- MMR (T.6), written here from the coding rules of T.6 (decision 0019, step A) ----------
+
+const fax = @import("ccitt_tables.zig");
+const ccitt = @import("ccitt.zig");
+
+const BitWriter = struct {
+    a: Allocator,
+    out: std.ArrayList(u8) = .empty,
+    count: usize = 0,
+
+    fn put(self: *BitWriter, bits: u32, length: u8) !void {
+        var i: u8 = length;
+        while (i > 0) : (i -= 1) {
+            if (self.count % 8 == 0) try self.out.append(self.a, 0);
+            const bit: u8 = @intCast((bits >> @intCast(i - 1)) & 1);
+            self.out.items[self.out.items.len - 1] |= bit << @intCast(7 - self.count % 8);
+            self.count += 1;
+        }
+    }
+
+    fn codeFor(self: *BitWriter, set: []const fax.Code, length: u32) !void {
+        for (set) |c| if (c.run == length) return self.put(c.code, c.len);
+        return error.TestUnexpectedResult;
+    }
+
+    fn putRun(self: *BitWriter, length: u32, is_black: bool) !void {
+        var left = length;
+        while (left >= 2560) : (left -= 2560) try self.codeFor(&fax.additional_make_up, 2560);
+        if (left >= 64) {
+            const make_up = left / 64 * 64;
+            try self.codeFor(if (make_up >= 1792) &fax.additional_make_up else if (is_black) &fax.black_make_up else &fax.white_make_up, make_up);
+            left -= make_up;
+        }
+        try self.codeFor(if (is_black) &fax.black_terminating else &fax.white_terminating, left);
+    }
+};
+
+/// `picture` as T.6 data: the modes of table 1 of T.6, chosen as its text says (pass if b2 is left
+/// of a1, vertical if a1 is within 3 of b1, else horizontal).
+fn mmr(a: Allocator, picture: Picture, end_of_block: bool) ![]u8 {
+    var w: BitWriter = .{ .a = a };
+    const cols: i64 = picture.width;
+    const zero = try a.alloc(u8, picture.width);
+    @memset(zero, 0);
+    var above: []const u8 = zero;
+    for (0..picture.height) |y| {
+        const line = picture.pixels[y * picture.width ..][0..picture.width];
+        var a0: i64 = -1;
+        var color: u8 = 0;
+        while (a0 < cols) {
+            const a1 = changeAfter(line, a0, color);
+            const a2 = if (a1 >= cols) cols else changeAfter(line, a1, 1 - color);
+            const b1 = referenceChange(above, a0, color);
+            const b2 = if (b1 >= cols) cols else changeAfter(above, b1, 1 - color);
+            if (b2 < a1) {
+                try w.put(0b0001, 4);
+                a0 = b2;
+            } else if (@abs(a1 - b1) <= 3) {
+                switch (a1 - b1) {
+                    0 => try w.put(0b1, 1),
+                    1 => try w.put(0b011, 3),
+                    2 => try w.put(0b000011, 6),
+                    3 => try w.put(0b0000011, 7),
+                    -1 => try w.put(0b010, 3),
+                    -2 => try w.put(0b000010, 6),
+                    -3 => try w.put(0b0000010, 7),
+                    else => unreachable,
+                }
+                a0 = a1;
+                color = 1 - color;
+            } else {
+                try w.put(0b001, 3);
+                try w.putRun(@intCast(a1 - @max(a0, 0)), color == 1);
+                try w.putRun(@intCast(a2 - a1), color == 0);
+                a0 = a2;
+            }
+        }
+        above = line;
+    }
+    if (end_of_block) {
+        try w.put(1, 12);
+        try w.put(1, 12);
+    }
+    return w.out.items;
+}
+
+/// The first x after `from` (from 0 if `from` is -1) whose pixel is not `color`; `row.len` if none.
+fn changeAfter(pixels: []const u8, from: i64, color: u8) i64 {
+    var x = from + 1;
+    while (x < pixels.len and pixels[@intCast(x)] == color) x += 1;
+    return x;
+}
+
+/// b1 of T.6: right of `a0`, a changing element, of the colour opposite to `color`.
+fn referenceChange(pixels: []const u8, a0: i64, color: u8) i64 {
+    var x = a0 + 1;
+    while (x < pixels.len) : (x += 1) {
+        const before: u8 = if (x == 0) 0 else pixels[@intCast(x - 1)];
+        if (pixels[@intCast(x)] != color and pixels[@intCast(x)] != before) return x;
+    }
+    return @intCast(pixels.len);
+}
+
+fn mmrRegion(a: Allocator, number: u32, picture: Picture, place: Place, flags: u8, end_of_block: bool) ![]const u8 {
+    const coded = try mmr(a, picture, end_of_block);
+    return segment(a, number, 38, 1, "", try genericData(a, picture.width, picture.height, place, flags | 1, &.{}, coded));
+}
+
+fn rightColumn(x: usize, _: usize) bool {
+    return x % 5 == 4 or x % 13 == 0;
+}
+fn white(_: usize, _: usize) bool {
+    return false;
+}
+fn stripes(_: usize, y: usize) bool {
+    return y % 2 == 0;
+}
+fn dots(x: usize, y: usize) bool {
+    return (x * 7 + y * 3) % 11 == 0;
+}
+
+test "MMR generic regions decode to the picture they were coded from, with or without the end-of-block code" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const widths = [_]u32{ 1, 2, 7, 8, 9, 17, 64, 65, 157, 1728, 2600, 5200 };
+    inline for (.{ mixed, fixture, black, white, rightColumn, stripes, dots }) |f| {
+        for (widths) |width| {
+            const picture = try Picture.init(a, width, 9, f);
+            for ([_]bool{ false, true }) |end| {
+                const data = try stream(a, &.{ try pageInfo(a, width, 9, 0), try mmrRegion(a, 1, picture, .{}, 0, end) });
+                try expectImage(a, data, picture);
+            }
+        }
+    }
+}
+
+test "MMR does not read the bits that name a template, typical prediction or adaptive pixels" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const picture = try Picture.init(a, 157, 93, fixture);
+    // No adaptive pixels follow either, since the flags say MMR.
+    for ([_]u8{ 0, 2, 4, 6, 8, 14 }) |extra| {
+        const data = try stream(a, &.{ try pageInfo(a, 157, 93, 0), try mmrRegion(a, 1, picture, .{}, extra, true) });
+        try expectImage(a, data, picture);
+    }
+    // The extended template stays refused.
+    const data = try stream(a, &.{ try pageInfo(a, 157, 93, 0), try mmrRegion(a, 1, picture, .{}, 16, true) });
+    try testing.expectError(error.Unsupported, jbig2.decode(a, "", data, 157, 93, .{}));
+}
+
+test "an MMR region goes where it is placed, with its operator" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = try Picture.init(a, 40, 30, mixed);
+    const patch = try Picture.init(a, 13, 11, dots);
+    var expected = try Picture.init(a, 40, 30, mixed);
+    for (0..11) |y| for (0..13) |x| {
+        expected.pixels[(y + 5) * 40 + x + 9] ^= patch.pixels[y * 13 + x];
+    };
+    const data = try stream(a, &.{
+        try pageInfo(a, 40, 30, 0),
+        try region(a, 1, base, .{}),
+        try mmrRegion(a, 2, patch, .{ .x = 9, .y = 5, .operator = 2 }, 0, false),
+    });
+    try expectImage(a, data, expected);
+}
+
+test "MMR data that is cut, broken or too large is refused, and the bytes it takes are counted" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const picture = try Picture.init(a, 157, 93, fixture);
+    for ([_]bool{ false, true }) |end| {
+        const coded = try mmr(a, picture, end);
+        // What follows is not read, and the count is up to the next byte.
+        const padded = try std.mem.concat(a, u8, &.{ coded, &[_]u8{ 0xAA, 0x55, 0xAA } });
+        const made = try ccitt.decodeMmr(a, padded, 157, 93, 1 << 20);
+        try testing.expectEqual(coded.len, made.consumed);
+        try testing.expectEqualSlices(u8, try picture.packed_(a), made.pixels);
+        // Too few rows in the data.
+        try testing.expectError(error.BadData, ccitt.decodeMmr(a, coded[0 .. coded.len / 2], 157, 93, 1 << 20));
+        try testing.expectError(error.BadData, ccitt.decodeMmr(a, "", 157, 93, 1 << 20));
+        // More rows than the data holds.
+        try testing.expectError(error.BadData, ccitt.decodeMmr(a, coded, 157, 400, 1 << 20));
+        try testing.expectError(error.TooLarge, ccitt.decodeMmr(a, coded, 157, 93, 157 / 8 * 93));
+        try testing.expectError(error.BadData, ccitt.decodeMmr(a, coded, 0, 93, 1 << 20));
+        try testing.expectError(error.BadData, ccitt.decodeMmr(a, coded, 157, 0, 1 << 20));
+    }
+    // The code for leaving the two-dimensional coding is no row.
+    try testing.expectError(error.BadData, ccitt.decodeMmr(a, &.{ 0x02, 0x00 }, 8, 1, 1 << 20));
+    // In a segment, damage is `BadData` and not a picture of what was read.
+    const coded = try mmr(a, picture, true);
+    const data = try stream(a, &.{ try pageInfo(a, 157, 93, 0), segment(a, 1, 38, 1, "", try genericData(a, 157, 93, .{}, 1, &.{}, coded[0 .. coded.len / 3])) catch unreachable });
+    try testing.expectError(error.BadData, jbig2.decode(a, "", data, 157, 93, .{}));
+    // Pixels of a region count against the limits as before.
+    const big = try stream(a, &.{ try pageInfo(a, 8, 8, 0), try mmrRegion(a, 1, picture, .{}, 0, true) });
+    _ = try jbig2.decode(a, "", big, 8, 8, .{});
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", big, 8, 8, .{ .max_work = 1000 }));
+}
+
+test "MMR streams that libtiff's Group 4 encoder made decode to the page, or to its other side" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const picture = try Picture.init(a, 157, 93, fixture);
+    try expectImage(a, @embedFile("jbig2/mmr.jb2"), picture);
+    // The same page with its ink as the white of the coding: what that stream decodes to is
+    // the other side of the page (`make_mmr.py`).
+    var turned = picture;
+    turned.pixels = try a.dupe(u8, picture.pixels);
+    for (turned.pixels) |*pixel| pixel.* ^= 1;
+    try expectImage(a, @embedFile("jbig2/mmr_inverted.jb2"), turned);
 }

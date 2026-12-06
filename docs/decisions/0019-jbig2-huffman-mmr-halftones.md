@@ -1,6 +1,6 @@
 # 0019: JBIG2 Huffman coding, MMR and halftones, and less memory for large symbol sets
 
-Status: **proposed**. Stage 6, from decision 0009 step 4, which put this off. **The maintainer
+Status: **accepted** by the maintainer (2026-12-05), with the three answers as proposed. Stage 6, from decision 0009 step 4, which put this off. **The maintainer
 wants it built** (2026-12-05) although the sample shows almost no use: this note is about how,
 not whether.
 
@@ -105,3 +105,36 @@ the Poppler comparison says so.
 2. **D measured first, and dropped if it does not pay** (proposed)?
 3. **Poppler as the independent check** is enough where no real files exist (proposed)? ITU's
    data would be better if you can supply it.
+
+## As built: step A, MMR
+
+`ccitt.decodeMmr(a, data, width, height, max)` returns the bitmap (1 is black, padding 0) and the
+bytes it took; it is strict (a damaged or short row, or the extension code, is `BadData`; the
+lenient `ccitt.decode` is unchanged) and takes an end-of-block code after the last row if there is
+one, then pads to a byte. `jbig2.zig` uses it for generic regions with the MMR bit; the template,
+typical-prediction and adaptive-pixel fields are **not read** when MMR is set (bits 1 to 3 are
+ignored and no adaptive pixels follow). The work of the region's pixels is counted as before.
+Only the generic region uses it so far; steps B and C use it for the other places.
+
+**Read from T.88 and from memory, not checked against its text** (I have no copy here): that the
+MMR flag makes the template fields unused and omits the adaptive pixels, and that an end-of-block
+code is optional. Poppler and libtiff agree with the first on the fixtures, and the end-of-block
+case is tested both ways. If a file in the wild says otherwise, this is where to look.
+
+**Checked:**
+- `test/fixtures/jbig2/make_mmr.py` makes two streams with **ImageMagick's libtiff Group 4
+  encoder**, written independently of pdf-zig. `mmr.jb2` (ink as black runs) decodes to the page,
+  **and Poppler's decoder gives the same pixels**. `mmr_inverted.jb2` (ink as the white runs, which
+  is what ImageMagick makes of the same file without `-negate`) decodes to the other side of the
+  page, as libtiff reads that stream back; **Poppler 26.01 differs from us and from libtiff in 672
+  of 14,601 pixels on it** (they start at row 40, where the page has a band of all ink). Not
+  investigated: it could be Poppler's reading of all-white rows or of the end of the data. I
+  take libtiff, the second independent reader, as the better evidence.
+- Tests with an encoder of our own for T.6 (written from its rules): twelve widths from 1 to 5200
+  and seven pictures, with and without the end-of-block code; placement and operator; the bits
+  MMR ignores; the extended template still refused; a cut, empty, over-long or oversized stream;
+  the count of bytes with trailing data; a region over the work limit while the page is small.
+- Each safeguard removed in turn (`test/tools/mutants-mmr.py`): all caught, except two that are
+  equivalent (a truncated end-of-block code cannot be formed from the zero bits past the data; the
+  last code of a row cannot end in padding), left in the file as comments with the reasons. A
+  redundant mask of the padding bits was removed (`appendRow` already leaves them 0 after the flip).

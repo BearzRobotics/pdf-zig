@@ -13,6 +13,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const arith = @import("jbig2_arith.zig");
+const ccitt = @import("ccitt.zig");
 
 pub const Error = error{
     OutOfMemory,
@@ -331,11 +332,13 @@ const Decode = struct {
         var region: Region = try .read(data);
         var at: usize = Region.size;
         const flags = try take(u8, data, &at);
-        // MMR coding and the template of 12 adaptive pixels.
-        if (flags & 1 != 0 or flags & 16 != 0) return error.Unsupported;
+        // The template of 12 adaptive pixels.
+        if (flags & 16 != 0) return error.Unsupported;
         if (flags & 0xE0 != 0) return error.BadData;
+        // MMR has no template, typical prediction or adaptive pixels: those bits are not read.
+        const mmr = flags & 1 != 0;
         var params: Generic = .{ .template = @truncate(flags >> 1), .typical = flags & 8 != 0 };
-        try readAdaptive(&params, data, &at);
+        if (!mmr) try readAdaptive(&params, data, &at);
         var coded = data[at..];
         if (head.length == null) {
             // The end marker and the number of rows that there are (7.4.6.4).
@@ -349,6 +352,13 @@ const Decode = struct {
         if (region.width == 0 or region.height == 0) return;
         const pixels = @as(u64, region.width) * region.height;
         if (pixels > self.limits.max_pixels) return error.TooLarge;
+        if (mmr) {
+            try self.spend(pixels);
+            const max = std.math.cast(usize, self.limits.max_pixels / 8 + region.height) orelse return error.TooLarge;
+            const bitmap = try self.mmrBitmap(coded, region.width, region.height, max);
+            try self.deliver(page, head, region, bitmap.bitmap);
+            return;
+        }
         // Fresh statistics cost time too, however small the region.
         const contexts = params.contexts();
         try self.spend(pixels + contexts);
@@ -361,6 +371,24 @@ const Decode = struct {
         const bitmap: Bitmap = try .init(self.a, region.width, region.height, 0);
         decodeGeneric(&decoder, states, params, bitmap);
         try self.deliver(page, head, region, bitmap);
+    }
+
+    /// MMR data as a bitmap, with the bytes it took.
+    fn mmrBitmap(self: *Decode, data: []const u8, width: u32, height: u32, max: usize) Error!struct { bitmap: Bitmap, consumed: usize } {
+        const made = ccitt.decodeMmr(self.a, data, width, height, max) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooLarge => error.TooLarge,
+            error.BadData => error.BadData,
+        };
+        defer self.a.free(made.pixels);
+        const bitmap: Bitmap = try .init(self.a, width, height, 0);
+        const stride = (@as(usize, width) + 7) / 8;
+        for (0..height) |y| {
+            for (0..width) |x| {
+                bitmap.pixels[y * width + x] = (made.pixels[y * stride + x / 8] >> @intCast(7 - x % 8)) & 1;
+            }
+        }
+        return .{ .bitmap = bitmap, .consumed = made.consumed };
     }
 
     /// Draws an immediate region into the page, or keeps an intermediate one
