@@ -192,3 +192,17 @@ region pixels, cells times planes plus one, statistics, and each drawn pattern.
 - Each safeguard removed in turn (`test/tools/mutants-halftone.py`): all caught after tests were
   added for the 7 that the first run missed (one of which was a loose cost bound, now exact); two
   are equivalent (MMR ignores the template and skip bits; left as comments with reasons).
+
+## As built: step D, memory (measured, and dropped)
+
+Measured first, as agreed. A real 1728 by 2339 page (ITU's F01_200_TT10, 4.0 million pixels) peaks at
+**31 MB** through `pdfimg` (Debug build), of which the 12 MB RGB output is the largest part. The
+decoder's own share is one byte per pixel for the page and one for the region being decoded (about
+4 MB each); packing them to a bit per pixel would save about 7 MB of the 31 and cost a rewrite of
+every pixel loop (the generic region contexts, refinement, drawing, MMR, halftone planes). Symbols
+are small beside the page, so packed symbols save little more. At the limit (128 million pixels) a
+bitmap is 128 MB, and a stream can hold a few of them; that is bounded by `Limits.max_pixels` and
+`max_work`, which a caller can lower, so it is a setting and not a fault. **Not built**: it does not
+pay, and the plan said to drop it in that case. Revisit if a real file shows a symbol dictionary
+that takes more memory than its page.
+
