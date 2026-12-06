@@ -1,6 +1,7 @@
 # 0018: Ed25519 signing, and the limit a signature puts on its chain
 
-Status: **proposed**, for the maintainer. Stage 6, from stage 3's leftovers (decision 0007 put
+Status: **accepted** by the maintainer (2026-12-05), with the answers proposed at the end (questions
+1 to 3; the scans question is still open). Stage 6, from stage 3's leftovers (decision 0007 put
 Ed25519 signing off; decision 0008 left the chain limit of RFC 5035 unenforced).
 
 ## Problem
