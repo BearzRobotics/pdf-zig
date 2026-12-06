@@ -107,17 +107,23 @@ const Index = struct {
 /// The operands before operator `op` in a DICT that are the single integer `op` takes,
 /// or null if it is not there.
 fn dictInt(dict: []const u8, op: u8) ?i64 {
+    return dictOp(dict, false, op);
+}
+
+/// As `dictInt`, for the operator `op` or, if `escaped`, the two-byte operator 12 `op`.
+fn dictOp(dict: []const u8, escaped: bool, op: u8) ?i64 {
     var i: usize = 0;
     var last: ?i64 = null;
     while (i < dict.len) {
         const b = dict[i];
         if (b <= 21) {
             if (b == 12) {
+                if (escaped and i + 1 < dict.len and dict[i + 1] == op) return last;
                 i += 2;
                 last = null;
                 continue;
             }
-            if (b == op) return last;
+            if (!escaped and b == op) return last;
             last = null;
             i += 1;
         } else if (b == 28) {
@@ -229,6 +235,71 @@ pub fn cff(data: []const u8) ?Codes {
             const name = sidName(r, strings, sid) orelse continue;
             if (encoding.unicodeOfName(name)) |u| out[code] = u;
         }
+    }
+    return out;
+}
+
+/// Whether a CFF program is CID-keyed (its Top DICT has a ROS operator): its glyphs are then
+/// reached by CID through the charset and have no names.
+pub fn isCidKeyed(data: []const u8) bool {
+    const r: Reader = .{ .data = data };
+    const hdr_size = r.u8_(2) orelse return false;
+    const names = Index.read(r, hdr_size) orelse return false;
+    const tops = Index.read(r, names.end) orelse return false;
+    const top = tops.get(r, 0) orelse return false;
+    return dictOp(top, true, 30) != null;
+}
+
+/// The most glyphs of a program that are looked at: a glyph number is 16 bits.
+pub const max_glyphs = 65535;
+
+/// The name of each glyph of a name-keyed CFF program (index = glyph number; null where there is
+/// none), or null if the program is CID-keyed (it has no names), uses an Expert charset, or cannot
+/// be read. Memory comes from `a`.
+pub fn cffNames(a: std.mem.Allocator, data: []const u8) std.mem.Allocator.Error!?[]const ?[]const u8 {
+    const r: Reader = .{ .data = data };
+    const hdr_size = r.u8_(2) orelse return null;
+    const names = Index.read(r, hdr_size) orelse return null;
+    const tops = Index.read(r, names.end) orelse return null;
+    const strings = Index.read(r, tops.end) orelse return null;
+    const top = tops.get(r, 0) orelse return null;
+    if (dictOp(top, true, 30) != null) return null; // ROS: CID-keyed
+    const strings_at = dictInt(top, 17) orelse return null;
+    if (strings_at <= 0 or strings_at >= data.len) return null;
+    const charstrings = Index.read(r, @intCast(strings_at)) orelse return null;
+    const count = charstrings.count;
+    const charset_at = dictInt(top, 15) orelse 0;
+    if (charset_at < 0 or charset_at >= data.len) return null;
+    const out = try a.alloc(?[]const u8, count);
+    @memset(out, null);
+    if (count == 0) return out;
+    const at: usize = @intCast(charset_at);
+    if (at == 0) {
+        // ISOAdobe: the string id is the glyph number.
+        for (out[1..], 1..) |*name, gid| name.* = if (gid <= 228) sidName(r, strings, @intCast(gid)) else null;
+        return out;
+    }
+    if (at <= 2) return null; // Expert charsets
+    const format = r.u8_(at) orelse return null;
+    var pos = at + 1;
+    var gid: usize = 1;
+    switch (format) {
+        0 => while (gid < count) : (gid += 1) {
+            const sid = r.u16_(pos) orelse break;
+            pos += 2;
+            out[gid] = sidName(r, strings, sid);
+        },
+        1, 2 => while (gid < count) {
+            const first = r.u16_(pos) orelse break;
+            const left: u32 = if (format == 1) (r.u8_(pos + 2) orelse break) else (r.u16_(pos + 2) orelse break);
+            pos += if (format == 1) 3 else 4;
+            var k: u32 = 0;
+            while (k <= left and gid < count) : (k += 1) {
+                out[gid] = sidName(r, strings, first + k);
+                gid += 1;
+            }
+        },
+        else => return null,
     }
     return out;
 }

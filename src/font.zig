@@ -12,6 +12,7 @@ const object = @import("object.zig");
 const encoding = @import("encoding.zig");
 const cmap_mod = @import("cmap.zig");
 const font_program = @import("font_program.zig");
+const font_glyphs = @import("font_glyphs.zig");
 const symbol_data = @import("symbol_fonts.zig");
 const expert_names = @import("expert_encoding.zig").names;
 const spans_mod = @import("spans.zig");
@@ -108,6 +109,9 @@ pub const Font = struct {
     unicode: [256]u21 = @splat(0),
     names: [256]?[]const u8 = @splat(null),
     to_unicode: ?cmap_mod.CMap = null,
+    /// The text of each CID of a composite font without `ToUnicode`, from its embedded program
+    /// (decision 0020); null if there is none.
+    cid_text: ?[]const []const u8 = null,
 
     // Composite fonts (Type0).
     /// Code to CID map from an embedded or predefined CMap, with those it adds
@@ -422,6 +426,29 @@ pub const Font = struct {
         if (doc.get(cf, "CIDToGIDMap")) |m| if (m == .stream) {
             self.cid_to_gid = m.stream;
         };
+        if (self.to_unicode == null) try self.loadCidText(doc);
+    }
+
+    /// The text of each CID from the glyphs of the embedded program (decision 0020).
+    fn loadCidText(self: *Font, doc: *Document) Allocator.Error!void {
+        const st = self.program.stream orelse return;
+        var scratch = std.heap.ArenaAllocator.init(doc.arena.child_allocator);
+        defer scratch.deinit();
+        const data = doc.streamDataIn(scratch.allocator(), st) catch return;
+        const a = doc.arena.allocator();
+        const by_glyph = (try font_glyphs.unicodeOfGlyphs(a, data)) orelse return;
+        if (self.cid_to_gid == null) {
+            self.cid_text = by_glyph;
+            return;
+        }
+        // By CID, through the CIDToGIDMap.
+        const gids = (gidMap(doc, self.cid_to_gid.?) catch return).len / 2;
+        const out = try a.alloc([]const u8, gids);
+        for (out, 0..) |*t, cid| {
+            const gid = self.gidOfCid(doc, @intCast(cid));
+            t.* = if (gid < by_glyph.len) by_glyph[gid] else "";
+        }
+        self.cid_text = out;
     }
 
     fn textOf(o: ?Object) []const u8 {
@@ -640,6 +667,10 @@ pub const Font = struct {
                 if (self.collection) |col| if (col.isAdobeCjk()) if (self.cids_to_unicode) |p| {
                     if (p.unicode(col.ordering, g.cid)) |t| try tmp.appendSlice(a, t);
                 };
+            }
+            // A font with no ToUnicode: what its program says each glyph is (decision 0020).
+            if (tmp.items.len == 0 and self.isComposite()) {
+                if (self.cid_text) |t| if (g.cid < t.len) try tmp.appendSlice(a, t[g.cid]);
             }
             if (tmp.items.len > 0) g.text = try a.dupe(u8, tmp.items);
             try out.append(a, g);

@@ -1,0 +1,52 @@
+# Safeguards of decision 0020 (the text of composite fonts without ToUnicode).
+# Run: python3 test/tools/mutate.py test/tools/mutants-glyphs.py
+G = "src/font_glyphs.zig"
+P = "src/font_program.zig"
+F = "src/font.zig"
+M = [
+ ("tag true", G, [('or std.mem.eql(u8, data[0..4], "true")', '')]),
+ ("tag OTTO", G, [(' or std.mem.eql(u8, data[0..4], "OTTO")', '')]),
+ ("table entry bounds", G, [("        if (at + 16 > data.len) return null;\n", "")]),
+ ("table offset bounds", G, [("if (offset > data.len or length > data.len - offset) return null;", "if (offset > data.len) return null;")]),
+ ("rank controls", G, [("const poor = c < 0x20 or (c >= 0x7F and c < 0xA0) or", "const poor = (c >= 0x7F and c < 0xA0) or")]),
+ ("rank c1 controls", G, [("(c >= 0x7F and c < 0xA0) or (c >= 0xE000", "(c >= 0xE000")]),
+ ("rank private use", G, [("(c >= 0xE000 and c <= 0xF8FF);", "false;")]),
+ ("note replaces only lower", G, [("if (key < best[glyph]) best[glyph] = key;", "best[glyph] = key;")]),
+ ("glyph zero", G, [("if (glyph == 0 or glyph >= best.len) return false;", "if (glyph >= best.len) return false;")]),
+ ("glyph past the count", G, [("if (glyph == 0 or glyph >= best.len) return false;", "if (glyph == 0) return false;")]),
+ ("maxp count", G, [("if (table(data, \"maxp\")) |maxp| count = u16At(maxp, 4) orelse 0;", "")]),
+ ("cff table with CID keys", G, [("        if (font_program.isCidKeyed(cff)) return null;\n", "")]),
+ ("cff names after cmap", G, [("if (gid < names.len) text.* = try textOfName(a, names[gid] orelse \"\");", "if (gid < names.len and false) text.* = try textOfName(a, names[gid] orelse \"\");")]),
+ ("unicode subtables", G, [("const unicode = platform == 0 or (platform == 3 and (enc == 1 or enc == 10));", "const unicode = platform == 0 or (platform == 3 and enc <= 10) or (platform == 1 and enc == 0);")]),
+ ("unicode platform 0", G, [("const unicode = platform == 0 or (platform == 3 and (enc == 1 or enc == 10));", "const unicode = (platform == 3 and (enc == 1 or enc == 10));")]),
+ ("subtable offset", G, [("if (!unicode or offset >= cmap.len) continue;", "if (!unicode) continue;")]),
+ ("format 12 end", G, [("const end = @min(u32At(sub, at + 4) orelse return seen, 0x10FFFF);", "const end = u32At(sub, at + 4) orelse return seen;")]),
+ ("format 12 steps", G, [("            if (steps.* >= max_steps) return seen;\n            steps.* += 1;\n            const glyph = @as(u64, first)", "            steps.* += 1;\n            const glyph = @as(u64, first)")]),
+ # Equivalent: only stops a walk early: the glyphs it skips are ignored by `note` anyway, so the text is the same and the work is the only difference.
+ # ("format 12 glyph range", G, [("            if (glyph >= best.len) break;\n", "")]),
+ ("format 4 steps", G, [("            if (steps.* >= max_steps) return seen;\n            steps.* += 1;\n            const code: u16", "            steps.* += 1;\n            const code: u16")]),
+ ("format 4 last code", G, [("while (c <= end and c < 0xFFFF) : (c += 1) {", "while (c <= end) : (c += 1) {")]),
+ ("format 4 empty glyph", G, [("                if (g == 0) continue;\n", "")]),
+ ("format 4 delta", G, [("glyph = code +% delta;", "glyph = code;")]),
+ ("format 4 offset", G, [("const at = ranges + s * 2 + range + @as(usize, code - start) * 2;", "const at = ranges + s * 2 + range;")]),
+ ("post version", G, [("if ((u32At(post, 0) orelse return) != 0x0002_0000) return;", "")]),
+ ("post strings", G, [("if (at + 1 + len > post.len) break;", "")]),
+ # Equivalent: bounds the memory of the names; no glyph index (16 bits, less 258) can name one past the cap.
+ # ("post string cap", G, [("while (at < post.len and strings.items.len < max_glyphs) {", "while (at < post.len) {")]),
+ ("post cmap wins", G, [("if (text.len > 0 or gid >= n) continue;", "if (gid >= n) continue;")]),
+ ("post glyph count", G, [("if (text.len > 0 or gid >= n) continue;", "if (text.len > 0) continue;")]),
+ ("post standard names", G, [("if (index < mac.names.len) {", "if (false) {")]),
+ ("post own names", G, [("} else if (index - mac.names.len < strings.items.len) {", "} else if (false) {")]),
+ ("post own name index", G, [("textOfName(a, strings.items[index - mac.names.len])", "textOfName(a, strings.items[index - mac.names.len + 1])")]),
+ ("name ligature", G, [("if (encoding.textOfLigatureName(name, &buf)) |t| return a.dupe(u8, t);", "")]),
+ ("cff names ROS", P, [("    if (dictOp(top, true, 30) != null) return null; // ROS: CID-keyed\n", "")]),
+ ("cff ROS operator", P, [("if (escaped and i + 1 < dict.len and dict[i + 1] == op) return last;", "if (escaped and i + 1 < dict.len) return last;")]),
+ ("cff iso adobe", P, [("name.* = if (gid <= 228) sidName(r, strings, @intCast(gid)) else null;", "name.* = sidName(r, strings, @intCast(gid));")]),
+ ("cff expert", P, [("    if (at <= 2) return null; // Expert charsets\n    const format = r.u8_(at) orelse return null;\n    var pos = at + 1;\n    var gid: usize = 1;", "    const format = r.u8_(at) orelse return null;\n    var pos = at + 1;\n    var gid: usize = 1;")]),
+ ("cff charset format 1 count", P, [("const left: u32 = if (format == 1) (r.u8_(pos + 2) orelse break) else (r.u16_(pos + 2) orelse break);\n            pos += if (format == 1) 3 else 4;\n            var k: u32 = 0;\n            while (k <= left and gid < count)", "const left: u32 = if (format == 1) (r.u8_(pos + 2) orelse break) else (r.u16_(pos + 2) orelse break);\n            pos += if (format == 1) 3 else 4;\n            var k: u32 = 0;\n            while (k <= left)")]),
+ ("is CID keyed", P, [("    return dictOp(top, true, 30) != null;\n}", "    return dictOp(top, true, 30) != null and false;\n}")]),
+ ("font only without ToUnicode", F, [("        if (self.to_unicode == null) try self.loadCidText(doc);\n", "        try self.loadCidText(doc);\n")]),
+ ("font CIDToGIDMap", F, [("        if (self.cid_to_gid == null) {\n            self.cid_text = by_glyph;", "        if (true) {\n            self.cid_text = by_glyph;")]),
+ ("font glyph past text", F, [("t.* = if (gid < by_glyph.len) by_glyph[gid] else \"\";", "t.* = by_glyph[gid % by_glyph.len];")]),
+ ("font cid past text", F, [("if (self.cid_text) |t| if (g.cid < t.len) try tmp.appendSlice(a, t[g.cid]);", "if (self.cid_text) |t| try tmp.appendSlice(a, t[g.cid % t.len]);")]),
+]

@@ -4,6 +4,11 @@
 
 ### New
 
+- **Text from composite fonts without `ToUnicode`** (decision 0020): for an embedded TrueType or
+  OpenType font, `Glyph.text` now comes from the program: its Unicode `cmap` read backwards, then the
+  names in `post` (format 2, with the Macintosh standard names) or a name-keyed CFF charset. CID-keyed
+  CFF has no names and stays empty. A `ToUnicode` map is still used alone. Two files in a sample of
+  68,000 went from no text to the right text (Poppler's text for them is wrong).
 - **Ed25519 signing** (decision 0018, step A): `SigningKey` takes an Ed25519 key and signs with
   SHA-512 as RFC 8419 requires, in `ETSI.CAdES.detached` only (`pdfsign --pades`);
   `SignerError.KeyNotForFormat` otherwise. OpenSSL verifies the value; **Poppler's `pdfsig` 26.01 calls

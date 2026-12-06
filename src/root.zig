@@ -96,6 +96,9 @@ test {
     _ = @import("vertical_tests.zig");
     _ = @import("predefined_tests.zig");
     _ = @import("font_program.zig");
+    _ = @import("font_glyphs.zig");
+    _ = @import("font_glyphs_mac.zig");
+    _ = @import("font_glyphs_tests.zig");
     _ = @import("symbol_fonts.zig");
     _ = @import("symbol_tests.zig");
     _ = @import("expert_tests.zig");
