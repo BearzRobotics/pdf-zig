@@ -95,6 +95,10 @@ pub const Request = struct {
     /// `superseded` and `cessationOfOperation`, or no reason (RFC 3161 4). Any
     /// other revocation is `revoked_later`, even one dated before `time`.
     stamped: ?i64 = null,
+    /// The signature's own limit on the certificates a chain may be built from
+    /// (`verify.Evidence.certificate_limit`): intermediate certificates that match none of
+    /// these are not used. Anchors are the caller's and are not limited.
+    limit: ?[]const verify.CertHash = null,
 };
 
 /// Why a chain is not trusted.
@@ -304,6 +308,7 @@ pub fn check(
     var request = asking.request(purpose, evidence.certificate, format.?, s.value, s.certificates, report.time);
     request.anchors = anchors;
     request.trusted_certificates = direct;
+    request.limit = evidence.certificate_limit;
     if (purpose == .time_stamp) {
         const made = evidence.stamped_time orelse {
             report.chain = .{ .not_checked = .unsupported };
@@ -345,6 +350,7 @@ pub fn requestFor(
     var request = asking.request(purpose, evidence.certificate, format, s.value, s.certificates, options.now);
     request.anchors = anchors;
     request.trusted_certificates = direct;
+    request.limit = evidence.certificate_limit;
     if (purpose == .time_stamp) request.stamped = (evidence.stamped_time orelse return null) +| evidence.stamped_accuracy;
     return request;
 }
@@ -506,6 +512,7 @@ const Asking = struct {
 
         var question = self.request(.time_stamp, evidence.certificate, .rfc3161, token, certificates, proven orelse self.options.now);
         question.anchors = self.options.time_stamp_anchors;
+        question.limit = evidence.certificate_limit;
         question.stamped = latest;
         const outcome = try self.answer(question);
         stamp.chain = outcome.chain;

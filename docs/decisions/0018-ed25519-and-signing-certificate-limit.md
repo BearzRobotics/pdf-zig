@@ -1,6 +1,6 @@
 # 0018: Ed25519 signing, and the limit a signature puts on its chain
 
-Status: **accepted**; step A is built (see the end) by the maintainer (2026-12-05), with the answers proposed at the end (questions
+Status: **accepted** by the maintainer (2026-12-05); steps A and B are built (see the end), with the answers proposed at the end (questions
 1 to 3; and the scan work stays in the plan). Stage 6, from stage 3's leftovers (decision 0007 put
 Ed25519 signing off; decision 0008 left the chain limit of RFC 5035 unenforced).
 
@@ -133,3 +133,25 @@ conformance.
 - Each safeguard removed in turn (`test/tools/mutants-ed25519.py -- -Dopenssl=true`): all caught.
 - **Not checked:** whether ETSI and ISO 32000-2 allow Ed25519 in PAdES (not read); no conformance is
   claimed.
+
+## As built: step B, the limit of RFC 5035
+
+As proposed. `verify.Evidence.certificate_limit: ?[]const CertHash` (with `CertHash.matches`, which
+computes SHA-1, SHA-224/256/384/512 and SHA-3 and says no for any other digest); the verifier
+(`openssl.zig`, `certificateLimit`) reads the entries after the first of both attribute versions
+(version 2's digest is SHA-256 when its algorithm is left out), keeps 64, ignores `issuerSerial`,
+and returns null when only the signer's is named. `trust.Request.limit` carries it, for the
+signer and for each time-stamp token (the token's own attribute); `judge.build` takes into its
+help pool only certificates that match, so anything that builds a chain follows it (`needed`,
+`add`, `level`). The signer's own certificate and the anchors are not subject to it. A chain that
+needs a certificate outside the list is `untrusted` (`no_anchor`).
+
+**One thing changed under it:** the fixtures `stamped_names_more` and `stamped_names_more_older`
+(a token whose attribute names the stamper and the root, not the authority between) were judged
+as trusted while the limit was ignored; they are now `untrusted`, which RFC 5035 says they should
+be. The tests (`signer_tests.zig`, the `Naming` signer): no extra entries, either version, the
+authority named alone or with the root in either order, by SHA-1 or SHA-384, then not named,
+another certificate named, an algorithm not computed, 70 entries with the authority at the 4th
+(used) and the 67th (past the 64 kept, so not), and the same for a certificate held in the file's
+store. Each safeguard removed in turn (`test/tools/mutants-limit.py -- -Dopenssl=true`): all 18
+caught. Not checked against another implementation.

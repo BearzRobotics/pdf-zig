@@ -150,6 +150,7 @@ pub fn build(a: Allocator, signer: *c.X509, request: trust.Request) Allocator.Er
 
     var help = Certificates.init() orelse return refused(failed);
     defer help.deinit();
+    help.limit = request.limit;
     // The caller's first: of two that would do, OpenSSL takes the first.
     if (!addAll(&help, request.certificates[0])) return refused(failed);
     if (!addCarried(&help, request)) return refused(failed);
@@ -308,6 +309,8 @@ fn item(stack: *const c.OPENSSL_STACK, i: c_int) *c.X509 {
 /// A stack that owns its certificates.
 const Certificates = struct {
     stack: *c.OPENSSL_STACK,
+    /// If set, only certificates that one of these names are taken.
+    limit: ?[]const pdf.verify.CertHash = null,
 
     fn init() ?Certificates {
         return .{ .stack = c.OPENSSL_sk_new_null() orelse return null };
@@ -321,6 +324,10 @@ const Certificates = struct {
 
     /// Takes over `certificate`, freeing it if that fails.
     fn take(self: *Certificates, certificate: *c.X509) bool {
+        if (self.limit) |named| if (!permitted(certificate, named)) {
+            c.X509_free(certificate);
+            return true;
+        };
         if (c.OPENSSL_sk_push(self.stack, certificate) > 0) return true;
         c.X509_free(certificate);
         return false;
@@ -330,6 +337,23 @@ const Certificates = struct {
         return c.OPENSSL_sk_num(self.stack) >= max_help;
     }
 };
+
+/// Whether a signature's limit names `certificate`.
+fn permitted(certificate: *c.X509, named: []const pdf.verify.CertHash) bool {
+    const size = c.i2d_X509(certificate, null);
+    if (size <= 0) return false;
+    var stack_buffer: [4096]u8 = undefined;
+    var heap: ?[]u8 = null;
+    defer if (heap) |bytes| std.heap.page_allocator.free(bytes);
+    const bytes: []u8 = if (@as(usize, @intCast(size)) <= stack_buffer.len) &stack_buffer else bytes: {
+        heap = std.heap.page_allocator.alloc(u8, @intCast(size)) catch return false;
+        break :bytes heap.?;
+    };
+    var end: [*c]u8 = bytes.ptr;
+    if (c.i2d_X509(certificate, &end) != size) return false;
+    for (named) |entry| if (entry.matches(bytes[0..@intCast(size)])) return true;
+    return false;
+}
 
 /// Adds those of `list` that can be read. False if OpenSSL failed.
 fn addAll(help: *Certificates, list: []const []const u8) bool {

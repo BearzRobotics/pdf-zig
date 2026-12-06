@@ -87,6 +87,37 @@ pub const SignatureTimeStamp = struct {
     covers: []const u8,
 };
 
+/// One further certificate that a signature's signing-certificate attribute names, after the
+/// signer's own: RFC 5035 3 says these "limit the set of certificates that are used during
+/// validation", for public key certificates, path validation.
+pub const CertHash = struct {
+    digest: Digest,
+    hash: []const u8,
+
+    /// Whether `der` is the certificate named. A digest that is not computed here names none.
+    pub fn matches(self: CertHash, der: []const u8) bool {
+        const sha2 = std.crypto.hash.sha2;
+        const sha3 = std.crypto.hash.sha3;
+        return switch (self.digest) {
+            .sha1 => hashes(std.crypto.hash.Sha1, der, self.hash),
+            .sha224 => hashes(sha2.Sha224, der, self.hash),
+            .sha256 => hashes(sha2.Sha256, der, self.hash),
+            .sha384 => hashes(sha2.Sha384, der, self.hash),
+            .sha512 => hashes(sha2.Sha512, der, self.hash),
+            .sha3_256 => hashes(sha3.Sha3_256, der, self.hash),
+            .sha3_384 => hashes(sha3.Sha3_384, der, self.hash),
+            .sha3_512 => hashes(sha3.Sha3_512, der, self.hash),
+            .md5, .ripemd160, .other => false,
+        };
+    }
+
+    fn hashes(comptime Hash: type, der: []const u8, expected: []const u8) bool {
+        var out: [Hash.digest_length]u8 = undefined;
+        Hash.hash(der, &out, .{});
+        return std.mem.eql(u8, &out, expected);
+    }
+};
+
 /// What a verifier must show to say that a signature is intact.
 pub const Evidence = struct {
     /// The signer's certificate, DER: the one whose key was used. **Nothing
@@ -99,6 +130,11 @@ pub const Evidence = struct {
     /// The signing time among the signed attributes, in seconds since 1970 UTC.
     /// **The signer wrote it**; no time stamp is checked.
     claimed_time: ?i64 = null,
+    /// The certificates after the signer's that the signing-certificate attribute names, which
+    /// limit what a chain may be built from. Null when it names only the signer's (no limit) or
+    /// there is no such attribute. An entry that cannot be read is left out, which only narrows
+    /// the limit. At most 64 are kept.
+    certificate_limit: ?[]const CertHash = null,
     /// Whether what is signed says which certificate this is: an ESS signing
     /// certificate attribute that matched it (CAdES and time stamps must have
     /// one), or a certificate inside the signed bytes. Without it, another

@@ -712,9 +712,11 @@ const signed_cases = [_]Signed{
     // ... and a stamp that can be relied on.
     old("stamped_unproven", .revocation_unknown),
     // What follows the signer in the attribute that names it is not part of
-    // whether the token is intact; before it, nothing may be named.
-    proven("stamped_names_more", june_2022),
-    proven("stamped_names_more_older", june_2022),
+    // whether the token is intact; before it, nothing may be named. It limits the
+    // certificates a chain may use (RFC 5035 3): these name the authority's signer
+    // and the root, not the authority between, so no chain is built (decision 0018).
+    old("stamped_names_more", .untrusted),
+    old("stamped_names_more_older", .untrusted),
     old("stamped_named_second", .not_intact),
     old("stamped_revoked", .revoked),
     old("stamped_other_bytes", .not_intact),

@@ -133,6 +133,7 @@ fn run(_: *anyopaque, a: Allocator, request: verify.Request) Allocator.Error!Out
     c.CMS_SignerInfo_get0_algs(info, @ptrCast(&public_key), @ptrCast(&certificate), @ptrCast(&digest_algorithm), @ptrCast(&signature_algorithm));
     if (certificate == null or digest_algorithm == null or signature_algorithm == null) return cannot(.verifier_failed);
 
+    const limit = try certificateLimit(a, info);
     const bound = switch (try namedCertificate(a, info, certificate.?)) {
         .matches => true,
         .absent => if (request.format == .cades_detached or request.format == .rfc3161) return cannot(.malformed_value) else false,
@@ -153,6 +154,7 @@ fn run(_: *anyopaque, a: Allocator, request: verify.Request) Allocator.Error!Out
         .key = undefined,
         .claimed_time = signingTime(info),
         .certificate_bound = bound,
+        .certificate_limit = limit,
         .stamped_time = stamped_time,
         .stamped_accuracy = accuracy,
         .time_stamps = if (request.format == .rfc3161) &.{} else try signatureTimeStamps(a, info),
@@ -277,8 +279,8 @@ const Named = enum { matches, absent, differs, unreadable, failed };
 ///
 /// Only the first certificate an attribute names must be the signer's. Any
 /// further ones limit what a chain may be built from (RFC 5035 3 and 4): they
-/// say nothing of the signature, need not be in the value, and **that limit is
-/// not enforced.**
+/// say nothing of the signature and need not be in the value. `certificateLimit`
+/// reads them, and the judge enforces them.
 fn namedCertificate(a: Allocator, info: *c.CMS_SignerInfo, signer: *c.X509) Allocator.Error!Named {
     var first: ?*c.ESS_SIGNING_CERT = null;
     var second: ?*c.ESS_SIGNING_CERT_V2 = null;
@@ -325,6 +327,60 @@ fn namedCertificate(a: Allocator, info: *c.CMS_SignerInfo, signer: *c.X509) Allo
         0 => .differs,
         else => .failed,
     };
+}
+
+/// The entries after the first of the signing-certificate attributes (RFC 2634 and 5035), which
+/// limit the certificates a chain may use. Null when no attribute names more than the signer's.
+fn certificateLimit(a: Allocator, info: *c.CMS_SignerInfo) Allocator.Error!?[]const verify.CertHash {
+    var out: std.ArrayList(verify.CertHash) = .empty;
+    var limited = false;
+    for ([_]c_int{ c.NID_id_smime_aa_signingCertificate, c.NID_id_smime_aa_signingCertificateV2 }) |nid| {
+        const at = c.CMS_signed_get_attr_by_NID(info, nid, -1);
+        if (at < 0) continue;
+        const attribute = c.CMS_signed_get_attr(info, at) orelse continue;
+        const value = c.X509_ATTRIBUTE_get0_type(attribute, 0) orelse continue;
+        if (c.ASN1_TYPE_get(value) != c.V_ASN1_SEQUENCE) continue;
+        const sequence: *c.ASN1_STRING = @ptrCast(value.*.value.asn1_string);
+        const length: usize = @intCast(@max(c.ASN1_STRING_length(sequence), 0));
+        const outer = element(c.ASN1_STRING_get0_data(sequence)[0..length]) orelse continue;
+        const certificates = element(outer.contents) orelse continue;
+        const first = element(certificates.contents) orelse continue;
+        var entries = first.rest;
+        while (element(entries)) |entry| : (entries = entry.rest) {
+            limited = true;
+            if (out.items.len >= max_limit_entries or entry.tag != 0x30) continue;
+            var field = element(entry.contents) orelse continue;
+            // Version 1 hashes with SHA-1; version 2 names its algorithm, SHA-256 if it does not.
+            var digest: verify.Digest = if (nid == c.NID_id_smime_aa_signingCertificate) .sha1 else .sha256;
+            if (nid == c.NID_id_smime_aa_signingCertificateV2 and field.tag == 0x30) {
+                const algorithm = element(field.contents) orelse continue;
+                digest = digestNamed(algorithm.contents);
+                field = element(field.rest) orelse continue;
+            }
+            if (field.tag != 0x04) continue;
+            try out.append(a, .{ .digest = digest, .hash = try a.dupe(u8, field.contents) });
+        }
+    }
+    return if (limited) out.items else null;
+}
+
+/// Most entries of a limit that are kept.
+const max_limit_entries = 64;
+
+/// The digest an object identifier (its contents, without tag and length) names.
+fn digestNamed(oid: []const u8) verify.Digest {
+    const table = [_]struct { []const u8, verify.Digest }{
+        .{ &.{ 0x2b, 0x0e, 0x03, 0x02, 0x1a }, .sha1 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04 }, .sha224 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01 }, .sha256 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02 }, .sha384 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03 }, .sha512 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x08 }, .sha3_256 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x09 }, .sha3_384 },
+        .{ &.{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x0a }, .sha3_512 },
+    };
+    for (table) |entry| if (std.mem.eql(u8, entry[0], oid)) return entry[1];
+    return .other;
 }
 
 /// A `SigningCertificate`, or its version 2, that names only the first

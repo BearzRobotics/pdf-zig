@@ -9,6 +9,13 @@
   `SignerError.KeyNotForFormat` otherwise. OpenSSL verifies the value; **Poppler's `pdfsig` 26.01 calls
   it invalid**, so not every reader takes it.
 
+### Changed
+
+- **The limit of RFC 5035 is enforced** (decision 0018, step B): certificates that a
+  signing-certificate attribute names after the signer's limit which certificates a chain may be
+  built from, for signatures and time-stamp tokens. A chain that needs another is `untrusted`.
+  `verify.Evidence.certificate_limit` and `trust.Request.limit` are new.
+
 ## 0.11.0 (2026-12-05)
 
 Stage 6, part one: forms and fonts, new documents, and long-term signatures (PAdES B-LT and

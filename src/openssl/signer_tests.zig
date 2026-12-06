@@ -1447,3 +1447,213 @@ test "an Ed25519 signature follows RFC 8419 and does what the others do, under e
         try testing.expectEqual(@as(?Level, .b_lta), try levelOf(a, lta, 0));
     }
 }
+
+// ---- the limit a signature puts on its chain (decision 0018, step B) --------------------------------------
+
+fn derOf(a: Allocator, tag: u8, contents: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(a, tag);
+    if (contents.len < 0x80) {
+        try out.append(a, @intCast(contents.len));
+    } else if (contents.len < 0x10000) {
+        try out.appendSlice(a, &.{ 0x82, @intCast(contents.len >> 8), @intCast(contents.len & 0xff) });
+    } else return error.TestUnexpectedResult;
+    try out.appendSlice(a, contents);
+    return out.items;
+}
+
+const sha384_oid = [_]u8{ 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02 };
+
+/// An `ESSCertIDv2` for `certificate`: SHA-256, which is left out as the default, or the
+/// algorithm `oid` names, with the hash of `hashed` bytes.
+fn certIdV2(a: Allocator, certificate: *c.X509, algorithm: ?[]const u8) ![]const u8 {
+    const size = c.i2d_X509(certificate, null);
+    const der = try a.alloc(u8, @intCast(size));
+    var end: [*c]u8 = der.ptr;
+    _ = c.i2d_X509(certificate, &end);
+    var hash: [64]u8 = undefined;
+    var length: usize = 32;
+    if (algorithm) |oid| {
+        if (std.mem.eql(u8, oid, &sha384_oid)) {
+            std.crypto.hash.sha2.Sha384.hash(der, hash[0..48], .{});
+            length = 48;
+        } else {
+            // An algorithm pdf-zig does not compute: the hash is whatever.
+            @memset(hash[0..32], 7);
+        }
+    } else std.crypto.hash.sha2.Sha256.hash(der, hash[0..32], .{});
+    const octets = try derOf(a, 0x04, hash[0..length]);
+    if (algorithm) |oid| {
+        const identifier = try derOf(a, 0x30, try derOf(a, 0x06, oid));
+        return derOf(a, 0x30, try std.mem.concat(a, u8, &.{ identifier, octets }));
+    }
+    return derOf(a, 0x30, octets);
+}
+
+/// An `ESSCertID` (version 1, SHA-1) for `certificate`.
+fn certIdV1(a: Allocator, certificate: *c.X509) ![]const u8 {
+    const size = c.i2d_X509(certificate, null);
+    const der = try a.alloc(u8, @intCast(size));
+    var end: [*c]u8 = der.ptr;
+    _ = c.i2d_X509(certificate, &end);
+    var hash: [20]u8 = undefined;
+    std.crypto.hash.Sha1.hash(der, &hash, .{});
+    return derOf(a, 0x30, try derOf(a, 0x04, &hash));
+}
+
+/// A signer that names certificates after its own in the signing-certificate attribute.
+const Naming = struct {
+    key: *SigningKey,
+    /// The entries after the signer's, each a whole `ESSCertID` or `ESSCertIDv2`.
+    entries: []const []const u8,
+    version2: bool = true,
+    a: Allocator,
+
+    fn signer(self: *Naming) sign.Signer {
+        return .{ .ptr = self, .vtable = &.{ .max_size = size, .sign = run } };
+    }
+
+    fn size(_: *anyopaque, _: bool) usize {
+        return 32 << 10;
+    }
+
+    fn run(ptr: *anyopaque, a: Allocator, request: sign.Request) sign.SignerError![]const u8 {
+        const self: *Naming = @ptrCast(@alignCast(ptr));
+        const key = self.key;
+        const cms = c.CMS_sign(null, null, null, null, c.CMS_PARTIAL | c.CMS_DETACHED | c.CMS_BINARY) orelse return error.SigningFailed;
+        defer c.CMS_ContentInfo_free(cms);
+        const flags: c_uint = c.CMS_CADES | c.CMS_NOSMIMECAP | c.CMS_NO_SIGNING_TIME | c.CMS_PARTIAL | c.CMS_BINARY;
+        const info = c.CMS_add1_signer(cms, key.certificate, key.key, c.EVP_sha256(), flags) orelse return error.SigningFailed;
+        for (key.chain[0..key.chain_len]) |certificate| if (c.CMS_add1_cert(cms, certificate) != 1) return error.SigningFailed;
+
+        // The attribute made by OpenSSL names the signer alone: replace it.
+        const nid: c_int = if (self.version2) c.NID_id_smime_aa_signingCertificateV2 else c.NID_id_smime_aa_signingCertificate;
+        const made = c.CMS_signed_get_attr_by_NID(info, c.NID_id_smime_aa_signingCertificateV2, -1);
+        if (made < 0) return error.SigningFailed;
+        if (c.CMS_signed_delete_attr(info, made)) |gone| c.X509_ATTRIBUTE_free(gone);
+        const own = (if (self.version2) certIdV2(self.a, key.certificate, null) else certIdV1(self.a, key.certificate)) catch return error.OutOfMemory;
+        var all: std.ArrayList(u8) = .empty;
+        all.appendSlice(self.a, own) catch return error.OutOfMemory;
+        for (self.entries) |entry| all.appendSlice(self.a, entry) catch return error.OutOfMemory;
+        const list = derOf(self.a, 0x30, all.items) catch return error.OutOfMemory;
+        const attribute = derOf(self.a, 0x30, list) catch return error.OutOfMemory;
+        if (c.CMS_signed_add1_attr_by_NID(info, nid, c.V_ASN1_SEQUENCE, attribute.ptr, @intCast(attribute.len)) != 1) return error.SigningFailed;
+
+        var pieces: openssl.Pieces = .{ .left = request.signed };
+        const method = openssl.Pieces.method() orelse return error.SigningFailed;
+        defer c.BIO_meth_free(method);
+        const content = c.BIO_new(method) orelse return error.SigningFailed;
+        defer _ = c.BIO_free(content);
+        c.BIO_set_data(content, &pieces);
+        c.BIO_set_init(content, 1);
+        if (c.CMS_final(cms, content, null, c.CMS_DETACHED | c.CMS_BINARY) != 1) return error.SigningFailed;
+        const length = c.i2d_CMS_ContentInfo(cms, null);
+        if (length <= 0) return error.SigningFailed;
+        const out = try a.alloc(u8, @intCast(length));
+        var end: [*c]u8 = out.ptr;
+        if (c.i2d_CMS_ContentInfo(cms, &end) != length) return error.SigningFailed;
+        return out;
+    }
+};
+
+test "a signature that names certificates after its own limits the chain that may be built" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const root = try identity(.rsa, "root", &authority_extensions, null, t - day, t + day);
+    defer root.deinit();
+    const middle = try identity(.p256, "authority", &authority_extensions, root, t - day, t + day);
+    defer middle.deinit();
+    const person = try identity(.p256, "signer", &signer_extensions, middle, t - day, t + day);
+    defer person.deinit();
+    const stranger = try identity(.p256, "stranger", &authority_extensions, root, t - day, t + day);
+    defer stranger.deinit();
+    const anchors: []const []const u8 = &.{try root.der(a)};
+    var key = try SigningKey.fromPem(
+        try keyPem(a, person.key, "secret"),
+        try certificatesPem(a, &.{ person.certificate, middle.certificate, root.certificate }),
+        "secret",
+    );
+    defer key.deinit();
+    const plain_file = try plain(a);
+
+    const middle_id = try certIdV2(a, middle.certificate, null);
+    const root_id = try certIdV2(a, root.certificate, null);
+    const Case = struct { []const []const u8, bool, bool };
+    // The entries after the signer's, whether the attribute is version 2, and whether a chain is built.
+    var many: std.ArrayList([]const u8) = .empty;
+    for (0..70) |_| try many.append(a, try certIdV2(a, stranger.certificate, null));
+    var late = try many.clone(a);
+    try late.insert(a, 66, middle_id);
+    var early = try many.clone(a);
+    try early.insert(a, 3, middle_id);
+    for ([_]Case{
+        // No more than the signer's: no limit.
+        .{ &.{}, true, true },
+        .{ &.{}, false, true },
+        // The authority named, with or without the root, in either order, in either version.
+        .{ &.{middle_id}, true, true },
+        .{ &.{ middle_id, root_id }, true, true },
+        .{ &.{ root_id, middle_id }, true, true },
+        .{ &.{try certIdV1(a, middle.certificate)}, false, true },
+        .{ &.{try certIdV2(a, middle.certificate, &sha384_oid)}, true, true },
+        // The authority left out, or someone else's named, or a hash by an algorithm not computed.
+        .{ &.{root_id}, true, false },
+        .{ &.{try certIdV2(a, stranger.certificate, null)}, true, false },
+        .{ &.{try certIdV2(a, middle.certificate, &.{ 0x2a, 0x03, 0x04 })}, true, false },
+        .{ &.{try certIdV1(a, stranger.certificate)}, false, false },
+        // Only so many entries are read.
+        .{ early.items, true, true },
+        .{ late.items, true, false },
+    }) |case| {
+        var naming: Naming = .{ .key = &key, .entries = case[0], .version2 = case[1], .a = a };
+        const out = try stamped2(a, plain_file, t, naming.signer());
+        const result = try check(a, out, .{ .now = t, .anchors = anchors });
+        try testing.expect(result.integrity.integrity == .intact);
+        errdefer std.debug.print("entries {d}, version 2 {}\n", .{ case[0].len, case[1] });
+        try testing.expectEqual(case[2], result.trusted.chain == .trusted);
+        if (!case[2]) try testing.expect(result.trusted.chain == .untrusted);
+        try testing.expect(result.integrity.integrity.intact.certificate_bound);
+    }
+}
+
+fn stamped2(a: Allocator, bytes: []const u8, t: i64, with: sign.Signer) ![]const u8 {
+    var doc = try pdf.Document.open(a, bytes, .{});
+    defer doc.deinit();
+    var out: std.Io.Writer.Allocating = .init(a);
+    try sign.sign(a, &doc, .{ .time = t, .format = .cades_detached }, with, &out.writer);
+    return out.written();
+}
+
+test "the limit applies to certificates from the file's store too, and never to the anchor or the signer" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const root = try identity(.rsa, "root", &authority_extensions, null, t - day, t + day);
+    defer root.deinit();
+    const middle = try identity(.p256, "authority", &authority_extensions, root, t - day, t + day);
+    defer middle.deinit();
+    const person = try identity(.p256, "signer", &signer_extensions, middle, t - day, t + day);
+    defer person.deinit();
+    const anchors: []const []const u8 = &.{try root.der(a)};
+    // Only the signer's certificate is in the value; the authority is in the store.
+    var key = try SigningKey.fromPem(try keyPem(a, person.key, "secret"), try certificatesPem(a, &.{person.certificate}), "secret");
+    defer key.deinit();
+    const base = try coreStore(a, try plain(a), .{ .certificates = &.{try middle.der(a)} });
+    for ([_]struct { []const []const u8, bool }{
+        .{ &.{}, true },
+        .{ &.{try certIdV2(a, middle.certificate, null)}, true },
+        .{ &.{try certIdV2(a, root.certificate, null)}, false },
+    }) |case| {
+        var naming: Naming = .{ .key = &key, .entries = case[0], .a = a };
+        const out = try stamped2(a, base, t, naming.signer());
+        const result = try check(a, out, .{ .now = t, .anchors = anchors });
+        try testing.expectEqual(case[1], result.trusted.chain == .trusted);
+        // The question the judge is asked, for `needed`, follows the same limit.
+        const asked = try questionFor(a, out, anchors, t);
+        const answer = try openssl.validation.needed(a, asked.request);
+        try testing.expectEqual(case[1], answer == .needed);
+    }
+}
