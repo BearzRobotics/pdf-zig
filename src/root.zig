@@ -115,6 +115,7 @@ test {
     _ = @import("compose_tests.zig");
     _ = @import("form.zig");
     _ = @import("image.zig");
+    _ = @import("jbig2_huffman.zig");
     _ = @import("ccitt.zig");
     _ = @import("image_tests.zig");
     _ = @import("interp_tests.zig");

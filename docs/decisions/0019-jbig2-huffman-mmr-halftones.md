@@ -116,10 +116,10 @@ typical-prediction and adaptive-pixel fields are **not read** when MMR is set (b
 ignored and no adaptive pixels follow). The work of the region's pixels is counted as before.
 Only the generic region uses it so far; steps B and C use it for the other places.
 
-**Read from T.88 and from memory, not checked against its text** (I have no copy here): that the
-MMR flag makes the template fields unused and omits the adaptive pixels, and that an end-of-block
-code is optional. Poppler and libtiff agree with the first on the fixtures, and the end-of-block
-case is tested both ways. If a file in the wild says otherwise, this is where to look.
+**Since checked against T.88's text** (6.2.6 and 7.4.6.2; step B had a copy): the MMR flag makes the
+template fields unused and omits the adaptive pixels (the standard says the template field must be 0,
+which pdf-zig does not insist on), and the end-of-block code is optional where the byte count is
+known. Where it is not known (halftone gray-scale images, step C) it is required.
 
 **Checked:**
 - `test/fixtures/jbig2/make_mmr.py` makes two streams with **ImageMagick's libtiff Group 4
@@ -138,3 +138,33 @@ case is tested both ways. If a file in the wild says otherwise, this is where to
   equivalent (a truncated end-of-block code cannot be formed from the zero bits past the data; the
   last code of a row cannot end in padding), left in the file as comments with the reasons. A
   redundant mask of the padding bits was removed (`appendRow` already leaves them 0 after the flip).
+
+## As built: step B, Huffman coding
+
+`jbig2_huffman.zig` (tables, bit reader, symbol ID lengths) and `jbig2_tables.zig` (B.1 to B.15,
+**generated** from the text of T.88 by `test/tools/gen_jbig2_tables.py`; the codes B.3 makes from them
+are compared with the codes the standard prints, for all fifteen). `jbig2.zig` reads code table
+segments (type 53), Huffman symbol dictionaries (collective bitmaps by MMR or uncompressed, custom
+tables, SDREFAGG with one refined symbol or an aggregate, exports by B.1) and Huffman text regions
+(all selection fields, custom tables in the order the segment refers to them, a symbol ID table sent
+by run codes, refinement with its own arithmetic decoder over RSIZE bytes). Written from T.88 alone.
+
+**Checked:**
+- **Annex H of T.88 itself**: pages 1 and 2 of its datastream (Huffman dictionaries, a Huffman text
+  region, an MMR generic region) decode to the ITU's reference image **everywhere but the halftone
+  region**, which is step C. This is a test now (the standard's bytes, without the halftone segments).
+- ITU's conformance data (kept local, not committed; terms unclear): **TT9 and TT10 (generic regions
+  by MMR and by arithmetic coding) decode with 0 differing bits.** TT1 is annex H's datastream. **TT2 to
+  TT8 do not decode** in pdf-zig, **nor in Poppler or jbig2dec** (which fail in the same places: the
+  dictionary's export runs come out wrong after the last symbol, whose glyphs are right). Cause not
+  found; not a sign of a Huffman fault since TT3 is arithmetic. Poppler also differs from the
+  reference on TT9 (as on the MMR stream of step A).
+- Tests with an encoder of our own: text regions over every corner, turning, strip size, operator and
+  offset; each standard table for each field; custom tables (with and without OOB); refinement by
+  four tables and by B.1 for sizes; 160 symbols with run-coded ID lengths; dictionaries by MMR, with
+  and without the end-of-block code, and uncompressed; custom tables; aggregation (one refined, one
+  gathered, with refinement inside); refusals for each rule (selection values, tables that are
+  missing, spare or the wrong kind, reserved bits, counts, cut data, limits); costs counted;
+  every allocation failing; 4000 damaged streams.
+- Each safeguard removed in turn (`test/tools/mutants-huffman.py`): all caught after tests were
+  added for 24 that the first run missed; two are equivalent (left as comments with reasons).

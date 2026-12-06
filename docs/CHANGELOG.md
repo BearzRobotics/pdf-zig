@@ -12,7 +12,10 @@
 ### JBIG2
 
 - **MMR generic regions** decode (decision 0019, step A) where they were `.codec`. `ccitt.decodeMmr` is
-  new. Huffman coding and halftones are still unsupported.
+  new.
+- **Huffman coding** decodes (step B): symbol dictionaries, text regions and custom code tables
+  (segment type 53), with the standard tables B.1 to B.15. Checked against annex H of T.88 and
+  ITU's conformance data TT9 and TT10. Halftones are still unsupported.
 
 ### Changed
 

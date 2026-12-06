@@ -481,13 +481,13 @@ test "JBIG2 that is not built or past a limit goes to the caller, and damaged JB
     defer arena.deinit();
     const a = arena.allocator();
     const globals = try streamBody(a, @embedFile("jbig2/symbols.jb2"));
-    // A segment of custom tables, which the decoder lacks.
-    const tables = "\x00\x00\x00\x09\x35\x00\x01\x00\x00\x00\x00";
+    // A segment of a reserved type, which the decoder lacks.
+    const tables = "\x00\x00\x00\x09\x36\x00\x01\x00\x00\x00\x00";
     const unsupported = try jbig2Result(a, &.{ try imageBody(a, jbig2_image, tables), globals });
     try testing.expectEqualStrings("JBIG2Decode", unsupported.codec.name);
     try testing.expectEqualStrings(tables, unsupported.codec.data);
     // In the globals just the same.
-    const lacking = try jbig2Result(a, &.{ try imageBody(a, jbig2_image, @embedFile("jbig2/text.jb2")), try streamBody(a, "\x00\x00\x00\x00\x35\x00\x00\x00\x00\x00\x00") });
+    const lacking = try jbig2Result(a, &.{ try imageBody(a, jbig2_image, @embedFile("jbig2/text.jb2")), try streamBody(a, "\x00\x00\x00\x00\x36\x00\x00\x00\x00\x00\x00") });
     try testing.expectEqualStrings("JBIG2Decode", lacking.codec.name);
 
     try testing.expectError(error.BadImage, jbig2Result(a, &.{try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", "x")}));
@@ -522,7 +522,7 @@ test "a JBIG2 stencil mask is applied, and one that cannot be decoded is left to
         for (0..16) |i| try testing.expectEqual(case[1], px.rgba[i * 4 + 3]);
     }
 
-    const tables = "\x00\x00\x00\x00\x35\x00\x01\x00\x00\x00\x00";
+    const tables = "\x00\x00\x00\x00\x36\x00\x01\x00\x00\x00\x00";
     const waiting = try decodeFirst(a, &.{
         try imageBody(a, base, "0123456789abcdef"),
         try imageBody(a, "/Width 8 /Height 2 /ImageMask true /Filter /JBIG2Decode", tables),

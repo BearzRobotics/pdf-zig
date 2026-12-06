@@ -14,6 +14,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const arith = @import("jbig2_arith.zig");
 const ccitt = @import("ccitt.zig");
+const huffman = @import("jbig2_huffman.zig");
 
 pub const Error = error{
     OutOfMemory,
@@ -158,6 +159,7 @@ const Type = struct {
     const end_of_stripe = 50;
     const end_of_file = 51;
     const profiles = 52;
+    const tables = 53;
     const extension = 62;
 };
 
@@ -177,6 +179,8 @@ const Segment = struct {
     kind: u6,
     /// Set for a symbol dictionary.
     dictionary: ?*const Dictionary = null,
+    /// Set for a code table (annex B).
+    table: ?*const huffman.Table = null,
     /// Set for an intermediate region, until a refinement takes it (8.2).
     kept: ?Kept = null,
 };
@@ -201,7 +205,12 @@ const Coding = struct {
     /// Whether each symbol is made from others by refinement or aggregation.
     refine: bool,
     refinement: Refinement,
+    /// Huffman coding, with no arithmetic coding of the symbols themselves.
+    huffman: bool = false,
 };
+
+/// Most lines that a code table may have.
+const max_table_lines = 1 << 16;
 
 const Decode = struct {
     a: Allocator,
@@ -218,6 +227,8 @@ const Decode = struct {
     seen: std.AutoHashMapUnmanaged(u32, Segment) = .empty,
     /// Pixels of all the symbols defined, which are all kept.
     symbol_pixels: u64 = 0,
+    /// The standard Huffman tables, made when first used.
+    standard_tables: [15]?huffman.Table = @splat(null),
 
     fn spend(self: *Decode, pixels: u64) Error!void {
         self.work = std.math.add(u64, self.work, pixels) catch return error.TooLarge;
@@ -255,6 +266,7 @@ const Decode = struct {
                 // there.
                 Type.end_of_page, Type.end_of_file => return true,
                 Type.end_of_stripe, Type.profiles => {},
+                Type.tables => try self.codeTable(head, data),
                 Type.extension => try extension(data),
                 else => return error.Unsupported,
             }
@@ -460,6 +472,7 @@ const Decode = struct {
         var last: ?*const Dictionary = null;
         for (head.refers) |number| {
             const other = self.seen.get(number).?;
+            if (other.kind == Type.tables) continue;
             const dictionary = other.dictionary orelse return error.BadData;
             if (dictionary.exports.len > self.limits.max_symbols - symbols.items.len) return error.TooLarge;
             try self.spend(dictionary.exports.len);
@@ -469,12 +482,59 @@ const Decode = struct {
         return .{ .symbols = symbols.items, .last = last };
     }
 
+    /// A code table segment (7.4.13, annex B).
+    fn codeTable(self: *Decode, head: Header, data: []const u8) Error!void {
+        if (head.refers.len != 0) return error.BadData;
+        const made = try huffman.Table.read(self.a, data, max_table_lines);
+        if (made.consumed != data.len) return error.BadData;
+        try self.spend(made.table.lines.len + item_cost);
+        const table = try self.a.create(huffman.Table);
+        table.* = made.table;
+        self.seen.getPtr(head.number).?.table = table;
+    }
+
+    /// Standard table B.`number`.
+    fn standardTable(self: *Decode, number: u8) Error!*const huffman.Table {
+        const slot = &self.standard_tables[number - 1];
+        if (slot.* == null) {
+            try self.spend(item_cost);
+            slot.* = try huffman.Table.standard(self.a, number);
+        }
+        return &slot.*.?;
+    }
+
+    /// The code tables that a segment refers to, in order.
+    fn referredTables(self: *Decode, head: Header) Error![]const *const huffman.Table {
+        var tables: std.ArrayList(*const huffman.Table) = .empty;
+        for (head.refers) |number| {
+            const other = self.seen.get(number).?;
+            if (other.kind != Type.tables) continue;
+            try tables.append(self.a, other.table orelse return error.BadData);
+        }
+        return tables.items;
+    }
+
+    /// The table that a selection field names: standard table `standards[selection]` (0 for a
+    /// value that no table has), or, for the value `custom_value`, the next of the tables that the
+    /// segment refers to. Whether it can code the out-of-band value must be as `out_of_band` says
+    /// (7.4.2.1.6 and 7.4.3.1.6).
+    fn pickTable(self: *Decode, selection: u2, standards: [4]u8, custom_value: u2, custom: *[]const *const huffman.Table, out_of_band: bool) Error!*const huffman.Table {
+        if (selection == custom_value) {
+            if (custom.len == 0) return error.BadData;
+            const table = custom.*[0];
+            custom.* = custom.*[1..];
+            if (table.hasOutOfBand() != out_of_band) return error.BadData;
+            return table;
+        }
+        if (standards[selection] == 0) return error.BadData;
+        return self.standardTable(standards[selection]);
+    }
+
     /// A symbol dictionary segment (7.4.2, with the procedure of 6.5).
     fn symbolDictionary(self: *Decode, head: Header, data: []const u8) Error!void {
         var at: usize = 0;
         const flags = try take(u16, data, &at);
-        // Huffman coding.
-        if (flags & 1 != 0) return error.Unsupported;
+        if (flags & 1 != 0) return self.symbolDictionaryHuffman(head, data, flags);
         const refine = flags & 2 != 0;
         // With it off, only these fields mean anything; the template of
         // refinement only with refinement.
@@ -557,7 +617,8 @@ const Decode = struct {
                         if (bitmap.pixels.len > 0) decodeRefinement(&decoder, statistics.refinement, coding.refinement, symbols.items[id], dx, dy, bitmap);
                     } else {
                         // A text region of earlier symbols (table 17).
-                        try self.textBody(&decoder, &text, .{
+                        var values: Values = .{ .arithmetic = .{ .decoder = &decoder, .coder = &text } };
+                        try self.textBody(&values, .{
                             .symbols = symbols.items,
                             .instances = @intCast(count),
                             .refine = true,
@@ -597,6 +658,188 @@ const Decode = struct {
         self.seen.getPtr(head.number).?.dictionary = dictionary;
     }
 
+    /// A symbol dictionary segment that is Huffman coded (7.4.2 and 6.5): `flags` are read.
+    fn symbolDictionaryHuffman(self: *Decode, head: Header, data: []const u8, flags: u16) Error!void {
+        var at: usize = 2;
+        const refine = flags & 2 != 0;
+        // The template and its pixels are for arithmetic coding; what is only for aggregation is
+        // 0 without it (7.4.2.1.1).
+        const meant: u16 = 0x7F | @as(u16, if (refine) 0x1380 else 0);
+        if (flags & ~meant != 0) return error.BadData;
+        var coding: Coding = .{
+            .generic = .{ .template = 0, .typical = false },
+            .refine = refine,
+            .refinement = .{ .template = @truncate(flags >> 12), .typical = false },
+            .huffman = true,
+        };
+        if (refine and coding.refinement.template == 0) try readRefinementPixels(&coding.refinement, data, &at);
+        const exported = try take(u32, data, &at);
+        const new = try take(u32, data, &at);
+
+        const input = try self.referredSymbols(head);
+        if (new > self.limits.max_symbols - input.symbols.len) return error.TooLarge;
+        const total = input.symbols.len + new;
+        if (exported > total) return error.BadData;
+
+        var custom = try self.referredTables(head);
+        const heights = try self.pickTable(@truncate(flags >> 2), .{ 4, 5, 0, 0 }, 3, &custom, false);
+        const widths = try self.pickTable(@truncate(flags >> 4), .{ 2, 3, 0, 0 }, 3, &custom, true);
+        const sizes = try self.pickTable(@truncate(flags >> 6), .{ 1, 0, 0, 0 }, 1, &custom, false);
+        const aggregates = try self.pickTable(@truncate(flags >> 7), .{ 1, 0, 0, 0 }, 1, &custom, false);
+        if (custom.len != 0) return error.BadData;
+        const runs = try self.standardTable(1);
+
+        try self.spend(Refinement.contexts);
+        const statistics: Statistics = .{
+            .generic = try self.a.alloc(arith.State, 0),
+            .refinement = try self.a.alloc(arith.State, Refinement.contexts),
+        };
+        if (flags & 0x100 != 0) {
+            const last = input.last orelse return error.BadData;
+            const retained = last.retained orelse return error.BadData;
+            if (!std.meta.eql(last.coding, coding)) return error.BadData;
+            @memcpy(statistics.refinement, retained.refinement);
+        } else @memset(statistics.refinement, 0);
+
+        // Aggregation (table 17): the tables are fixed, the symbols have codes of one length
+        // (6.5.8.2.3). The same bits are read throughout.
+        const id_length: u8 = @max(codeLength(total), 1);
+        var values: HuffmanValues = .{
+            .reader = .{ .data = data[at..] },
+            .first_s = try self.standardTable(6),
+            .delta_s = try self.standardTable(8),
+            .delta_t = try self.standardTable(11),
+            .rdw = try self.standardTable(15),
+            .rdh = try self.standardTable(15),
+            .rdx = try self.standardTable(15),
+            .rdy = try self.standardTable(15),
+            .rsize = try self.standardTable(1),
+            .ids = null,
+            .id_length = id_length,
+            .refinement_states = statistics.refinement,
+        };
+        var source: Values = .{ .huffman = &values };
+        var symbols: std.ArrayList(Bitmap) = .empty;
+        try symbols.appendSlice(self.a, input.symbols);
+
+        var height: i64 = 0;
+        var class_widths: std.ArrayList(i64) = .empty;
+        while (symbols.items.len < total) {
+            try self.spend(item_cost);
+            height = try stepped(height, try heights.decode(&values.reader), 1);
+            if (height < 0) return error.BadData;
+            var width: i64 = 0;
+            var all_widths: i64 = 0;
+            class_widths.clearRetainingCapacity();
+            while (try widths.decode(&values.reader)) |delta| {
+                if (symbols.items.len + class_widths.items.len == total) return error.BadData;
+                width = try stepped(width, delta, 1);
+                if (width < 0) return error.BadData;
+                try self.spend(item_cost);
+                if (!refine) {
+                    // The bitmaps follow, all of the class in one (6.5.9).
+                    all_widths = try stepped(all_widths, width, 1);
+                    try class_widths.append(self.a, width);
+                    continue;
+                }
+                const bitmap = try self.newSymbol(width, height);
+                const count = (try aggregates.decode(&values.reader)) orelse return error.BadData;
+                if (count < 1 or count > self.limits.max_symbols) return error.BadData;
+                if (count == 1) {
+                    // One symbol, refined (6.5.8.2.2).
+                    const id = try values.reader.bits(id_length);
+                    if (id >= symbols.items.len) return error.BadData;
+                    const dx = try stepped(0, try values.rdx.decode(&values.reader), 1);
+                    const dy = try stepped(0, try values.rdy.decode(&values.reader), 1);
+                    var own = try source.refinementData();
+                    if (bitmap.pixels.len > 0) decodeRefinement(own.decoder(), statistics.refinement, coding.refinement, symbols.items[id], dx, dy, bitmap);
+                    try source.refinementDone(own);
+                } else {
+                    try self.textBody(&source, .{
+                        .symbols = symbols.items,
+                        .instances = @intCast(count),
+                        .refine = true,
+                        .refinement = coding.refinement,
+                    }, bitmap);
+                }
+                try symbols.append(self.a, bitmap);
+            }
+            if (!refine) try self.heightClass(&values.reader, sizes, class_widths.items, all_widths, height, &symbols);
+        }
+
+        // Which are exported (6.5.10): runs of no and of yes in turn, by table B.1.
+        const out = try self.a.alloc(Bitmap, exported);
+        var count: usize = 0;
+        var index: usize = 0;
+        var wanted = false;
+        while (index < total) : (wanted = !wanted) {
+            try self.spend(item_cost);
+            const run = (try runs.decode(&values.reader)) orelse return error.BadData;
+            if (run < 0 or run > total - index) return error.BadData;
+            const length: usize = @intCast(run);
+            if (wanted) {
+                if (length > exported - count) return error.BadData;
+                @memcpy(out[count..][0..length], symbols.items[index..][0..length]);
+                count += length;
+            }
+            index += length;
+        }
+        if (count != exported) return error.BadData;
+
+        const dictionary = try self.a.create(Dictionary);
+        dictionary.* = .{
+            .exports = out,
+            .retained = if (flags & 0x200 != 0) statistics else null,
+            .coding = coding,
+        };
+        self.seen.getPtr(head.number).?.dictionary = dictionary;
+    }
+
+    /// The collective bitmap of a height class (6.5.9), cut into its symbols, which are added to
+    /// `symbols`. `sizes` is the table of SDHUFFBMSIZE.
+    fn heightClass(self: *Decode, reader: *huffman.BitReader, sizes: *const huffman.Table, widths: []const i64, all_widths: i64, height: i64, symbols: *std.ArrayList(Bitmap)) Error!void {
+        const size = (try sizes.decode(reader)) orelse return error.BadData;
+        reader.alignByte();
+        const rest = reader.rest();
+        if (size < 0 or size > rest.len) return error.BadData;
+        const empty = all_widths == 0 or height == 0;
+        var collective: Bitmap = .{ .width = 0, .height = 0, .pixels = &.{} };
+        var used: usize = @intCast(size);
+        if (!empty) {
+            if (all_widths > std.math.maxInt(u32) or height > std.math.maxInt(u32)) return error.TooLarge;
+            const columns: u32 = @intCast(all_widths);
+            const rows: u32 = @intCast(height);
+            const pixels = std.math.mul(u64, columns, rows) catch return error.TooLarge;
+            if (pixels > self.limits.max_pixels) return error.TooLarge;
+            try self.spend(pixels);
+            if (size == 0) {
+                // Not coded: rows padded to bytes (6.5.9, step 3).
+                const row_bytes = (@as(usize, columns) + 7) / 8;
+                const need = std.math.mul(usize, row_bytes, rows) catch return error.TooLarge;
+                if (need > rest.len) return error.BadData;
+                collective = try .init(self.a, columns, rows, 0);
+                for (0..rows) |y| for (0..columns) |x| {
+                    collective.pixels[y * columns + x] = (rest[y * row_bytes + x / 8] >> @intCast(7 - x % 8)) & 1;
+                };
+                used = need;
+            } else {
+                const max = std.math.cast(usize, pixels / 8 + rows) orelse return error.TooLarge;
+                collective = (try self.mmrBitmap(rest[0..used], columns, rows, max)).bitmap;
+            }
+        }
+        reader.pos += used * 8;
+        var left: usize = 0;
+        for (widths) |width| {
+            const symbol = try self.newSymbol(width, height);
+            for (0..symbol.height) |y| {
+                @memcpy(symbol.pixels[y * symbol.width ..][0..symbol.width], collective.pixels[y * collective.width + left ..][0..symbol.width]);
+            }
+            left += symbol.width;
+            try symbols.append(self.a, symbol);
+        }
+        if (collective.pixels.len > 0) self.a.free(collective.pixels);
+    }
+
     /// An empty bitmap for a symbol, paid for. One side may be 0.
     fn newSymbol(self: *Decode, width: i64, height: i64) Error!Bitmap {
         const empty = width == 0 or height == 0;
@@ -617,8 +860,7 @@ const Decode = struct {
         const region: Region = try .read(data);
         var at: usize = Region.size;
         const flags = try take(u16, data, &at);
-        // Huffman coding.
-        if (flags & 1 != 0) return error.Unsupported;
+        const huff = flags & 1 != 0;
         const refine = flags & 2 != 0;
         // The template of refinement means something only with it.
         if (!refine and flags & 0x8000 != 0) return error.BadData;
@@ -635,10 +877,13 @@ const Decode = struct {
             .offset = @as(i5, @bitCast(@as(u5, @truncate(flags >> 10)))),
         };
         const background: u1 = @truncate(flags >> 9);
+        // The Huffman flags are before the refinement pixels (7.4.3.1).
+        const huffman_flags: u16 = if (huff) try take(u16, data, &at) else 0;
         if (refine and text.refinement.template == 0) try readRefinementPixels(&text.refinement, data, &at);
         text.instances = try take(u32, data, &at);
         const input = try self.referredSymbols(head);
         text.symbols = input.symbols;
+        if (huff) return self.textRegionHuffman(head, data[at..], page, region, text, background, huffman_flags);
 
         const pixels = std.math.mul(u64, region.width, region.height) catch return error.TooLarge;
         if (pixels > self.limits.max_pixels) return error.TooLarge;
@@ -654,35 +899,75 @@ const Decode = struct {
         @memset(coder.ids, 0);
         @memset(coder.refinement_states, 0);
         var decoder: arith.Decoder = .init(data[at..]);
-        try self.textBody(&decoder, &coder, text, bitmap);
+        var values: Values = .{ .arithmetic = .{ .decoder = &decoder, .coder = &coder } };
+        try self.textBody(&values, text, bitmap);
+        try self.deliver(page, head, region, bitmap);
+    }
+
+    /// The rest of a text region segment that is Huffman coded: `data` starts at the symbol ID
+    /// Huffman decoding table (7.4.3.1.5).
+    fn textRegionHuffman(self: *Decode, head: Header, data: []const u8, page: Bitmap, region: Region, text: Text, background: u1, flags: u16) Error!void {
+        const pixels = std.math.mul(u64, region.width, region.height) catch return error.TooLarge;
+        if (pixels > self.limits.max_pixels) return error.TooLarge;
+        // Fields that mean nothing without refinement are 0 (7.4.3.1.2), and the top bit is reserved.
+        if (flags & 0x8000 != 0 or (!text.refine and flags & 0x7FC0 != 0)) return error.BadData;
+        var custom = try self.referredTables(head);
+        const field = struct {
+            fn at(f: u16, shift: u4) u2 {
+                return @truncate(f >> shift);
+            }
+        }.at;
+        var values: HuffmanValues = .{
+            .reader = .{ .data = data },
+            .first_s = try self.pickTable(field(flags, 0), .{ 6, 7, 0, 0 }, 3, &custom, false),
+            .delta_s = try self.pickTable(field(flags, 2), .{ 8, 9, 10, 0 }, 3, &custom, true),
+            .delta_t = try self.pickTable(field(flags, 4), .{ 11, 12, 13, 0 }, 3, &custom, false),
+            .rdw = try self.pickTable(field(flags, 6), .{ 14, 15, 0, 0 }, 3, &custom, false),
+            .rdh = try self.pickTable(field(flags, 8), .{ 14, 15, 0, 0 }, 3, &custom, false),
+            .rdx = try self.pickTable(field(flags, 10), .{ 14, 15, 0, 0 }, 3, &custom, false),
+            .rdy = try self.pickTable(field(flags, 12), .{ 14, 15, 0, 0 }, 3, &custom, false),
+            .rsize = try self.pickTable(@as(u2, @truncate(flags >> 14)) & 1, .{ 1, 0, 0, 0 }, 1, &custom, false),
+            .ids = null,
+            .log_strips = text.log_strips,
+            .refinement_states = try self.a.alloc(arith.State, Refinement.contexts),
+        };
+        // Exactly as many tables as the fields ask for.
+        if (custom.len != 0) return error.BadData;
+        @memset(values.refinement_states, 0);
+        try self.spend(pixels + text.symbols.len + Refinement.contexts);
+        const lengths = try huffman.readSymbolLengths(self.a, &values.reader, text.symbols.len);
+        const ids = try self.a.create(huffman.Table);
+        ids.* = try huffman.Table.fromLengths(self.a, lengths);
+        values.ids = ids;
+        const bitmap: Bitmap = try .init(self.a, region.width, region.height, background);
+        var source: Values = .{ .huffman = &values };
+        try self.textBody(&source, text, bitmap);
         try self.deliver(page, head, region, bitmap);
     }
 
     /// The text region decoding procedure (6.4.5), into `bitmap`, which holds
     /// the background.
-    fn textBody(self: *Decode, decoder: *arith.Decoder, coder: *TextCoder, text: Text, bitmap: Bitmap) Error!void {
+    fn textBody(self: *Decode, values: *Values, text: Text, bitmap: Bitmap) Error!void {
         const strips = @as(i64, 1) << text.log_strips;
-        var strip: i64 = -try stepped(0, coder.strip_steps.decode(decoder), strips);
+        var strip: i64 = -try stepped(0, try values.stripSteps(), strips);
         var first: i64 = 0;
         var done: u32 = 0;
         while (done < text.instances) {
-            strip = try stepped(strip, coder.strip_steps.decode(decoder), strips);
-            first = try stepped(first, coder.firsts.decode(decoder), 1);
+            strip = try stepped(strip, try values.stripSteps(), strips);
+            first = try stepped(first, try values.firstSteps(), 1);
             var s = first;
             // The instances of one strip.
             while (true) {
                 if (done == text.instances) return error.BadData;
                 try self.spend(item_cost);
-                const t = if (strips == 1) strip else try stepped(strip, coder.within.decode(decoder), 1);
-                const id = arith.symbolId(decoder, coder.ids, coder.id_length);
+                const t = if (strips == 1) strip else try stepped(strip, try values.withinSteps(), 1);
+                const id = try values.symbolId();
                 if (id >= text.symbols.len) return error.BadData;
                 var symbol = text.symbols[id];
                 var refined: ?Bitmap = null;
                 if (text.refine) {
-                    const bit = coder.refines.decode(decoder) orelse return error.BadData;
-                    if (bit != 0 and bit != 1) return error.BadData;
-                    if (bit == 1) {
-                        refined = try self.refineInstance(decoder, coder, text.refinement, symbol);
+                    if (try values.refines()) {
+                        refined = try self.refineInstance(values, text.refinement, symbol);
                         symbol = refined.?;
                     }
                 }
@@ -705,7 +990,7 @@ const Decode = struct {
                 if (!far) s += along - 1;
                 if (refined) |used| self.a.free(used.pixels);
                 done += 1;
-                const step = coder.steps.decode(decoder) orelse break;
+                const step = (try values.symbolSteps()) orelse break;
                 s = try stepped(s, step + text.offset, 1);
             }
         }
@@ -713,11 +998,11 @@ const Decode = struct {
 
     /// The bitmap of a refined symbol instance (6.4.11). It is paid for but
     /// not kept.
-    fn refineInstance(self: *Decode, decoder: *arith.Decoder, coder: *TextCoder, params: Refinement, original: Bitmap) Error!Bitmap {
-        const wider = try stepped(0, coder.wider.decode(decoder), 1);
-        const taller = try stepped(0, coder.taller.decode(decoder), 1);
-        const x = try stepped(0, coder.x_offsets.decode(decoder), 1);
-        const y = try stepped(0, coder.y_offsets.decode(decoder), 1);
+    fn refineInstance(self: *Decode, values: *Values, params: Refinement, original: Bitmap) Error!Bitmap {
+        const wider = try stepped(0, try values.wider(), 1);
+        const taller = try stepped(0, try values.taller(), 1);
+        const x = try stepped(0, try values.xOffset(), 1);
+        const y = try stepped(0, try values.yOffset(), 1);
         const width = original.width + wider;
         const height = original.height + taller;
         if (width < 0 or height < 0 or width > std.math.maxInt(u32) or height > std.math.maxInt(u32)) return error.BadData;
@@ -727,7 +1012,9 @@ const Decode = struct {
         try self.spend(pixels);
         const out: Bitmap = try .init(self.a, if (empty) 0 else @intCast(width), if (empty) 0 else @intCast(height), 0);
         // Half of the change in size, rounded down (table 12).
-        if (!empty) decodeRefinement(decoder, coder.refinement_states, params, original, @divFloor(wider, 2) + x, @divFloor(taller, 2) + y, out);
+        var own = try values.refinementData();
+        if (!empty) decodeRefinement(own.decoder(), values.refinementStates(), params, original, @divFloor(wider, 2) + x, @divFloor(taller, 2) + y, out);
+        try values.refinementDone(own);
         return out;
     }
 
@@ -759,6 +1046,152 @@ fn stepped(value: i64, step: ?i64, scale: i64) Error!i64 {
     if (out > max_coordinate or out < -max_coordinate) return error.BadData;
     return out;
 }
+
+/// Where the numbers of the text region procedure come from: the arithmetic decoder, or the
+/// Huffman tables and the bits of the segment.
+const Values = union(enum) {
+    arithmetic: struct { decoder: *arith.Decoder, coder: *TextCoder },
+    huffman: *HuffmanValues,
+
+    /// Each of these is a step, or null for what the coding cannot say (the out-of-band value).
+    fn stripSteps(self: Values) Error!?i64 {
+        return switch (self) {
+            .arithmetic => |m| m.coder.strip_steps.decode(m.decoder),
+            .huffman => |h| h.delta_t.decode(&h.reader),
+        };
+    }
+
+    fn firstSteps(self: Values) Error!?i64 {
+        return switch (self) {
+            .arithmetic => |m| m.coder.firsts.decode(m.decoder),
+            .huffman => |h| h.first_s.decode(&h.reader),
+        };
+    }
+
+    fn symbolSteps(self: Values) Error!?i64 {
+        return switch (self) {
+            .arithmetic => |m| m.coder.steps.decode(m.decoder),
+            .huffman => |h| h.delta_s.decode(&h.reader),
+        };
+    }
+
+    /// The part of T within a strip (6.4.9).
+    fn withinSteps(self: Values) Error!?i64 {
+        return switch (self) {
+            .arithmetic => |m| m.coder.within.decode(m.decoder),
+            .huffman => |h| @as(i64, try h.reader.bits(h.log_strips)),
+        };
+    }
+
+    fn symbolId(self: Values) Error!u64 {
+        switch (self) {
+            .arithmetic => |m| return arith.symbolId(m.decoder, m.coder.ids, m.coder.id_length),
+            .huffman => |h| {
+                const table = h.ids orelse return try h.reader.bits(h.id_length);
+                const value = (try table.decode(&h.reader)) orelse return error.BadData;
+                return @intCast(value);
+            },
+        }
+    }
+
+    /// RI of 6.4.11.
+    fn refines(self: Values) Error!bool {
+        switch (self) {
+            .arithmetic => |m| {
+                const bit = m.coder.refines.decode(m.decoder) orelse return error.BadData;
+                if (bit != 0 and bit != 1) return error.BadData;
+                return bit == 1;
+            },
+            .huffman => |h| return (try h.reader.bit()) == 1,
+        }
+    }
+
+    fn wider(self: Values) Error!?i64 {
+        return switch (self) {
+            .arithmetic => |m| m.coder.wider.decode(m.decoder),
+            .huffman => |h| h.rdw.decode(&h.reader),
+        };
+    }
+
+    fn taller(self: Values) Error!?i64 {
+        return switch (self) {
+            .arithmetic => |m| m.coder.taller.decode(m.decoder),
+            .huffman => |h| h.rdh.decode(&h.reader),
+        };
+    }
+
+    fn xOffset(self: Values) Error!?i64 {
+        return switch (self) {
+            .arithmetic => |m| m.coder.x_offsets.decode(m.decoder),
+            .huffman => |h| h.rdx.decode(&h.reader),
+        };
+    }
+
+    fn yOffset(self: Values) Error!?i64 {
+        return switch (self) {
+            .arithmetic => |m| m.coder.y_offsets.decode(m.decoder),
+            .huffman => |h| h.rdy.decode(&h.reader),
+        };
+    }
+
+    fn refinementStates(self: Values) []arith.State {
+        return switch (self) {
+            .arithmetic => |m| m.coder.refinement_states,
+            .huffman => |h| h.refinement_states,
+        };
+    }
+
+    /// What decodes a refinement: the one arithmetic decoder, or in Huffman coding a new one over
+    /// the bytes that the size just before them says (6.4.11, steps 5 and 7).
+    const Refinement_ = struct {
+        shared: ?*arith.Decoder = null,
+        own: arith.Decoder = undefined,
+        bytes: usize = 0,
+
+        fn decoder(self: *Refinement_) *arith.Decoder {
+            return self.shared orelse &self.own;
+        }
+    };
+
+    fn refinementData(self: Values) Error!Refinement_ {
+        switch (self) {
+            .arithmetic => |m| return .{ .shared = m.decoder },
+            .huffman => |h| {
+                const size = (try h.rsize.decode(&h.reader)) orelse return error.BadData;
+                h.reader.alignByte();
+                const rest = h.reader.rest();
+                if (size < 0 or size > rest.len) return error.BadData;
+                const bytes: usize = @intCast(size);
+                return .{ .own = .init(rest[0..bytes]), .bytes = bytes };
+            },
+        }
+    }
+
+    fn refinementDone(self: Values, data: Refinement_) Error!void {
+        switch (self) {
+            .arithmetic => {},
+            .huffman => |h| h.reader.pos += data.bytes * 8,
+        }
+    }
+};
+
+/// The Huffman tables of a text region, the bits they are read from, and the symbol codes.
+const HuffmanValues = struct {
+    reader: huffman.BitReader,
+    first_s: *const huffman.Table,
+    delta_s: *const huffman.Table,
+    delta_t: *const huffman.Table,
+    rdw: *const huffman.Table,
+    rdh: *const huffman.Table,
+    rdx: *const huffman.Table,
+    rdy: *const huffman.Table,
+    rsize: *const huffman.Table,
+    /// The codes of the symbols, or null where they all have the same length.
+    ids: ?*const huffman.Table,
+    id_length: u8 = 0,
+    log_strips: u2 = 0,
+    refinement_states: []arith.State,
+};
 
 /// The parameters of the text region decoding procedure (table 9), as far as
 /// they can differ.

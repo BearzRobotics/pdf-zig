@@ -533,7 +533,8 @@ test "what is damaged is refused, and what is not built is said to be unsupporte
         // reserved.
         .{ &.{ page, try segment(a, 1, 20, 1, "", good) }, error.Unsupported },
         .{ &.{ page, try segment(a, 1, 16, 1, "", good) }, error.Unsupported },
-        .{ &.{ page, try segment(a, 1, 53, 1, "", "x") }, error.Unsupported },
+        // A code table is built (decision 0019), and "x" is not one.
+        .{ &.{ page, try segment(a, 1, 53, 1, "", "x") }, error.BadData },
         .{ &.{ page, try segment(a, 1, 54, 1, "", "x") }, error.Unsupported },
         .{ &.{ page, try segment(a, 1, 63, 1, "", "x") }, error.Unsupported },
         // An extension that must be understood, and one cut short.
@@ -862,38 +863,84 @@ const TextOptions = struct {
 /// Codes instances into `e`, and draws what they should look like into
 /// `expected`: the rules of 6.4.5, said as where each box lies.
 fn putText(e: *Encoder, coders: *Coders, o: TextOptions, symbols: []const Picture, id_length: u5, strips: []const Strip, expected: ?Picture) !void {
+    var sink: ArithmeticSink = .{ .e = e, .coders = coders, .id_length = id_length };
+    try putTextWith(&sink, o, symbols, strips, expected);
+}
+
+/// What `putText` needs of the coding: the arithmetic one, or the Huffman one.
+const ArithmeticSink = struct {
+    e: *Encoder,
+    coders: *Coders,
+    id_length: u5,
+
+    fn stripDelta(self: *ArithmeticSink, v: i64) !void {
+        try self.coders.dt.put(self.e, v);
+    }
+    fn first(self: *ArithmeticSink, v: i64) !void {
+        try self.coders.fs.put(self.e, v);
+    }
+    fn delta(self: *ArithmeticSink, v: ?i64) !void {
+        try self.coders.ds.put(self.e, v);
+    }
+    fn within(self: *ArithmeticSink, v: u32) !void {
+        try self.coders.it.put(self.e, v);
+    }
+    fn id(self: *ArithmeticSink, v: u32) !void {
+        try putId(self.e, &self.coders.ids, self.id_length, v);
+    }
+    fn refined(self: *ArithmeticSink, yes: bool) !void {
+        try self.coders.ri.put(self.e, @intFromBool(yes));
+    }
+    fn wider(self: *ArithmeticSink, v: i64) !void {
+        try self.coders.rdw.put(self.e, v);
+    }
+    fn taller(self: *ArithmeticSink, v: i64) !void {
+        try self.coders.rdh.put(self.e, v);
+    }
+    fn dx(self: *ArithmeticSink, v: i64) !void {
+        try self.coders.rdx.put(self.e, v);
+    }
+    fn dy(self: *ArithmeticSink, v: i64) !void {
+        try self.coders.rdy.put(self.e, v);
+    }
+    fn refinement(self: *ArithmeticSink, params: Refining, picture: Picture, reference: Picture, x: i64, y: i64) !void {
+        try putRefinement(self.e, &self.coders.refinement, params, picture, reference, x, y);
+    }
+};
+
+fn putTextWith(sink: anytype, o: TextOptions, symbols: []const Picture, strips: []const Strip, expected: ?Picture) !void {
     const size = @as(i64, 1) << o.log_strips;
-    try coders.dt.put(e, o.start);
+    try sink.stripDelta(o.start);
     var strip: i64 = -o.start * size;
     var first: i64 = 0;
     for (strips) |one| {
-        try coders.dt.put(e, one.step);
+        try sink.stripDelta(one.step);
         strip += one.step * size;
         // The far edge along the strip of the instance before.
         var edge: i64 = undefined;
         for (one.instances, 0..) |instance, i| {
             var leading: i64 = undefined;
             if (i == 0) {
-                try coders.fs.put(e, instance.s);
+                try sink.first(instance.s);
                 first += instance.s;
                 leading = first;
             } else {
-                try coders.ds.put(e, instance.s);
+                try sink.delta(instance.s);
                 leading = edge + instance.s + o.offset;
             }
-            if (size > 1) try coders.it.put(e, instance.t);
-            try putId(e, &coders.ids, id_length, instance.id);
+            if (size > 1) try sink.within(instance.t);
+            try sink.id(instance.id);
             var picture = symbols[instance.id];
             if (o.refine) {
-                try coders.ri.put(e, @intFromBool(instance.refined != null));
+                try sink.refined(instance.refined != null);
                 if (instance.refined) |r| {
                     const wider = @as(i64, r.picture.width) - picture.width;
                     const taller = @as(i64, r.picture.height) - picture.height;
-                    try coders.rdw.put(e, wider);
-                    try coders.rdh.put(e, taller);
-                    try coders.rdx.put(e, r.x);
-                    try coders.rdy.put(e, r.y);
-                    try putRefinement(e, &coders.refinement, o.refinement, r.picture, picture, @divFloor(wider, 2) + r.x, @divFloor(taller, 2) + r.y);
+                    try sink.wider(wider);
+                    try sink.taller(taller);
+                    try sink.dx(r.x);
+                    try sink.dy(r.y);
+                    try sink.refinement(o.refinement, r.picture, picture, @divFloor(wider, 2) + r.x, @divFloor(taller, 2) + r.y);
                     picture = r.picture;
                 }
             }
@@ -920,7 +967,7 @@ fn putText(e: *Encoder, coders: *Coders, o: TextOptions, symbols: []const Pictur
                 };
             };
         }
-        try coders.ds.put(e, null);
+        try sink.delta(null);
     }
 }
 
@@ -1233,8 +1280,8 @@ test "dictionaries, text regions and refinements that break rules are refused" {
     };
     const Case = struct { []const []const u8, jbig2.Error };
     for ([_]Case{
-        // Dictionary flags and header.
-        .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 1, 1))}, error.Unsupported },
+        // Dictionary flags and header. Huffman coding has other fields than this arithmetic one.
+        .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 1, 1))}, error.TooLarge },
         .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 1, 4))}, error.BadData },
         .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 0, 0x10))}, error.BadData },
         .{ &.{try segment(a, 1, 0, 1, "", try with(a, one, 0, 0x20))}, error.BadData },
@@ -1259,8 +1306,9 @@ test "dictionaries, text regions and refinements that break rules are refused" {
         .{ &.{ try segment(a, 1, 0, 1, "", try with(a, one, 0, 2)), try segment(a, 2, 0, 1, &.{1}, try directDictionary(a, 0x400 | 0x100, &.{}, &.{ 0, 0, 0 }, 0, &states)) }, error.BadData },
         // A dictionary that refers to what is no dictionary.
         .{ &.{ try segment(a, 1, 62, 1, "", "\x20\x00\x00\x00"), try segment(a, 2, 0, 1, &.{1}, one) }, error.BadData },
-        // Text flags: Huffman, and a refinement template without refinement.
-        .{ &.{ four, try segment(a, 2, 6, 1, &.{1}, try with(a, plain_text, 18, 0x11)) }, error.Unsupported },
+        // Text flags: Huffman (whose fields the arithmetic data lacks), and a refinement template
+        // without refinement.
+        .{ &.{ four, try segment(a, 2, 6, 1, &.{1}, try with(a, plain_text, 18, 0x11)) }, error.BadData },
         .{ &.{ four, try segment(a, 2, 6, 1, &.{1}, try with(a, plain_text, 17, 0x80)) }, error.BadData },
         .{ &.{ four, try segment(a, 2, 6, 0, &.{}, plain_text) }, error.BadData },
         // Instances and no symbols.
@@ -1641,6 +1689,10 @@ const BitWriter = struct {
         }
     }
 
+    fn alignByte(self: *BitWriter) void {
+        self.count = (self.count + 7) / 8 * 8;
+    }
+
     fn codeFor(self: *BitWriter, set: []const fax.Code, length: u32) !void {
         for (set) |c| if (c.run == length) return self.put(c.code, c.len);
         return error.TestUnexpectedResult;
@@ -1836,4 +1888,1002 @@ test "MMR streams that libtiff's Group 4 encoder made decode to the page, or to 
     turned.pixels = try a.dupe(u8, picture.pixels);
     for (turned.pixels) |*pixel| pixel.* ^= 1;
     try expectImage(a, @embedFile("jbig2/mmr_inverted.jb2"), turned);
+}
+
+// ---- Huffman coding (decision 0019, step B) -----------------------------------------------------
+
+const huffman = @import("jbig2_huffman.zig");
+const standard_data = @import("jbig2_tables.zig");
+
+/// Writes `value` (null for OOB) by `table`.
+fn putHuffman(w: *BitWriter, table: huffman.Table, value: ?i64) !void {
+    for (table.lines, 0..) |line, number| {
+        if (line.prefix == 0) continue;
+        var offset: i64 = 0;
+        switch (line.kind) {
+            .out_of_band => if (value != null) continue,
+            .normal => {
+                const v = value orelse continue;
+                if (v < line.low or v >= line.low + (@as(i64, 1) << @intCast(line.range))) continue;
+                offset = v - line.low;
+            },
+            .lower => {
+                const v = value orelse continue;
+                if (v > line.low) continue;
+                offset = line.low - v;
+            },
+            .upper => {
+                const v = value orelse continue;
+                if (v < line.low) continue;
+                offset = v - line.low;
+            },
+        }
+        try w.put(table.code(number).?, line.prefix);
+        if (line.range > 0) try w.put(std.math.cast(u32, offset) orelse {
+            std.debug.print("value {?} line {d} kind {t} low {d} range {d} offset {d}\n", .{ value, number, line.kind, line.low, line.range, offset });
+            return error.TestUnexpectedResult;
+        }, line.range);
+        return;
+    }
+    return error.TestUnexpectedResult;
+}
+
+fn bitsFor(value: u32) u8 {
+    var n: u8 = 0;
+    while (value >> @intCast(n) != 0) n += 1;
+    return @max(n, 1);
+}
+
+/// A code table segment's data for `given` (B.2).
+fn tableBytes(a: Allocator, given: standard_data.Standard) ![]const u8 {
+    var longest: u8 = @max(given.lower, @max(given.upper, given.out_of_band));
+    var widest: u8 = 0;
+    var span: i64 = 0;
+    for (given.lines) |line| {
+        longest = @max(longest, line[0]);
+        widest = @max(widest, line[1]);
+        span += @as(i64, 1) << @intCast(line[1]);
+    }
+    const prefix_bits = bitsFor(longest);
+    const range_bits = bitsFor(widest);
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(a, @as(u8, @intFromBool(given.oob)) | (prefix_bits - 1) << 1 | (range_bits - 1) << 4);
+    try int(a, &out, i32, given.low);
+    try int(a, &out, i32, @intCast(@as(i64, given.low) + span));
+    var w: BitWriter = .{ .a = a };
+    for (given.lines) |line| {
+        try w.put(line[0], prefix_bits);
+        try w.put(line[1], range_bits);
+    }
+    try w.put(given.lower, prefix_bits);
+    try w.put(given.upper, prefix_bits);
+    if (given.oob) try w.put(given.out_of_band, prefix_bits);
+    try out.appendSlice(a, w.out.items);
+    return out.items;
+}
+
+/// A table of the test's own, with other codes than any of the standard ones.
+const own_dt: standard_data.Standard = .{
+    .oob = false,
+    .low = 0,
+    .lines = &.{ .{ 1, 0 }, .{ 2, 0 }, .{ 3, 0 }, .{ 4, 3 } },
+    .lower = 0,
+    .upper = 4,
+    .out_of_band = 0,
+    .printed = &.{},
+};
+const own_fs: standard_data.Standard = .{
+    .oob = false,
+    .low = -8,
+    .lines = &.{ .{ 3, 3 }, .{ 2, 4 }, .{ 2, 5 } },
+    .lower = 3,
+    .upper = 3,
+    .out_of_band = 0,
+    .printed = &.{},
+};
+const own_ds: standard_data.Standard = .{
+    .oob = true,
+    .low = -2,
+    .lines = &.{ .{ 3, 1 }, .{ 2, 0 }, .{ 3, 2 }, .{ 3, 6 } },
+    .lower = 4,
+    .upper = 4,
+    .out_of_band = 2,
+    .printed = &.{},
+};
+
+fn tableOf(a: Allocator, given: standard_data.Standard) !huffman.Table {
+    return (try huffman.Table.read(a, try tableBytes(a, given), 1000)).table;
+}
+
+const Selection = struct { fs: u2 = 0, ds: u2 = 0, dt: u2 = 0, rdw: u2 = 0, rdh: u2 = 0, rdx: u2 = 0, rdy: u2 = 0, rsize: u1 = 0 };
+
+fn pick(a: Allocator, selection: u2, standards: [4]u8, custom_value: u2, customs: *[]const huffman.Table) !huffman.Table {
+    if (selection == custom_value) {
+        const table = customs.*[0];
+        customs.* = customs.*[1..];
+        return table;
+    }
+    return huffman.Table.standard(a, standards[selection]);
+}
+
+const HuffmanSink = struct {
+    a: Allocator,
+    w: *BitWriter,
+    first_s: huffman.Table,
+    delta_s: huffman.Table,
+    delta_t: huffman.Table,
+    rdw: huffman.Table,
+    rdh: huffman.Table,
+    rdx: huffman.Table,
+    rdy: huffman.Table,
+    rsize: huffman.Table,
+    ids: ?huffman.Table = null,
+    id_length: u8 = 0,
+    log_strips: u2 = 0,
+    states: [1 << 13]arith.State = @splat(0),
+
+    fn init(a: Allocator, w: *BitWriter, sel: Selection, customs_in: []const huffman.Table) !HuffmanSink {
+        var customs = customs_in;
+        return .{
+            .a = a,
+            .w = w,
+            .first_s = try pick(a, sel.fs, .{ 6, 7, 0, 0 }, 3, &customs),
+            .delta_s = try pick(a, sel.ds, .{ 8, 9, 10, 0 }, 3, &customs),
+            .delta_t = try pick(a, sel.dt, .{ 11, 12, 13, 0 }, 3, &customs),
+            .rdw = try pick(a, sel.rdw, .{ 14, 15, 0, 0 }, 3, &customs),
+            .rdh = try pick(a, sel.rdh, .{ 14, 15, 0, 0 }, 3, &customs),
+            .rdx = try pick(a, sel.rdx, .{ 14, 15, 0, 0 }, 3, &customs),
+            .rdy = try pick(a, sel.rdy, .{ 14, 15, 0, 0 }, 3, &customs),
+            .rsize = try pick(a, sel.rsize, .{ 1, 0, 0, 0 }, 1, &customs),
+        };
+    }
+
+    fn stripDelta(self: *HuffmanSink, v: i64) !void {
+        try putHuffman(self.w, self.delta_t, v);
+    }
+    fn first(self: *HuffmanSink, v: i64) !void {
+        try putHuffman(self.w, self.first_s, v);
+    }
+    fn delta(self: *HuffmanSink, v: ?i64) !void {
+        try putHuffman(self.w, self.delta_s, v);
+    }
+    fn within(self: *HuffmanSink, v: u32) !void {
+        try self.w.put(v, self.log_strips);
+    }
+    fn id(self: *HuffmanSink, v: u32) !void {
+        if (self.ids) |table| return putHuffman(self.w, table, v);
+        try self.w.put(v, self.id_length);
+    }
+    fn refined(self: *HuffmanSink, yes: bool) !void {
+        try self.w.put(@intFromBool(yes), 1);
+    }
+    fn wider(self: *HuffmanSink, v: i64) !void {
+        try putHuffman(self.w, self.rdw, v);
+    }
+    fn taller(self: *HuffmanSink, v: i64) !void {
+        try putHuffman(self.w, self.rdh, v);
+    }
+    fn dx(self: *HuffmanSink, v: i64) !void {
+        try putHuffman(self.w, self.rdx, v);
+    }
+    fn dy(self: *HuffmanSink, v: i64) !void {
+        try putHuffman(self.w, self.rdy, v);
+    }
+    fn refinement(self: *HuffmanSink, params: Refining, picture: Picture, reference: Picture, x: i64, y: i64) !void {
+        var e = try Encoder.init(self.a);
+        try putRefinement(&e, &self.states, params, picture, reference, x, y);
+        const bytes = try e.finish();
+        try putHuffman(self.w, self.rsize, @intCast(bytes.len));
+        self.w.alignByte();
+        for (bytes) |b| try self.w.put(b, 8);
+    }
+};
+
+/// The symbol ID code lengths as 7.4.3.1.7 sends them: run codes of 6 bits each, then the lengths
+/// by those, with the repeats where they pay.
+fn putSymbolLengths(a: Allocator, w: *BitWriter, lengths: []const u8) !void {
+    var codes: std.ArrayList([3]u32) = .empty;
+    var used: [35]bool = @splat(false);
+    var i: usize = 0;
+    while (i < lengths.len) {
+        const length = lengths[i];
+        var run: usize = 1;
+        while (i + run < lengths.len and lengths[i + run] == length) run += 1;
+        if (length == 0 and run >= 11) {
+            const n = @min(run, 138);
+            try codes.append(a, .{ 34, @intCast(n - 11), 7 });
+            i += n;
+        } else if (length == 0 and run >= 3) {
+            const n = @min(run, 10);
+            try codes.append(a, .{ 33, @intCast(n - 3), 3 });
+            i += n;
+        } else if (length != 0 and i > 0 and lengths[i - 1] == length and run >= 3) {
+            const n = @min(run, 6);
+            try codes.append(a, .{ 32, @intCast(n - 3), 2 });
+            i += n;
+        } else {
+            try codes.append(a, .{ length, 0, 0 });
+            i += 1;
+        }
+    }
+    var run_lengths: [35]u8 = @splat(0);
+    for (codes.items) |c| used[c[0]] = true;
+    for (&run_lengths, used) |*length, yes| length.* = if (yes) 6 else 0;
+    for (run_lengths) |length| try w.put(length, 4);
+    const table = try huffman.Table.fromLengths(a, &run_lengths);
+    for (codes.items) |c| {
+        try putHuffman(w, table, c[0]);
+        if (c[2] != 0) try w.put(c[1], @intCast(c[2]));
+    }
+    w.alignByte();
+}
+
+/// The data of a Huffman coded text region segment at the page's corner, and its bitmap.
+fn textDataHuffman(a: Allocator, o: TextOptions, symbols: []const Picture, lengths: []const u8, strips: []const Strip, sel: Selection, customs: []const huffman.Table) !Built {
+    var out: std.ArrayList(u8) = .empty;
+    for ([_]u32{ o.width, o.height, 0, 0 }) |v| try int(a, &out, u32, v);
+    try out.append(a, 4);
+    var flags: u16 = 1 | @as(u16, @intFromBool(o.refine)) << 1;
+    flags |= @as(u16, o.log_strips) << 2 | @as(u16, o.corner) << 4 | @as(u16, @intFromBool(o.transposed)) << 6 |
+        @as(u16, o.operator) << 7 | @as(u16, o.background) << 9 | @as(u16, @as(u5, @bitCast(o.offset))) << 10;
+    if (o.refine) flags |= @as(u16, o.refinement.template) << 15;
+    try int(a, &out, u16, flags);
+    const selected: u16 = @as(u16, sel.fs) | @as(u16, sel.ds) << 2 | @as(u16, sel.dt) << 4 | @as(u16, sel.rdw) << 6 |
+        @as(u16, sel.rdh) << 8 | @as(u16, sel.rdx) << 10 | @as(u16, sel.rdy) << 12 | @as(u16, sel.rsize) << 14;
+    try int(a, &out, u16, selected);
+    if (o.refine and o.refinement.template == 0) try atBytes(a, &out, &o.refinement.at);
+    try int(a, &out, u32, instanceCount(strips));
+    const expected: Picture = .{ .width = o.width, .height = o.height, .pixels = try a.alloc(u8, @as(usize, o.width) * o.height) };
+    @memset(expected.pixels, o.background);
+    var w: BitWriter = .{ .a = a };
+    try putSymbolLengths(a, &w, lengths);
+    var sink = try HuffmanSink.init(a, &w, sel, customs);
+    sink.ids = try huffman.Table.fromLengths(a, lengths);
+    sink.log_strips = o.log_strips;
+    try putTextWith(&sink, o, symbols, strips, expected);
+    try out.appendSlice(a, w.out.items);
+    return .{ .data = out.items, .expected = expected };
+}
+
+fn tableSegment(a: Allocator, number: u32, given: standard_data.Standard) ![]const u8 {
+    return segment(a, number, 53, 1, "", try tableBytes(a, given));
+}
+
+// What the text region tests draw: the strips of the arithmetic test, whatever the corner.
+fn stripsFor(a: Allocator, last: u32, log_strips: usize, third: i64) ![]const Strip {
+    return a.dupe(Strip, &.{
+        .{ .step = 1, .instances = try a.dupe(Instance, &.{ .{ .id = 0, .s = 2, .t = 0 }, .{ .id = 1, .s = 1, .t = last }, .{ .id = 2, .s = -3 }, .{ .id = 3, .s = 2 } }) },
+        .{ .step = if (log_strips < 2) 17 else 4, .instances = try a.dupe(Instance, &.{ .{ .id = 3, .s = -7 }, .{ .id = 3, .s = 25 }, .{ .id = 1, .s = 900 }, .{ .id = 0, .s = -950 } }) },
+        .{ .step = third, .instances = try a.dupe(Instance, &.{.{ .id = 1, .s = 30, .t = last }}) },
+    });
+}
+
+test "Huffman text regions: strips, corners, turning, operators and offsets" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const symbols = try fourSymbols(arena.allocator());
+    var round: u32 = 0;
+    for (0..4) |corner| for ([_]bool{ false, true }) |transposed| for (0..4) |log_strips| {
+        var inner = std.heap.ArenaAllocator.init(testing.allocator);
+        defer inner.deinit();
+        const a = inner.allocator();
+        round += 1;
+        const last: u32 = (@as(u32, 1) << @intCast(log_strips)) - 1;
+        // The standard tables for the step to the next strip code 1 and more only.
+        const strips = try stripsFor(a, last, log_strips, 5);
+        const lengths = ([_][4]u8{ .{ 1, 2, 3, 3 }, .{ 3, 3, 2, 1 }, .{ 2, 2, 2, 2 } })[round % 3];
+        const built = try textDataHuffman(a, .{
+            .width = 47,
+            .height = 39,
+            .log_strips = @intCast(log_strips),
+            .corner = @intCast(corner),
+            .transposed = transposed,
+            .operator = @intCast(round / 3 % 4),
+            .background = @truncate(round),
+            .offset = ([_]i5{ 0, 3, -16, 15 })[round % 4],
+            .start = ([_]i64{ 1, 2, 4 })[round % 3],
+        }, symbols, &lengths, strips, .{}, &.{});
+        const bytes = try stream(a, &.{
+            try pageInfo(a, 47, 39, 0),
+            try fourDictionary(a),
+            try segment(a, 2, 6, 1, &.{1}, built.data),
+        });
+        expectImage(a, bytes, built.expected) catch |err| {
+            std.debug.print("round {d}: corner {d}, transposed {}, strips 1 << {d}\n", .{ round, corner, transposed, log_strips });
+            return err;
+        };
+    };
+}
+
+/// A page with a dictionary of `fourSymbols`, the code tables `customs` as segments, and a Huffman
+/// text region that refers to all of them; decoded, it must be what `o` and `strips` say.
+fn huffmanCase(a: Allocator, o: TextOptions, strips: []const Strip, lengths: []const u8, sel: Selection, customs: []const standard_data.Standard) !void {
+    errdefer std.debug.print("selection {any}, {d} tables sent\n", .{ sel, customs.len });
+    const symbols = try fourSymbols(a);
+    var tables: std.ArrayList(huffman.Table) = .empty;
+    var parts: std.ArrayList([]const u8) = .empty;
+    try parts.append(a, try pageInfo(a, o.width, o.height, 0));
+    try parts.append(a, try fourDictionary(a));
+    var refs: std.ArrayList(u8) = .empty;
+    try refs.append(a, 1);
+    for (customs, 0..) |given, i| {
+        try parts.append(a, try tableSegment(a, @intCast(2 + i), given));
+        try refs.append(a, @intCast(2 + i));
+        try tables.append(a, try tableOf(a, given));
+    }
+    const built = try textDataHuffman(a, o, symbols, lengths, strips, sel, tables.items);
+    try parts.append(a, try segment(a, @intCast(2 + customs.len), 6, 1, refs.items, built.data));
+    try expectImage(a, try stream(a, parts.items), built.expected);
+}
+
+const own_dt_both_ways: standard_data.Standard = .{
+    .oob = false,
+    .low = -3,
+    .lines = &.{ .{ 3, 1 }, .{ 2, 1 }, .{ 1, 2 }, .{ 4, 3 } },
+    .lower = 0,
+    .upper = 4,
+    .out_of_band = 0,
+    .printed = &.{},
+};
+
+test "Huffman text regions: every standard table for the steps, and tables that the segment sends" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const forward = try stripsFor(a, 1, 1, 5);
+    const both = try stripsFor(a, 1, 1, -3);
+    const base: TextOptions = .{ .width = 47, .height = 39, .log_strips = 1, .start = 1 };
+    for (0..2) |fs| for (0..3) |ds| for (0..3) |dt| {
+        try huffmanCase(a, base, forward, &.{ 1, 2, 3, 3 }, .{ .fs = @intCast(fs), .ds = @intCast(ds), .dt = @intCast(dt) }, &.{});
+    };
+    // The standard tables, sent as they are.
+    const all = [3]standard_data.Standard{ standard_data.tables[5], standard_data.tables[7], standard_data.tables[10] };
+    try huffmanCase(a, base, forward, &.{ 1, 2, 3, 3 }, .{ .fs = 3, .ds = 3, .dt = 3 }, &all);
+    // Each of the three alone, among standard ones.
+    try huffmanCase(a, base, forward, &.{ 1, 2, 3, 3 }, .{ .fs = 3, .ds = 1 }, &.{standard_data.tables[5]});
+    try huffmanCase(a, base, forward, &.{ 1, 2, 3, 3 }, .{ .ds = 3, .dt = 2 }, &.{standard_data.tables[8]});
+    try huffmanCase(a, base, forward, &.{ 1, 2, 3, 3 }, .{ .fs = 1, .dt = 3 }, &.{standard_data.tables[10]});
+    // Tables of the test's own: the one for the steps between strips reaches back as well.
+    try huffmanCase(a, .{ .width = 47, .height = 39, .log_strips = 1, .start = -1 }, both, &.{ 1, 2, 3, 3 }, .{ .fs = 3, .ds = 3, .dt = 3 }, &.{ own_fs, own_ds, own_dt_both_ways });
+    try huffmanCase(a, .{ .width = 47, .height = 39, .log_strips = 0, .start = 0 }, try stripsFor(a, 0, 0, 5), &.{ 1, 2, 3, 3 }, .{ .dt = 3 }, &.{own_dt});
+}
+
+test "Huffman text regions with refined instances, by every table that the refinement may use" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const strips = try a.dupe(Strip, &.{.{
+        .step = 14,
+        .instances = try a.dupe(Instance, &.{
+            .{ .id = 0, .s = 1, .refined = .{ .picture = try shape(a, 8, 12, 31), .x = 1, .y = -2 } },
+            .{ .id = 3, .s = 2, .refined = .{ .picture = try shape(a, 5, 3, 32), .x = -3, .y = 4 } },
+            .{ .id = 1, .s = 2 },
+            .{ .id = 2, .s = 2, .refined = .{ .picture = try shape(a, 6, 6, 33) } },
+            .{ .id = 3, .s = 2, .refined = .{ .picture = try shape(a, 0, 6, 34) } },
+            .{ .id = 3, .s = 2 },
+        }),
+    }});
+    // Table B.14 codes only -2 to 2: changes of that size.
+    const small = try a.dupe(Strip, &.{.{
+        .step = 14,
+        .instances = try a.dupe(Instance, &.{
+            .{ .id = 0, .s = 1, .refined = .{ .picture = try shape(a, 7, 10, 31), .x = 1, .y = -1 } },
+            .{ .id = 3, .s = 2, .refined = .{ .picture = try shape(a, 7, 7, 32), .x = -2, .y = 2 } },
+            .{ .id = 1, .s = 2 },
+            .{ .id = 2, .s = 2, .refined = .{ .picture = try shape(a, 3, 2, 33) } },
+            .{ .id = 3, .s = 2 },
+        }),
+    }});
+    const wide_rsize: standard_data.Standard = standard_data.tables[0];
+    for ([_]Refining{ .{}, .{ .template = 1 } }) |refining| {
+        const o: TextOptions = .{ .width = 60, .height = 30, .refine = true, .refinement = refining, .start = 1 };
+        try huffmanCase(a, o, small, &.{ 1, 2, 3, 3 }, .{}, &.{});
+        try huffmanCase(a, o, strips, &.{ 1, 2, 3, 3 }, .{ .rdw = 1, .rdh = 1, .rdx = 1, .rdy = 1 }, &.{});
+        try huffmanCase(a, o, small, &.{ 1, 2, 3, 3 }, .{ .rdw = 1, .rdx = 1 }, &.{});
+        // Some of them and the size, sent: B.15 twice, and the size by B.1 (the header of a
+        // segment refers to four others at most).
+        const b15 = standard_data.tables[14];
+        try huffmanCase(a, o, strips, &.{ 1, 2, 3, 3 }, .{ .rdw = 3, .rdh = 1, .rdx = 3, .rdy = 1, .rsize = 1 }, &.{ b15, b15, wide_rsize });
+    }
+}
+
+test "Huffman text regions: many symbols, whose code lengths are sent by runs" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 160 symbols, in classes of heights; only some of them are used and so have codes.
+    var pictures: std.ArrayList(Picture) = .empty;
+    var classes: std.ArrayList(Class) = .empty;
+    for (0..8) |height_class| {
+        var group: std.ArrayList(Picture) = .empty;
+        for (0..20) |i| try group.append(a, try shape(a, @intCast(3 + (i + height_class) % 6), @intCast(4 + height_class), @intCast(height_class * 20 + i)));
+        try classes.append(a, .{ .height = @intCast(4 + height_class), .symbols = group.items });
+        try pictures.appendSlice(a, group.items);
+    }
+    var states: [1 << 16]arith.State = @splat(0);
+    const dictionary = try segment(a, 1, 0, 1, "", try directDictionary(a, 0, classes.items, &.{ 0, 160 }, 160, &states));
+    var lengths: [160]u8 = @splat(0);
+    // Four with codes of length 2, with long and short runs of zeros between them, and a repeat.
+    const used = [_]u32{ 0, 30, 31, 159 };
+    for (used) |i| lengths[i] = 2;
+    const o: TextOptions = .{ .width = 90, .height = 40, .start = 1 };
+    const strips = try a.dupe(Strip, &.{.{ .step = 3, .instances = try a.dupe(Instance, &.{
+        .{ .id = 0, .s = 1 }, .{ .id = 30, .s = 2 }, .{ .id = 31, .s = 2 }, .{ .id = 159, .s = 2 }, .{ .id = 30, .s = 3 },
+    }) }});
+    const built = try textDataHuffman(a, o, pictures.items, &lengths, strips, .{}, &.{});
+    const bytes = try stream(a, &.{ try pageInfo(a, 90, 40, 0), dictionary, try segment(a, 2, 6, 1, &.{1}, built.data) });
+    try expectImage(a, bytes, built.expected);
+}
+
+const BitmapMode = enum { mmr, mmr_end_of_block, raw };
+
+const DictionaryOptions = struct { dh: u2 = 1, dw: u2 = 0, bm: u1 = 0, mode: BitmapMode = .mmr };
+
+/// A Huffman coded symbol dictionary's data, of symbols that are coded directly: heights and widths
+/// by the tables, the bitmaps of each class in one, and the exports by table B.1.
+fn huffmanDictionary(a: Allocator, o: DictionaryOptions, classes: []const Class, runs: []const u32, exported: u32, customs_in: []const huffman.Table) ![]const u8 {
+    var customs = customs_in;
+    const heights = try pick(a, o.dh, .{ 4, 5, 0, 0 }, 3, &customs);
+    const widths = try pick(a, o.dw, .{ 2, 3, 0, 0 }, 3, &customs);
+    const sizes = try pick(a, o.bm, .{ 1, 0, 0, 0 }, 1, &customs);
+    const run_table = try huffman.Table.standard(a, 1);
+    var total: u32 = 0;
+    for (classes) |class| total += @intCast(class.symbols.len);
+    var out: std.ArrayList(u8) = .empty;
+    try int(a, &out, u16, 1 | @as(u16, o.dh) << 2 | @as(u16, o.dw) << 4 | @as(u16, o.bm) << 6);
+    try int(a, &out, u32, exported);
+    try int(a, &out, u32, total);
+    var w: BitWriter = .{ .a = a };
+    var height: i64 = 0;
+    for (classes) |class| {
+        try putHuffman(&w, heights, @as(i64, class.height) - height);
+        height = class.height;
+        var width: i64 = 0;
+        var together: u32 = 0;
+        for (class.symbols) |symbol| {
+            try putHuffman(&w, widths, @as(i64, symbol.width) - width);
+            width = symbol.width;
+            together += symbol.width;
+        }
+        try putHuffman(&w, widths, null);
+        const strip: Picture = .{ .width = together, .height = class.height, .pixels = try a.alloc(u8, @as(usize, together) * class.height) };
+        var left: usize = 0;
+        for (class.symbols) |symbol| {
+            for (0..class.height) |y| @memcpy(strip.pixels[y * together + left ..][0..symbol.width], symbol.pixels[y * symbol.width ..][0..symbol.width]);
+            left += symbol.width;
+        }
+        if (together == 0 or class.height == 0) {
+            try putHuffman(&w, sizes, 0);
+            w.alignByte();
+        } else if (o.mode == .raw) {
+            try putHuffman(&w, sizes, 0);
+            w.alignByte();
+            for (try strip.packed_(a)) |byte| try w.put(byte, 8);
+        } else {
+            const coded = try mmr(a, strip, o.mode == .mmr_end_of_block);
+            try putHuffman(&w, sizes, @intCast(coded.len));
+            w.alignByte();
+            for (coded) |byte| try w.put(byte, 8);
+        }
+    }
+    for (runs) |length| try putHuffman(&w, run_table, length);
+    try out.appendSlice(a, w.out.items);
+    return out.items;
+}
+
+/// Runs of the export flags that `exports` gives, in the form B.1 codes.
+fn exportRuns(a: Allocator, exports: []const bool) ![]const u32 {
+    var out: std.ArrayList(u32) = .empty;
+    var wanted = false;
+    var i: usize = 0;
+    while (i < exports.len) {
+        var n: u32 = 0;
+        while (i < exports.len and exports[i] == wanted) : (i += 1) n += 1;
+        try out.append(a, n);
+        wanted = !wanted;
+    }
+    return out.items;
+}
+
+/// A page with a Huffman coded dictionary (with the tables `customs` before it) and an arithmetic
+/// text region that draws each exported symbol once: the picture is what the symbols look like.
+fn dictionaryCase(a: Allocator, o: DictionaryOptions, classes: []const Class, exports: []const bool, customs: []const standard_data.Standard) !void {
+    errdefer std.debug.print("dictionary {any}, {d} tables sent\n", .{ o, customs.len });
+    var flat: std.ArrayList(Picture) = .empty;
+    for (classes) |class| try flat.appendSlice(a, class.symbols);
+    var shown: std.ArrayList(Picture) = .empty;
+    for (flat.items, exports) |picture, yes| if (yes) try shown.append(a, picture);
+    var parts: std.ArrayList([]const u8) = .empty;
+    try parts.append(a, try pageInfo(a, 80, 40, 0));
+    var tables: std.ArrayList(huffman.Table) = .empty;
+    var refs: std.ArrayList(u8) = .empty;
+    for (customs, 0..) |given, i| {
+        try parts.append(a, try tableSegment(a, @intCast(1 + i), given));
+        try refs.append(a, @intCast(1 + i));
+        try tables.append(a, try tableOf(a, given));
+    }
+    var exported: u32 = 0;
+    for (exports) |yes| exported += @intFromBool(yes);
+    const number: u32 = @intCast(1 + customs.len);
+    try parts.append(a, try segment(a, number, 0, 1, refs.items, try huffmanDictionary(a, o, classes, try exportRuns(a, exports), exported, tables.items)));
+    var instances: std.ArrayList(Instance) = .empty;
+    for (0..shown.items.len) |i| try instances.append(a, .{ .id = @intCast(i), .s = if (i == 0) 1 else 1 });
+    const built = try textData(a, .{ .width = 80, .height = 40 }, shown.items, &.{.{ .step = 12, .instances = instances.items }});
+    try parts.append(a, try segment(a, number + 1, 6, 1, &.{@intCast(number)}, built.data));
+    try expectImage(a, try stream(a, parts.items), built.expected);
+}
+
+test "Huffman symbol dictionaries: heights, widths, collective bitmaps and exports" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const s = try fourSymbols(a);
+    // Heights that go down as well as up, and a class with none (what table B.5 is for).
+    const mixed_classes = [_]Class{
+        .{ .height = 9, .symbols = s[0..1] }, .{ .height = 4, .symbols = s[1..2] }, .{ .height = 12, .symbols = &.{} },
+        .{ .height = 1, .symbols = s[2..3] }, .{ .height = 8, .symbols = s[3..4] },
+    };
+    for ([_]BitmapMode{ .mmr, .mmr_end_of_block, .raw }) |mode| {
+        for ([_][]const bool{ &.{ true, true, true, true }, &.{ false, true, true, false }, &.{ false, false, false, true } }) |exports| {
+            try dictionaryCase(a, .{ .mode = mode }, &mixed_classes, exports, &.{});
+        }
+    }
+    // Table B.4 for the heights, which only go up; table B.3 for widths that go down within a class.
+    const up_classes = [_]Class{
+        .{ .height = 8, .symbols = &.{ try shape(a, 9, 8, 41), try shape(a, 3, 8, 42), try shape(a, 6, 8, 43) } },
+        .{ .height = 9, .symbols = &.{ try shape(a, 5, 9, 44), try shape(a, 0, 9, 45) } },
+        .{ .height = 12, .symbols = &.{try shape(a, 17, 12, 46)} },
+    };
+    const all: [6]bool = @splat(true);
+    try dictionaryCase(a, .{ .dh = 0, .dw = 1 }, &up_classes, &all, &.{});
+    try dictionaryCase(a, .{ .dh = 1, .dw = 1, .mode = .raw }, &up_classes, &all, &.{});
+}
+
+test "Huffman symbol dictionaries: tables that the segment sends" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const s = try fourSymbols(a);
+    const classes = [_]Class{
+        .{ .height = 9, .symbols = s[0..1] }, .{ .height = 4, .symbols = s[1..2] }, .{ .height = 12, .symbols = &.{} },
+        .{ .height = 1, .symbols = s[2..3] }, .{ .height = 8, .symbols = s[3..4] },
+    };
+    const all: [4]bool = @splat(true);
+    // B.5 and B.3 and B.1 sent as they are, and tables of the test's own.
+    try dictionaryCase(a, .{ .dh = 3, .dw = 3, .bm = 1 }, &classes, &all, &.{ standard_data.tables[4], standard_data.tables[2], standard_data.tables[0] });
+    try dictionaryCase(a, .{ .dh = 3 }, &classes, &all, &.{standard_data.tables[4]});
+    try dictionaryCase(a, .{ .dw = 3 }, &classes, &all, &.{standard_data.tables[1]});
+    try dictionaryCase(a, .{ .dh = 1, .bm = 1 }, &classes, &all, &.{standard_data.tables[0]});
+    const own_dw: standard_data.Standard = .{
+        .oob = true,
+        .low = 0,
+        .lines = &.{ .{ 2, 0 }, .{ 2, 2 }, .{ 3, 4 }, .{ 4, 5 } },
+        .lower = 0,
+        .upper = 4,
+        .out_of_band = 3,
+        .printed = &.{},
+    };
+    const own_dh: standard_data.Standard = .{
+        .oob = false,
+        .low = -16,
+        .lines = &.{ .{ 3, 4 }, .{ 3, 4 }, .{ 2, 3 }, .{ 2, 3 } },
+        .lower = 4,
+        .upper = 4,
+        .out_of_band = 0,
+        .printed = &.{},
+    };
+    try dictionaryCase(a, .{ .dh = 3, .dw = 3 }, &classes, &all, &.{ own_dh, own_dw });
+}
+
+// ---- pages 1 and 2 of the datastream in annex H: Huffman symbols and text, and MMR ----------
+
+/// The datastream of H.2 (T.88, annex H), the global dictionary and the segments of each of the first
+/// two pages **without their halftone regions** (a pattern dictionary and a halftone region, which
+/// pdf-zig does not read until step C of decision 0019).
+const annex_h_huffman_globals = "\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x18\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\xe9\xcb\xf4" ++
+    "\x00\x26\xaf\x04\xbf\xf0\x78\x2f\xe0\x00\x40";
+const annex_h_page_1 = "\x00\x00\x00\x01\x30\x00\x01\x00\x00\x00\x13\x00\x00\x00\x40\x00\x00\x00\x38\x00\x00\x00\x00\x00" ++
+    "\x00\x00\x00\x01\x00\x00\x00\x00\x00\x02\x00\x01\x01\x00\x00\x00\x1c\x00\x01\x00\x00\x00\x02\x00" ++
+    "\x00\x00\x02\xe5\xcd\xf8\x00\x79\xe0\x84\x10\x81\xf0\x82\x10\x86\x10\x79\xf0\x00\x80\x00\x00\x00" ++
+    "\x03\x07\x42\x00\x02\x01\x00\x00\x00\x31\x00\x00\x00\x25\x00\x00\x00\x08\x00\x00\x00\x04\x00\x00" ++
+    "\x00\x01\x00\x0c\x09\x00\x10\x00\x00\x00\x05\x01\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" ++
+    "\x00\x00\x00\x00\x0c\x40\x07\x08\x70\x41\xd0\x00\x00\x00\x04\x27\x00\x01\x00\x00\x00\x2c\x00\x00" ++
+    "\x00\x36\x00\x00\x00\x2c\x00\x00\x00\x04\x00\x00\x00\x0b\x00\x01\x26\xa0\x71\xce\xa7\xff\xff\xff" ++
+    "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xf8\xf0\x00\x00\x00\x07\x31\x00" ++
+    "\x01\x00\x00\x00\x00";
+const annex_h_page_2 = "\x00\x00\x00\x08\x30\x00\x02\x00\x00\x00\x13\x00\x00\x00\x40\x00\x00\x00\x38\x00\x00\x00\x00\x00" ++
+    "\x00\x00\x00\x01\x00\x00\x00\x00\x00\x09\x00\x01\x02\x00\x00\x00\x1b\x08\x00\x02\xff\x00\x00\x00" ++
+    "\x02\x00\x00\x00\x02\x4f\xe7\x8c\x20\x0e\x1d\xc7\xcf\x01\x11\xc4\xb2\x6f\xff\xac\x00\x00\x00\x0a" ++
+    "\x07\x40\x00\x09\x02\x00\x00\x00\x1f\x00\x00\x00\x25\x00\x00\x00\x08\x00\x00\x00\x04\x00\x00\x00" ++
+    "\x01\x00\x0c\x08\x00\x00\x00\x05\x8d\x6e\x5a\x12\x40\x85\xff\xac\x00\x00\x00\x0b\x27\x00\x02\x00" ++
+    "\x00\x00\x23\x00\x00\x00\x36\x00\x00\x00\x2c\x00\x00\x00\x04\x00\x00\x00\x0b\x00\x08\x03\xff\xfd" ++
+    "\xff\x02\xfe\xfe\xfe\x04\xee\xed\x87\xfb\xcb\x2b\xff\xac\x00\x00\x00\x0e\x31\x00\x02\x00\x00\x00" ++
+    "\x00";
+const annex_h_picture_1 = [56][]const u8{
+    "................................................................",
+    ".....####....####...####....####....####........................",
+    "....#....#.......#..#...#.......#..#....#.......................",
+    "....#........#####..#...#...#####..#............................",
+    "....#.......#....#..#...#..#....#..#............................",
+    "....#....#..#....#..####...#....#..#....#.......................",
+    ".....####....#####..#.......#####...####........................",
+    "....................#...........................................",
+    "....................#...........................................",
+    "................................................................",
+    "................................................................",
+    "....######################################################......",
+    "....######################################################......",
+    "....##..................................................##......",
+    "....##..................................................##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..................................................##......",
+    "....##..................................................##......",
+    "....######################################################......",
+    "....######################################################......",
+    "................................................................",
+};
+const annex_h_picture_2 = [56][]const u8{
+    "................................................................",
+    ".....####....####...####....####....####........................",
+    "....#....#.......#..#...#.......#..#....#.......................",
+    "....#........#####..#...#...#####..#............................",
+    "....#.......#....#..#...#..#....#..#............................",
+    "....#....#..#....#..####...#....#..#....#.......................",
+    ".....####....#####..#.......#####...####........................",
+    "....................#...........................................",
+    "....................#...........................................",
+    "................................................................",
+    "................................................................",
+    "....######################################################......",
+    "....######################################################......",
+    "....##..................................................##......",
+    "....##..................................................##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..........????????????????????????????????........##......",
+    "....##..................................................##......",
+    "....##..................................................##......",
+    "....######################################################......",
+    "....######################################################......",
+    "................................................................",
+};
+
+test "pages 1 and 2 of the datastream in annex H: Huffman symbols and text, and MMR" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    // What the standard shows, but for the halftone region at x 16 to 47, y 15 to 50.
+    inline for (.{ .{ annex_h_page_1, annex_h_picture_1 }, .{ annex_h_page_2, annex_h_picture_2 } }) |page| {
+        const got = try jbig2.decode(arena.allocator(), annex_h_huffman_globals, page[0], 64, 56, .{});
+        for (page[1], 0..) |expected, y| for (expected, 0..) |c, x| {
+            if (c == '?') continue;
+            const bit = got[y * 8 + x / 8] >> @intCast(7 - x % 8) & 1;
+            try testing.expectEqual(@as(u1, if (c == '#') 1 else 0), @as(u1, @truncate(bit)));
+        };
+    }
+}
+
+/// A Huffman coded dictionary whose symbols are all made from others (SDREFAGG): one by refining
+/// one of the four imported, and one by gathering two (an imported one, and the first new one,
+/// refined). Both are exported. The picture of the second, as the instances draw it, is returned.
+fn huffmanAggregateDictionary(a: Allocator, refinement: Refining, symbols: []const Picture, refined: Picture, width: u32, height: u32, tweak: Picture, aggregate: *Picture, first_count: u32, first_id: u32) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try int(a, &out, u16, 1 | 2 | @as(u16, refinement.template) << 12);
+    if (refinement.template == 0) try atBytes(a, &out, &refinement.at);
+    try int(a, &out, u32, 2);
+    try int(a, &out, u32, 2);
+    var w: BitWriter = .{ .a = a };
+    var sink = try HuffmanSink.init(a, &w, .{ .rdw = 1, .rdh = 1, .rdx = 1, .rdy = 1 }, &.{});
+    sink.id_length = 3;
+    const heights = try huffman.Table.standard(a, 4);
+    const widths = try huffman.Table.standard(a, 2);
+    const counts = try huffman.Table.standard(a, 1);
+    // The first class: the refined one.
+    try putHuffman(&w, heights, refined.height);
+    try putHuffman(&w, widths, refined.width);
+    try putHuffman(&w, counts, first_count);
+    if (first_count == 0) {
+        // What a text region of no instances would still read.
+        try sink.stripDelta(1);
+    } else {
+        try sink.id(first_id);
+        try sink.dx(0);
+        try sink.dy(0);
+        try sink.refinement(refinement, refined, symbols[3], 0, 0);
+    }
+    try putHuffman(&w, widths, null);
+    // The second: two instances, the second refined from the first new symbol.
+    try putHuffman(&w, heights, @as(i64, height) - refined.height);
+    try putHuffman(&w, widths, width);
+    try putHuffman(&w, counts, 2);
+    const used = try std.mem.concat(a, Picture, &.{ symbols, &.{refined} });
+    const strips = try a.dupe(Strip, &.{.{ .step = 1, .instances = try a.dupe(Instance, &.{
+        .{ .id = 0, .s = 1 },
+        .{ .id = 4, .s = 2, .refined = .{ .picture = tweak, .x = 1, .y = -1 } },
+    }) }});
+    aggregate.* = .{ .width = width, .height = height, .pixels = try a.alloc(u8, @as(usize, width) * height) };
+    @memset(aggregate.pixels, 0);
+    try putTextWith(&sink, .{ .width = width, .height = height, .refine = true, .refinement = refinement, .start = 1 }, used, strips, aggregate.*);
+    try putHuffman(&w, widths, null);
+    // Exports: none of the four, then both.
+    try putHuffman(&w, counts, 4);
+    try putHuffman(&w, counts, 2);
+    try out.appendSlice(a, w.out.items);
+    return out.items;
+}
+
+test "Huffman symbol dictionaries whose symbols are refined or gathered" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const symbols = try fourSymbols(a);
+    const refined = try shape(a, 24, 16, 51);
+    const tweak = try shape(a, 22, 15, 52);
+    for ([_]Refining{ .{}, .{ .template = 1 } }) |refinement| {
+        var aggregate: Picture = undefined;
+        const data = try huffmanAggregateDictionary(a, refinement, symbols, refined, 40, 20, tweak, &aggregate, 1, 3);
+        const shown = try showAll(a, 3, &.{2}, &.{ refined, aggregate });
+        const bytes = try stream(a, &.{
+            try pageInfo(a, shown.expected.width, shown.expected.height, 0),
+            try fourDictionary(a),
+            try segment(a, 2, 0, 1, &.{1}, data),
+            shown.data,
+        });
+        try expectImage(a, bytes, shown.expected);
+    }
+}
+
+/// Decoding `parts` as a page of 47 by 39 (or 80 by 40), and what it must say.
+fn refuses(a: Allocator, parts: []const []const u8, width: u32, height: u32, err: jbig2.Error) !void {
+    try testing.expectError(err, jbig2.decode(a, "", try stream(a, parts), width, height, .{}));
+}
+
+/// The segments of a Huffman text region with the tables `sent` before it, whose data was coded
+/// for `customs`; `patch` changes the data's byte `at` by or-ing `mask`.
+fn huffmanText(a: Allocator, sel: Selection, customs: []const standard_data.Standard, sent: []const standard_data.Standard, at: usize, mask: u8, size: ?[4]u32) ![]const []const u8 {
+    var tables: std.ArrayList(huffman.Table) = .empty;
+    for (customs) |given| try tables.append(a, try tableOf(a, given));
+    const strips = try stripsFor(a, 1, 1, 5);
+    const built = try textDataHuffman(a, .{ .width = 47, .height = 39, .log_strips = 1, .start = 1 }, try fourSymbols(a), &.{ 1, 2, 3, 3 }, strips, sel, tables.items);
+    const data = try a.dupe(u8, built.data);
+    data[at] |= mask;
+    if (size) |r| for (r, 0..) |v, i| std.mem.writeInt(u32, data[i * 4 ..][0..4], v, .big);
+    var parts: std.ArrayList([]const u8) = .empty;
+    try parts.append(a, try pageInfo(a, 47, 39, 0));
+    try parts.append(a, try fourDictionary(a));
+    var refs: std.ArrayList(u8) = .empty;
+    try refs.append(a, 1);
+    for (sent, 0..) |given, i| {
+        try parts.append(a, try tableSegment(a, @intCast(2 + i), given));
+        try refs.append(a, @intCast(2 + i));
+    }
+    try parts.append(a, try segment(a, @intCast(2 + sent.len), 6, 1, refs.items, data));
+    return parts.items;
+}
+
+test "Huffman text regions that break the rules are refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const none: Selection = .{};
+    // The Huffman flags are the two bytes after the 17 of the region and the 2 of the text flags.
+    const flags_high = 19;
+    const flags_low = 20;
+    try expectImageOf(a, try huffmanText(a, none, &.{}, &.{}, 0, 0, null));
+    // A selection no table has (the third of the first), a custom table that nothing sends.
+    try refuses(a, try huffmanText(a, none, &.{}, &.{}, flags_low, 2, null), 47, 39, error.BadData);
+    try refuses(a, try huffmanText(a, none, &.{}, &.{}, flags_low, 3, null), 47, 39, error.BadData);
+    // A table that nothing selects.
+    try refuses(a, try huffmanText(a, none, &.{}, &.{standard_data.tables[0]}, 0, 0, null), 47, 39, error.BadData);
+    // Bits that mean nothing without refinement, and the reserved one.
+    try refuses(a, try huffmanText(a, none, &.{}, &.{}, flags_low, 0x40, null), 47, 39, error.BadData);
+    try refuses(a, try huffmanText(a, none, &.{}, &.{}, flags_high, 0x80, null), 47, 39, error.BadData);
+    // Tables that can and cannot code OOB, where they must not and must.
+    try refuses(a, try huffmanText(a, .{ .ds = 3 }, &.{own_ds}, &.{own_dt}, 0, 0, null), 47, 39, error.BadData);
+    try refuses(a, try huffmanText(a, .{ .dt = 3 }, &.{own_dt}, &.{own_ds}, 0, 0, null), 47, 39, error.BadData);
+    // The same, where the data is coded with the table that is not allowed: it would decode.
+    try refuses(a, try huffmanText(a, .{ .dt = 3 }, &.{own_ds}, &.{own_ds}, 0, 0, null), 47, 39, error.BadData);
+    // A region past the limit on pixels, which the page is not.
+    try testing.expectError(error.TooLarge, jbig2.decode(a, "", try stream(a, try huffmanText(a, none, &.{}, &.{}, 0, 0, .{ 200, 200, 0, 0 })), 47, 39, .{ .max_pixels = 47 * 39, .max_work = 1 << 40 }));
+}
+
+fn expectImageOf(a: Allocator, parts: []const []const u8) !void {
+    const got = try jbig2.decode(a, "", try stream(a, parts), 47, 39, .{});
+    try testing.expect(got.len > 0);
+}
+
+test "tables and Huffman text regions are paid for" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const page = [_][]const u8{ try pageInfo(a, 47, 39, 0), try fourDictionary(a) };
+    const base = try leastWork(a, try stream(a, &page), 47, 39);
+    const with_table = try leastWork(a, try stream(a, &(page ++ [_][]const u8{try tableSegment(a, 2, standard_data.tables[4])})), 47, 39);
+    try testing.expect(with_table >= base + standard_data.tables[4].lines.len);
+    const text = try huffmanText(a, .{}, &.{}, &.{}, 0, 0, null);
+    const with_text = try leastWork(a, try stream(a, text), 47, 39);
+    try testing.expect(with_text >= base + 47 * 39 + 8192);
+}
+
+test "tables that are damaged or misplaced are refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const good = try tableBytes(a, standard_data.tables[4]);
+    const page = try pageInfo(a, 47, 39, 0);
+    // One that refers to another segment, and one with a byte too many.
+    try refuses(a, &.{ page, try segment(a, 1, 53, 1, "", good), try segment(a, 2, 53, 1, &.{1}, good) }, 47, 39, error.BadData);
+    try refuses(a, &.{ page, try segment(a, 1, 53, 1, "", try std.mem.concat(a, u8, &.{ good, "\x00" })) }, 47, 39, error.BadData);
+}
+
+test "Huffman symbol dictionaries that break the rules are refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const s = try fourSymbols(a);
+    const classes = [_]Class{ .{ .height = 9, .symbols = s[0..1] }, .{ .height = 4, .symbols = s[1..2] }, .{ .height = 1, .symbols = s[2..3] }, .{ .height = 8, .symbols = s[3..4] } };
+    const runs = [_]u32{ 0, 4 };
+    for ([_]BitmapMode{ .mmr, .raw }) |mode| {
+        const good = try huffmanDictionary(a, .{ .mode = mode }, &classes, &runs, 4, &.{});
+        const page = try pageInfo(a, 80, 40, 0);
+        // As it is, it decodes (to a page with nothing on it).
+        _ = try jbig2.decode(a, "", try stream(a, &.{ page, try segment(a, 1, 0, 1, "", good) }), 80, 40, .{});
+        // A flag that Huffman coding does not have (the template), and one of aggregation only.
+        for ([_]u8{ 0x04, 0x10 }) |bit| {
+            const bad = try a.dupe(u8, good);
+            bad[(if (bit == 0x04) @as(usize, 0) else 0)] |= bit;
+            try refuses(a, &.{ page, try segment(a, 1, 0, 1, "", bad) }, 80, 40, error.BadData);
+        }
+        // More exported than there are; more symbols than the count says.
+        var bad = try a.dupe(u8, good);
+        bad[5] = 9;
+        try refuses(a, &.{ page, try segment(a, 1, 0, 1, "", bad) }, 80, 40, error.BadData);
+        // Exported more than 4 billion: refused before anything is made for them.
+        bad = try a.dupe(u8, good);
+        @memset(bad[2..6], 0xff);
+        try refuses(a, &.{ page, try segment(a, 1, 0, 1, "", bad) }, 80, 40, error.BadData);
+        // A table that nothing selects.
+        try refuses(a, &.{ page, try tableSegment(a, 1, standard_data.tables[0]), try segment(a, 2, 0, 1, &.{1}, good) }, 80, 40, error.BadData);
+        // Cut in the bitmaps.
+        try refuses(a, &.{ page, try segment(a, 1, 0, 1, "", good[0 .. good.len - 6]) }, 80, 40, error.BadData);
+    }
+    // Aggregation: no instances, a symbol that is not made yet.
+    var aggregate: Picture = undefined;
+    const refined = try shape(a, 24, 16, 51);
+    const tweak = try shape(a, 22, 15, 52);
+    const page = try pageInfo(a, 80, 40, 0);
+    for ([_][2]u32{ .{ 0, 3 }, .{ 1, 4 } }) |case| {
+        const data = try huffmanAggregateDictionary(a, .{}, s, refined, 40, 20, tweak, &aggregate, case[0], case[1]);
+        try refuses(a, &.{ page, try fourDictionary(a), try segment(a, 2, 0, 1, &.{1}, data) }, 80, 40, error.BadData);
+    }
+}
+
+test "a height class with more symbols than the dictionary says is refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pair = [_]Picture{ try shape(a, 5, 7, 61), try shape(a, 6, 7, 62) };
+    const classes = [_]Class{.{ .height = 7, .symbols = &pair }};
+    const page = try pageInfo(a, 80, 40, 0);
+    // Two symbols, exported from 0 and 2: as sent it decodes; with the count of new symbols 1
+    // it has one too many, though one export fits.
+    const good = try huffmanDictionary(a, .{}, &classes, &.{ 0, 2 }, 2, &.{});
+    _ = try jbig2.decode(a, "", try stream(a, &.{ page, try segment(a, 1, 0, 1, "", good) }), 80, 40, .{});
+    const bad = try a.dupe(u8, try huffmanDictionary(a, .{}, &classes, &.{ 0, 1 }, 1, &.{}));
+    bad[9] = 1;
+    try refuses(a, &.{ page, try segment(a, 1, 0, 1, "", bad) }, 80, 40, error.BadData);
+}
+
+fn decodeHuffmanOnce(gpa: Allocator, globals: []const u8, data: []const u8) !void {
+    gpa.free(try jbig2.decode(gpa, globals, data, 64, 56, .{}));
+}
+
+test "Huffman streams survive every allocation failing" {
+    try testing.checkAllAllocationFailures(testing.allocator, decodeHuffmanOnce, .{ @as([]const u8, annex_h_huffman_globals), @as([]const u8, annex_h_page_1) });
+    try testing.checkAllAllocationFailures(testing.allocator, decodeHuffmanOnce, .{ @as([]const u8, annex_h_huffman_globals), @as([]const u8, annex_h_page_2) });
+}
+
+test "changed Huffman streams are decoded or refused, without harm" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const keep = arena.allocator();
+    // The datastream of annex H, and streams of the tests' own: sent tables, a symbol ID table by
+    // runs, a dictionary by MMR, one of aggregates.
+    var seeds: std.ArrayList([]const u8) = .empty;
+    try seeds.append(keep, try stream(keep, &.{try keep.dupe(u8, annex_h_huffman_globals ++ annex_h_page_1)}));
+    const sent = try huffmanText(keep, .{ .fs = 3, .ds = 3, .dt = 3 }, &.{ standard_data.tables[5], own_ds, own_dt_both_ways }, &.{ standard_data.tables[5], own_ds, own_dt_both_ways }, 0, 0, null);
+    try seeds.append(keep, try stream(keep, sent));
+    const s = try fourSymbols(keep);
+    const classes = [_]Class{ .{ .height = 9, .symbols = s[0..1] }, .{ .height = 4, .symbols = s[1..2] }, .{ .height = 1, .symbols = s[2..3] }, .{ .height = 8, .symbols = s[3..4] } };
+    var aggregate: Picture = undefined;
+    const refined = try shape(keep, 24, 16, 51);
+    const tweak = try shape(keep, 22, 15, 52);
+    const page = try pageInfo(keep, 80, 40, 0);
+    try seeds.append(keep, try stream(keep, &.{ page, try segment(keep, 1, 0, 1, "", try huffmanDictionary(keep, .{}, &classes, &.{ 0, 4 }, 4, &.{})) }));
+    try seeds.append(keep, try stream(keep, &.{ page, try segment(keep, 1, 0, 1, "", try huffmanDictionary(keep, .{ .mode = .raw }, &classes, &.{ 0, 4 }, 4, &.{})) }));
+    try seeds.append(keep, try stream(keep, &.{ page, try fourDictionary(keep), try segment(keep, 2, 0, 1, &.{1}, try huffmanAggregateDictionary(keep, .{}, s, refined, 40, 20, tweak, &aggregate, 1, 3)) }));
+
+    var random = std.Random.DefaultPrng.init(0x7413);
+    const r = random.random();
+    const limits: jbig2.Limits = .{ .max_pixels = 1 << 18, .max_work = 1 << 20, .max_symbols = 1 << 10 };
+    var work = std.heap.ArenaAllocator.init(testing.allocator);
+    defer work.deinit();
+    for (0..4000) |i| {
+        _ = work.reset(.retain_capacity);
+        const original = seeds.items[i % seeds.items.len];
+        const data = try work.allocator().dupe(u8, original);
+        for (0..1 + r.uintLessThan(usize, 3)) |_| {
+            const at = if (r.boolean()) r.uintLessThan(usize, @min(data.len, 120)) else r.uintLessThan(usize, data.len);
+            data[at] = if (r.boolean()) r.int(u8) else data[at] ^ (@as(u8, 1) << r.int(u3));
+        }
+        const length = if (r.uintLessThan(u8, 4) == 0) r.uintLessThan(usize, data.len) else data.len;
+        _ = jbig2.decode(work.allocator(), "", data[0..length], 80, 56, limits) catch {};
+    }
 }
