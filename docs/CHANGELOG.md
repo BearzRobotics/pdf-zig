@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **Ed25519 signing** (decision 0018, step A): `SigningKey` takes an Ed25519 key and signs with
+  SHA-512 as RFC 8419 requires, in `ETSI.CAdES.detached` only (`pdfsign --pades`);
+  `SignerError.KeyNotForFormat` otherwise. OpenSSL verifies the value; **Poppler's `pdfsig` 26.01 calls
+  it invalid**, so not every reader takes it.
+
 ## 0.11.0 (2026-12-05)
 
 Stage 6, part one: forms and fonts, new documents, and long-term signatures (PAdES B-LT and

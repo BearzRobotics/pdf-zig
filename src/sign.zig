@@ -85,6 +85,8 @@ pub const SignerError = error{
     TimeStampUnavailable,
     /// The response does not grant a time stamp of this signature.
     BadTimeStamp,
+    /// The key does not sign in the format asked for (Ed25519 in `adbe.pkcs7.detached`).
+    KeyNotForFormat,
 };
 
 /// A signing backend, holding a key.

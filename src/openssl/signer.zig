@@ -28,7 +28,7 @@ pub const KeyError = error{
     UnreadableKey,
     /// The password is not the one the file wants.
     WrongPassword,
-    /// Not RSA of 2048 bits or more, nor ECDSA on P-256, P-384 or P-521.
+    /// Not RSA of 2048 bits or more, ECDSA on P-256, P-384 or P-521, nor Ed25519.
     UnsupportedKey,
     /// No certificate came with the key (in a PKCS #12 file, none for it), or
     /// too many did.
@@ -197,6 +197,9 @@ pub const SigningKey = struct {
                 if (std.mem.eql(u8, name, "secp521r1")) return c.EVP_sha512().?;
                 return error.UnsupportedKey;
             },
+            // RFC 8419 3.1: with signed attributes, Ed25519 signs with SHA-512 as the digest
+            // of the content, and OpenSSL would take another if asked, so it is named here.
+            c.EVP_PKEY_ED25519 => return c.EVP_sha512().?,
             else => return error.UnsupportedKey,
         }
     }
@@ -229,6 +232,8 @@ pub const SigningKey = struct {
         if (request.format == .rfc3161) return error.SigningFailed;
         if (!holds(self.certificate, request.time)) return error.CertificateNotValid;
         const md = self.digest() catch return error.SigningFailed;
+        // Nothing allows Ed25519 in the older Adobe format (decision 0018).
+        if (c.EVP_PKEY_get_base_id(self.key) == c.EVP_PKEY_ED25519 and request.format != .cades_detached) return error.KeyNotForFormat;
 
         const cms = c.CMS_sign(null, null, null, null, c.CMS_PARTIAL | c.CMS_DETACHED | c.CMS_BINARY) orelse return error.SigningFailed;
         defer c.CMS_ContentInfo_free(cms);

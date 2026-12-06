@@ -1,6 +1,6 @@
 # 0018: Ed25519 signing, and the limit a signature puts on its chain
 
-Status: **accepted** by the maintainer (2026-12-05), with the answers proposed at the end (questions
+Status: **accepted**; step A is built (see the end) by the maintainer (2026-12-05), with the answers proposed at the end (questions
 1 to 3; and the scan work stays in the plan). Stage 6, from stage 3's leftovers (decision 0007 put
 Ed25519 signing off; decision 0008 left the chain limit of RFC 5035 unenforced).
 
@@ -111,3 +111,25 @@ conformance.
 3. Ed448: leave refused (proposed)?
 4. Order: this design, then the scans item (JBIG2 Huffman and MMR). **Answered (2026-12-05): the
    maintainer wants the scan work built;** it is not dropped.
+
+## As built: step A, Ed25519 signing
+
+`SigningKey` now takes an Ed25519 key (`signer.zig`: SHA-512 as its digest, `KeyNotForFormat` for
+`adbe.pkcs7.detached`, which pdfsign reports). As proposed. Ed448 is still `UnsupportedKey`.
+
+**Checked:**
+- A value read back from the DER has SHA-512 as the signer's digest and the message digest (64
+  bytes) and `id-Ed25519` as the signature algorithm, **with no parameters on either** (RFC 8419
+  3.1), signed under an RSA root and an Ed25519 root. It verifies, is judged trusted (including a
+  signature time stamp), is `altered` when a signed byte changes, and goes on to the data for its
+  chain (B-LT) and a document time stamp (B-LTA) as an RSA signature does. The tests that gave the
+  key kinds take Ed25519 too; the format refusal writes nothing; Ed448 is refused.
+- `openssl cms -verify` (OpenSSL 3.5.5, command line) accepts the value of a file made by
+  `pdfsign --pades` with an Ed25519 key, over exactly the two byte ranges.
+- **Poppler's `pdfsig` 26.01 says "Signature is Invalid"** for that file, where the same file with an RSA
+  key is "Valid" (both with the certificate untrusted). It reads the bytes and the format; its NSS
+  library probably does not take EdDSA in CMS. **So Ed25519 signatures are not readable by every
+  program**: say so wherever the option is offered. Adobe's and other readers were not tried.
+- Each safeguard removed in turn (`test/tools/mutants-ed25519.py -- -Dopenssl=true`): all caught.
+- **Not checked:** whether ETSI and ISO 32000-2 allow Ed25519 in PAdES (not read); no conformance is
+  claimed.

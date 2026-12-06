@@ -21,12 +21,13 @@ fn now() i64 {
 
 const day = 24 * 60 * 60;
 
-const Kind = enum { rsa, rsa_short, p256, p384, p521, koblitz, ed25519 };
+const Kind = enum { rsa, rsa_short, p256, p384, p521, koblitz, ed25519, ed448 };
 
 fn newKey(kind: Kind) !*c.EVP_PKEY {
     const name = switch (kind) {
         .rsa, .rsa_short => "RSA",
         .ed25519 => "ED25519",
+        .ed448 => "ED448",
         else => "EC",
     };
     const context = c.EVP_PKEY_CTX_new_from_name(null, name, null) orelse return error.OpenSSL;
@@ -43,7 +44,7 @@ fn newKey(kind: Kind) !*c.EVP_PKEY {
             };
             if (c.EVP_PKEY_CTX_set_group_name(context, group) != 1) return error.OpenSSL;
         },
-        .ed25519 => {},
+        .ed25519, .ed448 => {},
     }
     var key: ?*c.EVP_PKEY = null;
     if (c.EVP_PKEY_generate(context, @ptrCast(&key)) != 1) return error.OpenSSL;
@@ -114,9 +115,15 @@ fn identity(kind: Kind, comptime name: [:0]const u8, extensions: []const Extensi
         if (c.X509_add_ext(certificate, made, -1) != 1) return error.OpenSSL;
     }
     const signing_key = if (issuer) |i| i.key else key;
-    const md = if (c.EVP_PKEY_get_base_id(signing_key) == c.EVP_PKEY_ED25519) null else c.EVP_sha256();
+    const md = digestFor(signing_key);
     if (c.X509_sign(certificate, signing_key, md) <= 0) return error.OpenSSL;
     return .{ .key = key, .certificate = certificate };
+}
+
+/// The digest to sign with: none for an EdDSA key, which takes none.
+fn digestFor(key: *c.EVP_PKEY) ?*const c.EVP_MD {
+    const base = c.EVP_PKEY_get_base_id(key);
+    return if (base == c.EVP_PKEY_ED25519 or base == c.EVP_PKEY_ED448) null else c.EVP_sha256();
 }
 
 fn memory(a: Allocator, bio: *c.BIO) ![]const u8 {
@@ -339,6 +346,7 @@ test "each kind of key signs, from PEM and PKCS #12, what the backend then trust
         .{ .p256, .sha256, .ecdsa, 256 },
         .{ .p384, .sha384, .ecdsa, 384 },
         .{ .p521, .sha512, .ecdsa, 521 },
+        .{ .ed25519, .sha512, .ed25519, 256 },
     }) |case| {
         var arena = std.heap.ArenaAllocator.init(testing.allocator);
         defer arena.deinit();
@@ -355,6 +363,11 @@ test "each kind of key signs, from PEM and PKCS #12, what the backend then trust
         for ([_]*SigningKey{ &from_pem, &from_p12 }) |key| {
             try testing.expectEqual(@as(usize, 1), key.chain_len);
             for ([_]sign.Format{ .pkcs7_detached, .cades_detached }) |format| {
+                // Ed25519 is signed only in the PAdES form (decision 0018).
+                if (case[0] == .ed25519 and format == .pkcs7_detached) {
+                    try testing.expectError(error.KeyNotForFormat, signed(a, original, key, .{ .time = now(), .format = format }));
+                    continue;
+                }
                 const out = try signed(a, original, key, .{ .time = now(), .format = format });
                 try testing.expect(std.mem.startsWith(u8, out, original));
                 const result = try check(a, out, .{ .now = now(), .anchors = root });
@@ -372,7 +385,8 @@ test "each kind of key signs, from PEM and PKCS #12, what the backend then trust
             }
         }
         // A second signature on the first.
-        const once = try signed(a, original, &from_pem, .{ .time = now(), .certify = .forms_signing_and_annotations });
+        const second: sign.Format = if (case[0] == .ed25519) .cades_detached else .pkcs7_detached;
+        const once = try signed(a, original, &from_pem, .{ .time = now(), .format = second, .certify = .forms_signing_and_annotations });
         const result = try check(a, once, .{ .now = now(), .anchors = root });
         try testing.expect(result.integrity.integrity == .intact);
         try testing.expectEqual(@as(c_ulong, 0), c.ERR_peek_error());
@@ -426,7 +440,7 @@ test "keys that cannot or should not sign are refused" {
     unprotected.deinit();
 
     // Kinds and sizes of key that are not signed with.
-    for ([_]Kind{ .rsa_short, .koblitz, .ed25519 }) |kind| {
+    for ([_]Kind{ .rsa_short, .koblitz, .ed448 }) |kind| {
         const other = try identity(kind, "other", &signer_extensions, pki.root, now() - day, now() + day);
         defer other.deinit();
         const result = SigningKey.fromPem(try keyPem(a, other.key, ""), try certificatesPem(a, &.{other.certificate}), "");
@@ -872,7 +886,7 @@ fn crlAs(a: Allocator, named: *c.X509, key: *c.EVP_PKEY, at: i64) ![]const u8 {
     defer c.ASN1_TIME_free(next);
     if (c.X509_CRL_set_version(crl, 1) != 1 or c.X509_CRL_set_issuer_name(crl, c.X509_get_subject_name(named)) != 1 or
         c.X509_CRL_set1_lastUpdate(crl, last) != 1 or c.X509_CRL_set1_nextUpdate(crl, next) != 1 or
-        c.X509_CRL_sign(crl, key, c.EVP_sha256()) <= 0) return error.OpenSSL;
+        c.X509_CRL_sign(crl, key, digestFor(key)) <= 0) return error.OpenSSL;
     const size = c.i2d_X509_CRL(crl, null);
     const out = try a.alloc(u8, @intCast(size));
     var end: [*c]u8 = out.ptr;
@@ -891,7 +905,7 @@ fn ocspBy(a: Allocator, by: Identity, subject: *c.X509, issuer: *c.X509, at: i64
     const next = try timeOf(at, 7);
     defer c.ASN1_TIME_free(next);
     if (c.OCSP_basic_add1_status(basic, id, c.V_OCSP_CERTSTATUS_GOOD, 0, null, this, next) == null or
-        c.OCSP_basic_sign(basic, by.certificate, by.key, c.EVP_sha256(), null, 0) != 1) return error.OpenSSL;
+        c.OCSP_basic_sign(basic, by.certificate, by.key, digestFor(by.key), null, 0) != 1) return error.OpenSSL;
     const response = c.OCSP_response_create(c.OCSP_RESPONSE_STATUS_SUCCESSFUL, basic) orelse return error.OpenSSL;
     defer c.OCSP_RESPONSE_free(response);
     return responseDer(a, response);
@@ -1361,4 +1375,75 @@ test "level makes no claim for a signature that does not cover a file, and none 
     const signed_deep = try signed(a, try plain(a), &deep, .{ .time = t, .format = .cades_detached, .time_stamper = tsa.stamper() });
     const stored = try coreStore(a, signed_deep, .{ .certificates = certificates.items, .crls = &.{try crlBy(a, above, t)} });
     try testing.expectEqual(@as(?Level, .b_t), try levelOf(a, stored, 0));
+}
+
+// ---- Ed25519 (decision 0018, step A) ---------------------------------------------------------------------
+
+/// RFC 8419 3.1 for a value with signed attributes: SHA-512 as the signer's digest and for the
+/// message digest, `id-Ed25519` as the signature algorithm, and no parameters on either.
+fn expectEd25519Value(value: []const u8) !void {
+    var next: [*c]const u8 = value.ptr;
+    const cms = c.d2i_CMS_ContentInfo(null, &next, @intCast(value.len)) orelse return error.OpenSSL;
+    defer c.CMS_ContentInfo_free(cms);
+    const signers: *const c.OPENSSL_STACK = @ptrCast(c.CMS_get0_SignerInfos(cms).?);
+    const info: *c.CMS_SignerInfo = @ptrCast(@alignCast(c.OPENSSL_sk_value(signers, 0).?));
+    var digest_algorithm: ?*c.X509_ALGOR = null;
+    var signature_algorithm: ?*c.X509_ALGOR = null;
+    c.CMS_SignerInfo_get0_algs(info, null, null, @ptrCast(&digest_algorithm), @ptrCast(&signature_algorithm));
+    for ([_]struct { ?*c.X509_ALGOR, c_int }{ .{ digest_algorithm, c.NID_sha512 }, .{ signature_algorithm, c.NID_ED25519 } }) |pair| {
+        var object: ?*const c.ASN1_OBJECT = null;
+        var kind: c_int = 0;
+        c.X509_ALGOR_get0(@ptrCast(&object), &kind, null, pair[0].?);
+        try testing.expectEqual(pair[1], c.OBJ_obj2nid(object));
+        try testing.expectEqual(c.V_ASN1_UNDEF, kind);
+    }
+    const at = c.CMS_signed_get_attr_by_NID(info, c.NID_pkcs9_messageDigest, -1);
+    const attribute = c.CMS_signed_get_attr(info, at) orelse return error.OpenSSL;
+    const held = c.X509_ATTRIBUTE_get0_type(attribute, 0) orelse return error.OpenSSL;
+    try testing.expectEqual(c.V_ASN1_OCTET_STRING, c.ASN1_TYPE_get(held));
+    try testing.expectEqual(@as(c_int, 64), c.ASN1_STRING_length(@ptrCast(held.*.value.asn1_string)));
+}
+
+test "an Ed25519 signature follows RFC 8419 and does what the others do, under either kind of root" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = now();
+    const Level = openssl.validation.Level;
+    for ([_]Kind{ .rsa, .ed25519 }) |root_kind| {
+        const root = try identity(root_kind, "root", &authority_extensions, null, t - day, t + day);
+        defer root.deinit();
+        const leaf = try identity(.ed25519, "signer", &signer_extensions, root, t - day, t + day);
+        defer leaf.deinit();
+        const stamper = try identity(.rsa, "time stamps", &stamper_extensions, root, t - day, t + day);
+        defer stamper.deinit();
+        var key = try SigningKey.fromPem(try keyPem(a, leaf.key, "secret"), try certificatesPem(a, &.{ leaf.certificate, root.certificate }), "secret");
+        defer key.deinit();
+        var tsa: Tsa = .{ .who = stamper, .above = root.certificate, .keep = a };
+        var document_stamper: openssl.DocumentStamper = .{ .stamper = tsa.stamper() };
+        const anchors: []const []const u8 = &.{try root.der(a)};
+
+        const b_t = try signed(a, try plain(a), &key, .{ .time = t, .format = .cades_detached, .time_stamper = tsa.stamper() });
+        const result = try check(a, b_t, .{ .now = t + 60, .anchors = anchors, .time_stamp_anchors = anchors, .accept_unchecked_time_stamps = true });
+        const evidence = result.integrity.integrity.intact;
+        try testing.expectEqual(verify.Digest.sha512, evidence.digest);
+        try testing.expectEqual(@as(@FieldType(verify.Key, "kind"), .ed25519), evidence.key.kind);
+        try testing.expect(!result.integrity.weak.any());
+        try testing.expect(result.trusted.chain == .trusted);
+        try expectEd25519Value(result.value);
+
+        // Bytes that were signed, changed.
+        const altered = try a.dupe(u8, b_t);
+        // The header's version digit.
+        altered[7] ^= 1;
+        const bad = try check(a, altered, .{ .now = t, .anchors = anchors });
+        try testing.expect(bad.integrity.integrity == .altered);
+
+        // The rest of the chain of steps: data for the chain, then a stamp over it.
+        const crl = try crlBy(a, root, t);
+        const with_data = try withData(a, b_t, anchors, .{ .crls = &.{crl} }, t);
+        try testing.expectEqual(@as(?Level, .b_lt), try levelOf(a, with_data, 0));
+        const lta = try stamped(a, with_data, .{ .time = t }, document_stamper.signer());
+        try testing.expectEqual(@as(?Level, .b_lta), try levelOf(a, lta, 0));
+    }
 }
