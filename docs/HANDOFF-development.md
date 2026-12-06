@@ -1,7 +1,7 @@
 # Handoff: continuing work on pdf-zig
 
 For the next Claude (or person) who works on the library. Written 2026-12-05, at the
-release of 0.11.0. For the viewer's side see `HANDOFF-viewer.md`.
+release of 0.11.0; the State section was brought up to date 2026-12-06. For the viewer's side see `HANDOFF-viewer.md`.
 
 ## State
 
@@ -11,10 +11,29 @@ release of 0.11.0. For the viewer's side see `HANDOFF-viewer.md`.
   `dss.add` / `validation.add`, `sign.documentTimeStamp`, `validation.level` and the example
   `pdfvalidate` (0017). Releases so far: see `docs/CHANGELOG.md`. **Releases need the
   maintainer's approval each time**; approval for one does not cover the next.
-- **Done after 0.11.0:** the 0012 safeguard check (see the note in decision 0012). **Open:** the three
-  CJK files of decision 0010 (not investigated), and the two open points at the end of decision
-  0017 (VRI key input, extension declaration for `/DSS`). Decision 0018 (Ed25519 signing, the limit
-  of RFC 5035) is accepted and is next, then the scans.
+- **Done after 0.11.0 (all committed on master, not released):** the 0012 safeguard check; 0018
+  (Ed25519 signing, the limit of RFC 5035); **0019 (scans)**: MMR, Huffman coding and halftones in
+  JBIG2, whose decoder now decodes all of annex H of T.88, and step D (packed bitmaps) measured and
+  dropped; **0020**: text from composite fonts without `ToUnicode`, taken from the embedded font
+  program. Last commit when this was written: "Text from composite fonts without ToUnicode
+  (decision 0020)". The tree was clean then. Debug tests passed with and without `-Dopenssl=true`
+  (685 and 740 tests); every safeguard of 0019 and 0020 was removed in turn with `test/tools/mutate.py`
+  and caught, except the mutants left as comments with reasons.
+- **Next, in this order** (the maintainer's standing order): the other small item of stage 6,
+  **unsupported encryption** (the cause of the remaining text lost against Poppler in the 500-book
+  sample; find out which handlers first, then design); the three CJK files of decision 0010 (not
+  investigated); the "After stage 6" list in `ROADMAP.md`; then stage 7. A release (0.12.0 would
+  hold 0018 to 0020) needs the maintainer's fresh approval and the full matrix below. The two open
+  points at the end of decision 0017 (VRI key input, extension declaration for `/DSS`) are still open.
+- **Standing rules from the maintainer:** one commit per step; design first; the clean-room rule for
+  JBIG2 (written from the T.88 text only, no other decoder's source); build the scan work and never
+  propose dropping it; a corpus scan only when the machine is quiet and the maintainer agrees, read-only,
+  counts only. The library of PDFs is on a separate drive that the maintainer mounts; its path is not
+  recorded here. Never write to it.
+- **A trap:** `test/tools/mutate.py` restores the files it mutates from a copy at the end, so do
+  not edit sources while a run is on, and it also rebuilds `zig-out/bin`: copy a binary elsewhere
+  before comparing programs during a run. A full run takes minutes per mutant on a busy machine.
+  Run one `zig build test` at a time. Never match processes with `pgrep -f` or `pkill -f "zig build"`.
 
 ## How to work
 
