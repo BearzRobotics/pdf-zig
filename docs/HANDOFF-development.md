@@ -11,13 +11,10 @@ release of 0.11.0. For the viewer's side see `HANDOFF-viewer.md`.
   `dss.add` / `validation.add`, `sign.documentTimeStamp`, `validation.level` and the example
   `pdfvalidate` (0017). Releases so far: see `docs/CHANGELOG.md`. **Releases need the
   maintainer's approval each time**; approval for one does not cover the next.
-- **Owed:** the safeguard-removal check for 0012 parts 2 and 3 was not run (the machine was
-  short of memory). The 19 changes are in `test/tools/mutants-expert.py`:
-  `python3 test/tools/mutate.py test/tools/mutants-expert.py`. Add a test for each that is
-  `NOT CAUGHT` (or show that it cannot differ in effect), then update the note in
-  `docs/decisions/0012-symbol-and-expert-fonts.md`. Also open: the three CJK files of decision
-  0010 (not investigated), and the two open points at the end of decision 0017 (VRI key input,
-  extension declaration for `/DSS`).
+- **Done after 0.11.0:** the 0012 safeguard check (see the note in decision 0012). **Open:** the three
+  CJK files of decision 0010 (not investigated), and the two open points at the end of decision
+  0017 (VRI key input, extension declaration for `/DSS`). Decision 0018 (Ed25519 signing, the limit
+  of RFC 5035) is accepted and is next, then the scans.
 
 ## How to work
 

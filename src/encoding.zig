@@ -130,7 +130,7 @@ pub fn textOfLigatureName(name: []const u8, buf: []u8) ?[]const u8 {
     var len: usize = 0;
     var parts = std.mem.splitScalar(u8, stem, '_');
     while (parts.next()) |part| {
-        if (part.len == 0) return null;
+        // An empty part has no value, so `f__i` and `_f` give null here.
         const u = unicodeOfName(part) orelse return null;
         if (buf.len - len < 4) return null;
         len += std.unicode.utf8Encode(u, buf[len..]) catch return null;
@@ -359,5 +359,13 @@ test "uni and u glyph names need upper-case hex naming a real character" {
     try std.testing.expectEqual(@as(?u21, 0x1F600), unicodeOfName("u1F600"));
     for ([_][]const u8{ "uface", "unifaCE", "uni+041", "u+0041", "uD800", "uniDFFF", "u110000", "uFFFFFF" }) |name| {
         try std.testing.expectEqual(@as(?u21, null), unicodeOfName(name));
+    }
+}
+
+const testing = @import("std").testing;
+
+test "a name that is only a suffix has no base to take" {
+    for ([_][]const u8{ "small", "oldstyle", "superior", "inferior", "small.alt" }) |name| {
+        try testing.expectEqual(@as(?u21, null), variantBase(name));
     }
 }

@@ -11,7 +11,8 @@ M = [
  ('pua high', 'src/encoding.zig', [('if (u < 0xE000 or u > 0xF8FF) return u;\n    // Two', 'if (u < 0xE000) return u;\n    // Two')]),
  ('pua base check', 'src/encoding.zig', [('if (rawUnicodeOfName(base)) |u| if (u < 0xE000 or u > 0xF8FF) return u;', 'if (rawUnicodeOfName(base)) |u| return u;')]),
  ('lig no underscore', 'src/encoding.zig', [("if (std.mem.indexOfScalar(u8, stem, '_') == null) return null;", '')]),
- ('lig empty part', 'src/encoding.zig', [('if (part.len == 0) return null;', '')]),
+# equivalent (lig empty part): an empty part has no value either way, so the guard was removed
+#('lig empty part', 'src/encoding.zig', [('if (part.len == 0) return null;', '')]),
  ('lig buffer', 'src/encoding.zig', [('if (buf.len - len < 4) return null;', '')]),
  ('lig dot stem', 'src/encoding.zig', [("const stem = if (std.mem.indexOfScalar(u8, name, '.')) |d| (if (d > 0) name[0..d] else name) else name;\n    if (std.mem.indexOfScalar(u8, stem, '_')", "const stem = name;\n    if (std.mem.indexOfScalar(u8, stem, '_')")]),
  ('expert names', 'src/font.zig', [('if (!built_in and self.subtype != .type3) self.names[c] = expert_names[c];', '')]),

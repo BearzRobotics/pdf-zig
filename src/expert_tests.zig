@@ -91,6 +91,10 @@ test "ligature names give the text of their parts" {
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("ffi", encoding.textOfLigatureName("f_f_i", &buf).?);
     try testing.expectEqualStrings("Th", encoding.textOfLigatureName("T_h", &buf).?);
+    // An empty part has no value.
+    try testing.expect(encoding.textOfLigatureName("f__i", &buf) == null);
+    try testing.expect(encoding.textOfLigatureName("_f", &buf) == null);
+    try testing.expect(encoding.textOfLigatureName("f_", &buf) == null);
     try testing.expectEqualStrings("ffi", encoding.textOfLigatureName("f_f_i.liga", &buf).?);
     // Everything from the first dot on is dropped, even if an underscore follows it.
     try testing.expectEqualStrings("fi", encoding.textOfLigatureName("f_i.alt_x", &buf).?);
