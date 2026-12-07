@@ -1,7 +1,7 @@
 # Handoff: continuing work on pdf-zig
 
 For the next Claude (or person) who works on the library. Written 2026-12-05, at the
-release of 0.11.0; the State section was brought up to date 2026-12-06. For the viewer's side see `HANDOFF-viewer.md`.
+release of 0.11.0; the State section was brought up to date 2026-12-07. For the viewer's side see `HANDOFF-viewer.md`.
 
 ## State
 
@@ -19,9 +19,14 @@ release of 0.11.0; the State section was brought up to date 2026-12-06. For the 
   (decision 0020)". The tree was clean then. Debug tests passed with and without `-Dopenssl=true`
   (685 and 740 tests); every safeguard of 0019 and 0020 was removed in turn with `test/tools/mutate.py`
   and caught, except the mutants left as comments with reasons.
-- **Next, in this order** (the maintainer's standing order): the other small item of stage 6,
-  **unsupported encryption** (the cause of the remaining text lost against Poppler in the 500-book
-  sample; find out which handlers first, then design); the three CJK files of decision 0010 (not
+- **Unsupported encryption: looked for, not found** (2026-12-07; no code changed). A sample of 20,000
+  files of the collection (read-only, counts only; encryption found by `/Encrypt` in the first or last
+  64 KiB) had 88 encrypted files. None was refused with `UnsupportedEncryption`. Two need a password,
+  and Poppler refuses them too. One lost over 1% of its letters against Poppler, and loses the same
+  after decryption: CID-keyed CFF fonts without `ToUnicode` (0020, point 4), where Poppler's text is
+  almost all accented Latin and Cyrillic, so it appears to be no real text. What the earlier 500-book
+  sample met is not known (its file list was not kept). Reopen if a file is refused.
+- **Next, in this order** (the maintainer's standing order): the three CJK files of decision 0010 (not
   investigated); the "After stage 6" list in `ROADMAP.md`; then stage 7. A release (0.12.0 would
   hold 0018 to 0020) needs the maintainer's fresh approval and the full matrix below. The two open
   points at the end of decision 0017 (VRI key input, extension declaration for `/DSS`) are still open.
@@ -81,5 +86,6 @@ release of 0.11.0; the State section was brought up to date 2026-12-06. For the 
 - Poppler and MuPDF both leave the vertical position vector unscaled by `Tz`; pdf-zig does too.
 - Poppler writes vertical presentation forms (U+FE10..) where pdf-zig writes the base character
   from Adobe's maps. That is deliberate (decision 0011).
-- A sample of 500 books: 0.8% lose over 1% of their letters against Poppler; the causes left
-  are Identity-H fonts without `ToUnicode` and unsupported encryption.
+- A sample of 500 books, before decision 0020: 0.8% lost over 1% of their letters against Poppler;
+  the causes left then were Identity-H fonts without `ToUnicode` and unsupported encryption (see
+  State). Not measured again since.
