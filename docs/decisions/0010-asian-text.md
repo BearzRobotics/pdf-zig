@@ -311,6 +311,12 @@ set runs before the release.
   that the two programs map differently). **Not investigated further (2026-12-05):** the collection is
   not at hand, and `cjkcheck.py`, which compares every code of every predefined CMap, shows that such
   differences are choices of the mapping tables, not errors; a book with CJK text will be looked at if one turns up.
+  **Looked again (2026-12-07):** 100,000 files of the collection as it is now (read-only, counts only,
+  `pdffonts` on the first 10 pages) held 6 with a predefined CMap, built with `-Dcjk=true`. All 6 have
+  the same letters and digits as Poppler up to NFKC. Without normalisation, 4 are the same or differ by
+  one variation selector. The other 2 differ where pdf-zig writes `_`, `-` and U+3001 for Poppler's
+  U+0332, U+2011 and U+FE11, and one of them has 4 more U+2018 than Poppler (not investigated).
+  Which files the first 3 were is not known, so they were not matched against these.
 - Each safeguard of steps B and C removed in turn: tests were added for nine that slipped
   through (the WMode value, merging of runs whose CIDs are not adjacent, no text for a missing
   CMap or CID 0, the registry and the ordering list, an empty `/CIDSystemInfo`). Two changes

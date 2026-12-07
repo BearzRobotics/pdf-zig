@@ -26,8 +26,10 @@ release of 0.11.0; the State section was brought up to date 2026-12-07. For the 
   after decryption: CID-keyed CFF fonts without `ToUnicode` (0020, point 4), where Poppler's text is
   almost all accented Latin and Cyrillic, so it appears to be no real text. What the earlier 500-book
   sample met is not known (its file list was not kept). Reopen if a file is refused.
-- **Next, in this order** (the maintainer's standing order): the three CJK files of decision 0010 (not
-  investigated); the "After stage 6" list in `ROADMAP.md`; then stage 7. A release (0.12.0 would
+- **The three CJK files of 0010: not met again** (2026-12-07; no code changed). 6 files with predefined
+  CMaps in 100,000 all agree with Poppler up to normalisation (see 0010, "As built", step C).
+- **Next, in this order** (the maintainer's standing order): the "After stage 6" list in `ROADMAP.md`;
+  then stage 7. A release (0.12.0 would
   hold 0018 to 0020) needs the maintainer's fresh approval and the full matrix below. The two open
   points at the end of decision 0017 (VRI key input, extension declaration for `/DSS`) are still open.
 - **Standing rules from the maintainer:** one commit per step; design first; the clean-room rule for
