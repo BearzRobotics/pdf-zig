@@ -1,0 +1,120 @@
+# 0021: Pages look right: mesh shadings, transparency, matte and text clipping
+
+Status: **accepted** by the maintainer, 2026-12-07: steps A to D in 0.12.0, and the two items under
+"Not in this proposal" later. The first group after stage 6 (`docs/ROADMAP.md`).
+
+## Problem
+
+The display list leaves out, or only approximates, these (`display.Omissions`). The share of files
+is from the survey of 2,000 books of 2026-11-27 (at most 30 pages of each):
+
+| What | Today | Files |
+|---|---|---|
+| Transparency groups that matter | each part gets the group's alpha and blend mode on its own, so overlaps show through | 4% |
+| Soft mask in the graphics state | content is drawn unmasked (shadows and fades become solid) | 3% |
+| `Matte` of an image soft mask | not undone: a fringe of the matte colour | 1% |
+| Text clipping, modes 4 to 7 | no clip: what should show only inside letters covers the page | under 0.5% |
+| Shadings of type 1 and 4 to 7 | nothing is drawn | under 0.5% |
+
+## Proposal
+
+Four steps, one commit each, in the roadmap's order. pdf-zig still draws nothing: it describes.
+
+### A. Shadings of type 1 and 4 to 7 become triangles (8.7.4.5)
+
+- `display.ShadingKind` gains `mesh`; `display.Shading` gains `triangles: []const [3]Vertex`, a
+  vertex being a point and an RGB colour. A viewer fills each triangle with linear interpolation
+  of the three colours, later ones over earlier ones. `Background`, `BBox`, patterns and `sh` work
+  as for types 2 and 3.
+- **The library does the geometry and the colour rules,** so a viewer needs one new primitive.
+  Triangles are split where interpolating RGB would be wrong: the colour at the middle of an edge,
+  computed as the standard says (through the shading's function, or in its colour space), differs
+  from the average of the ends by more than 1/128 in a channel.
+- Types 4 and 5: the stream's triangles. Types 6 and 7: each patch is evaluated on a grid whose
+  fineness follows from how curved its sides are, relative to the size of the shading. A Coons
+  patch is turned into a tensor patch with the standard's four formulas, so there is one evaluator.
+  Rows are emitted with `v` rising, which gives the standard's rule for folded patches.
+  Type 1: a grid over the domain (at least 32 by 32, since the function need not be continuous),
+  refined by the same colour test, then `Matrix`.
+- **Limits:** the data is untrusted. At most 200,000 triangles for a page (about 20 MB), a split
+  depth of 6, a patch grid of at most 32 by 32, and the work counts against the page's work limits
+  (0002). A shading over the limit is first made coarser; if that is not enough it is left out and
+  `omissions.shading` is set.
+
+### B. Transparency groups and soft masks (11.4, 11.6)
+
+- Two commands, `begin_group` and `end_group`, which nest and are balanced like `save` and
+  `restore`. `begin_group` carries `alpha`, `blend`, `isolated`, `knockout` and an optional mask.
+  The viewer draws what lies between into a separate layer and composites that layer once.
+- **Inside a group** alpha is 1, the blend mode `Normal` and there is no soft mask (11.6.6). Today
+  the content inherits the outer values.
+- A group is emitted only where it can show: the form is a transparency group and has alpha below
+  1, another blend mode, a soft mask or `K`, or is isolated and uses a blend mode inside.
+- `isolated` is also set when nothing inside uses a blend mode, where the two give the same
+  result. So a viewer needs the harder non-isolated compositing only for real blending against
+  what is below.
+- **A soft mask in the graphics state masks one object at a time** (11.6.4.3), so each object
+  painted under one is wrapped in a group of its own, which takes the mask and the blend mode. A
+  viewer then has one place where masks apply. An image's own `SMask` or `Mask` overrides it.
+- **The mask** is `{ kind: alpha or luminosity, list, bbox, backdrop colour, transfer }`: `list`
+  is the mask's group, interpreted with the matrix in force at `gs`, and `transfer` the `TR`
+  function sampled at 256 points. A viewer renders `list` (over the backdrop colour for
+  luminosity), takes alpha or luminosity, and applies `transfer`.
+- **Limits:** a mask is interpreted once for each `gs` that sets it; masks within masks count
+  against the nesting limit; a form that masks itself is refused; commands count against the
+  page's limits.
+- **Not done:** blending is in RGB. A group's `CS` (CMYK blending) is not honoured, so some blend
+  modes differ from a printer's result. `AIS` is not read. `omissions.group` and
+  `omissions.soft_mask` stay as fields, and are no longer set except when a limit is hit.
+
+### C. `Matte` (11.6.5.3)
+
+`image.zig` undoes the preblending, `c = m + (c' - m) / alpha`, where it applies the mask. It is
+done on RGB, with the matte colour converted, so that it works the same for samples the viewer's
+codec decoded. That is exact for gray and RGB images and **approximate** for CMYK, Lab, Indexed
+and Separation, where the standard wants it done before conversion; `omissions.matte` stays set
+for those. No viewer work.
+
+### D. Text clipping, rendering modes 4 to 7 (9.3.6)
+
+The library has no glyph outlines, so it says which glyphs make the clip: a command `clip_text`
+with the text runs of one text object, emitted at `ET`, after the runs' own commands (which paint
+for modes 4 to 6). The viewer intersects the clip with the union of those glyphs' shapes until
+`restore`. `omissions.text_clip` is no longer set.
+
+## Not in this proposal
+
+The other two rows of the roadmap's table, **which change nothing on screen until the viewer can
+use them:**
+
+- **ICC profiles, default colour spaces and output intents.** Colours of paths and text are
+  converted to RGB in the library; using a profile needs the viewer to have a colour engine and
+  the display list to carry the original components, a large change.
+- **Overprint and transfer settings** passed on. A screen rarely shows overprint.
+
+## Viewer work (`docs/HANDOFF-viewer.md`)
+
+A viewer built with an earlier release **will not compile** against these without handling the new
+cases: a mesh shading (fill triangles; draw without anti-aliasing or slightly enlarged, or seams
+show), `begin_group` and `end_group` with masks, and `clip_text`.
+
+## Testing
+
+- From the standard: edge flags of types 4, 6 and 7 (tables 85 and 86), lattice rows, the Coons to
+  tensor formulas, the matte formula, which runs form a text clip.
+- Hostile input: cut streams, bad bit widths, `Decode` of the wrong length, huge grids, masks that
+  use themselves, every allocation failing, fuzzing; each safeguard removed in turn.
+- **An independent check of looks:** `pdfsvg` learns the new commands, and a new tool in
+  `test/tools/` compares its rendered pages with Poppler's `pdftoppm` on pages made for each
+  feature. This checks the library's description, not any viewer.
+- The library of books, read-only and counts only, with the maintainer's permission: no crashes or
+  limits hit on files that use these.
+
+## Alternatives
+
+| Option | For | Against |
+|---|---|---|
+| **Triangles for all five shading types** (proposed) | one primitive for the viewer; hostile data is handled once | not resolution independent: very large zoom can show facets |
+| Hand patches and functions to the viewer | exact at any zoom | every viewer needs a function evaluator and five formats |
+| Draw groups and masks to pixels in the library | no viewer work | pdf-zig would need a rasterizer |
+| A mask field on every drawing command | fewer commands | two places for a viewer to apply masks |
