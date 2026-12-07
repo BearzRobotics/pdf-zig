@@ -122,7 +122,27 @@ def matte():
                 stream(image + "/ColorSpace/DeviceGray/Matte[1 0 0]", alphas)])
 
 
-CASES = {"group-alpha": lambda: group("/ca 0.5"),
+FONT_FILE = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+
+def text_clip(mode):
+    """Stripes seen through large letters, in the font `pdfsvg` draws with."""
+    from fontTools.ttLib import TTFont
+    font = TTFont(FONT_FILE)
+    unit = font["head"].unitsPerEm
+    cmap, hmtx = font.getBestCmap(), font["hmtx"]
+    widths = " ".join(str(round(hmtx[cmap[c]][0] * 1000 / unit)) for c in range(65, 91))
+    data = open(FONT_FILE, "rb").read()
+    objects = ["<</Type/Font/Subtype/TrueType/BaseFont/DejaVuSans/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 90/Widths[%s]/FontDescriptor 6 0 R>>" % widths,
+               "<</Type/FontDescriptor/FontName/DejaVuSans/Flags 32/FontBBox[-1021 -463 1793 1232]/ItalicAngle 0/Ascent 928/Descent -236/CapHeight 729/StemV 80/FontFile2 7 0 R>>",
+               stream("/Length1 %d" % len(data), data)]
+    stripes = " ".join("%d 0.4 %d rg 0 %d 200 10 re f" % (i % 2, 1 - i % 2, 10 * i) for i in range(20))
+    content = "q 0.8 g BT /F 90 Tf 10 110 Td %d Tr (AO) Tj 0 -90 Td (BZ) Tj ET %s Q 0 g 90 5 20 8 re f" % (mode, stripes)
+    return pdf(content, "/Font<</F 5 0 R>>", objects)
+
+
+CASES = {"text-clip": lambda: text_clip(7),
+         "group-alpha": lambda: group("/ca 0.5"),
          "group-blend": lambda: group("/BM/Multiply"),
          "mask-luminosity": lambda: mask("Luminosity", LEVELS),
          "mask-backdrop": lambda: mask("Luminosity", LEVELS, "/BC[0.5]"),

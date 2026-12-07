@@ -279,6 +279,7 @@ catch-all at `161b555`, so a new command should stop the build. Keep it that way
 | 0.12.0 | **Mesh shadings** (decision 0021): `Shading.kind` can be `.mesh`, with `Shading.triangles`, each three points and RGB colours | Fill each triangle with its corner colours interpolated linearly, **in order**. Draw without anti-aliasing or slightly enlarged, or seams show. `coords` and `stops` are empty. It is used by `sh` commands and by shading paints alike; `background` and `bbox` apply as before. `omissions.shading` now means one could not be built |
 | 0.12.0 | **Groups and soft masks:** new commands `begin_group` (`display.Group`) and `end_group` | See below the table. `omissions.group` is no longer set and `omissions.soft_mask` only when a mask could not be read |
 | 0.12.0 | `/Matte` is taken out of image pixels; `PendingMask` has a `matte` field | Nothing, if the viewer passes `pending_mask` back to `image.withMaskSamples` as given. Build a `PendingMask` of its own and it must copy `matte` |
+| 0.12.0 | **Text clipping:** new command `clip_text` (`runs`, each a `display.Text`), where a text object that used modes 4 to 7 ends. `omissions.text_clip` is no longer set | Intersect the clip with the union (nonzero) of the outlines of every glyph of every run, placed as for `text`, until `restore`. If no glyph has an outline, do not clip. The runs were also given as `text` commands, which paint them for modes 4 to 6: do not paint from `clip_text`. A Type 3 font never clips, and is now painted in mode 7 |
 
 **Drawing groups (0.12.0).** At `begin_group` start a new layer the size of the clip, draw what
 follows into it, and at the matching `end_group` paint the layer once onto what is below, with
@@ -302,7 +303,6 @@ follows into it, and at the matching `end_group` paint the layer once onto what 
 | Planned change | Viewer work |
 |---|---|
 | Reasons why a page is incomplete | Say which, in the notice |
-| Text rendering modes 4 to 7 | Clip to the glyph outlines (`Text.mode` is already passed) |
 | ICC profiles passed through | Optional: use a colour library |
 
 ## 5. Features to add as pdf-zig gains them

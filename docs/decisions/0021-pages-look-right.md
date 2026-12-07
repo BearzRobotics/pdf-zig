@@ -169,3 +169,18 @@ cannot be read, or on a `Mask` rather than an `SMask`, is ignored.
 
 **Checked:** tests with samples blended by the standard's formula, the same through a mask the
 caller decodes, and `rendercheck.py` against Poppler 26.01 on a faded image with a red matte.
+
+### Step D: text clipping (2026-12-07)
+
+`src/display.zig` (`ClipText`, `clip_text`), `src/interp.zig`, `src/textclip_tests.zig`. As
+proposed, with these points:
+
+- The clip is given even where optional content hides the text, as for path clips.
+- A text object belongs to its content stream; one that never ends does not clip.
+- Only a viewer knows whether a glyph has an outline, so the rule that glyphs without one do not
+  clip is the viewer's.
+- **A change of behaviour:** a Type 3 font is now painted in mode 7, since only mode 3 means
+  anything to it (9.3.6). Poppler paints it; MuPDF does not. See INTERP-16 in `docs/bugs/interp.md`.
+
+**Checked:** tests of which runs clip and when; `rendercheck.py`: stripes through large letters
+differ from Poppler 26.01 in under 3% of pixels, at edges.

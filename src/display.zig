@@ -268,10 +268,19 @@ pub const Group = struct {
     mask: ?*const SoftMask = null,
 };
 
+/// A clipping path made of glyph shapes (text rendering modes 4 to 7,
+/// 9.3.6): the clip is intersected with the union of the outlines of every
+/// glyph of every run, placed as for a `Text` command, until `restore`. The
+/// runs' paints, alpha and mode play no part. If no glyph has an outline (all
+/// spaces, say), nothing is clipped.
+pub const ClipText = struct { runs: []const Text };
+
 pub const Command = union(enum) {
     save,
     restore,
     clip: Clip,
+    /// Comes where the text object ends, after its runs have been painted.
+    clip_text: ClipText,
     fill: Fill,
     stroke: Stroke,
     text: Text,
@@ -307,7 +316,8 @@ pub const Omissions = packed struct(u16) {
     group: bool = false,
     /// Overprinting was asked for.
     overprint: bool = false,
-    /// Text as a clipping path (rendering modes 4 to 7): no clip is emitted.
+    /// **No longer set,** and kept so that code naming it still builds: text
+    /// rendering modes 4 to 7 give a `clip_text` command.
     text_clip: bool = false,
     /// A visible annotation or form field without an appearance: not drawn.
     no_appearance: bool = false,

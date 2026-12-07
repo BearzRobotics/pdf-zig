@@ -98,8 +98,8 @@ widget uses its inherited values as the update holds them.
 `DisplayList.omissions` says what the page uses that the list leaves out or only
 approximates. `incomplete` is set when content is missing: a stream that cannot be decoded,
 a function that cannot be read, a shading that could not be turned into triangles, or nesting past
-`max_depth`. The rest (soft masks that cannot be read, overprint, text
-clipping, annotations without an appearance, JBIG2, text without Unicode, vertical fonts,
+`max_depth`. The rest (soft masks that cannot be read, overprint,
+annotations without an appearance, JBIG2, text without Unicode, vertical fonts,
 `/Matte` on images that are not gray or RGB) is passed on approximately.
 
 ## New documents
@@ -459,7 +459,8 @@ smaller raised or lowered pieces join the nearest one within half a font size.
   them is reported as `Pixels.pending_mask`). Of JBIG2, Huffman and MMR coding, halftones,
   colour and the template of 12 adaptive pixels are not decoded, and are handed on the
   same way.
-- Text clipping modes (4 to 7) and `d1` colour suppression in Type 3 glyphs.
+- Text clipping (modes 4 to 7) is passed on as `clip_text`, with the runs whose glyph shapes
+  make the clip: the library has no outlines to make a path of them.
 - Symbol and ZapfDingbats built-in encodings and widths (a typical width is used);
   MacExpertEncoding; `a_b` ligature glyph names.
 - References are resolved by object number; the generation is not compared.

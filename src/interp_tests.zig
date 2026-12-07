@@ -825,10 +825,11 @@ test "text operators in a Type 3 glyph do not move the page's text" {
     try testing.expectApproxEqAbs(@as(f64, 50), last.tm.f, 1e-9);
 }
 
-test "Type 3 glyphs are not painted in the invisible rendering modes" {
+test "Type 3 glyphs are not painted in the invisible rendering mode" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    for ([_]struct { u8, usize }{ .{ 0, 1 }, .{ 3, 0 }, .{ 7, 0 } }) |case| {
+    // Only mode 3 means anything to a Type 3 font (9.3.6): mode 7 paints it.
+    for ([_]struct { u8, usize }{ .{ 0, 1 }, .{ 3, 0 }, .{ 7, 1 } }) |case| {
         const stream = try std.fmt.allocPrint(arena.allocator(), "BT /T 10 Tf {d} Tr 10 50 Td (a) Tj ET", .{case[0]});
         const r = try render(try type3Page(arena.allocator(), stream, "500 0 d0 0 0 400 700 re f"));
         defer done(r);
@@ -976,7 +977,7 @@ test "a display list says what it leaves out or approximates" {
         // Groups are passed on as groups.
         .{ "/F Do", "/XObject << /F 5 0 R >>", &.{group}, "", .{} },
         .{ "/G gs /F Do", "/ExtGState << /G << /ca 0.5 >> >> /XObject << /F 5 0 R >>", &.{group}, "", .{} },
-        .{ "BT /F1 9 Tf 7 Tr (A) Tj ET", helv, &.{helv_obj}, "", .{ .text_clip = true } },
+        .{ "BT /F1 9 Tf 7 Tr (A) Tj ET", helv, &.{helv_obj}, "", .{} },
         // JBIG2 is decoded with the image, which says when it cannot be.
         .{ "/I Do", "/XObject << /I 5 0 R >>", &.{jbig2}, "", .{} },
         // A matte is taken out of the pixels, exactly for gray and RGB.

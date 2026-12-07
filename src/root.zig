@@ -69,6 +69,7 @@ test {
     _ = @import("mesh.zig");
     _ = @import("mesh_tests.zig");
     _ = @import("group_tests.zig");
+    _ = @import("textclip_tests.zig");
     _ = @import("color.zig");
     _ = @import("display.zig");
     _ = @import("interp.zig");

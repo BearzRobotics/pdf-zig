@@ -9,7 +9,7 @@
 //! appearance streams.
 //!
 //! Not handled (silently skipped, see docs/architecture.md): blending in a group's own
-//! colour space, text clipping modes, `d1` colour suppression in Type 3.
+//! colour space.
 
 const std = @import("std");
 const appearance = @import("appearance.zig");
@@ -395,6 +395,8 @@ const Run = struct {
     mc_stack: std.ArrayList(bool) = .empty,
     active_forms: std.AutoHashMapUnmanaged(u32, void) = .empty,
     tiling_cache: std.AutoHashMapUnmanaged(u64, *display.DisplayList) = .empty,
+    /// The runs of the open text object that are to clip, at its `ET`.
+    clip_runs: std.ArrayList(display.Text) = .empty,
     type3: bool = false,
 
     fn doc(self: *Run) *Document {
@@ -409,7 +411,7 @@ const Run = struct {
         // Hidden content makes no marks, but still changes the graphics state,
         // clipping included.
         if (self.hidden_depth > 0) switch (c) {
-            .save, .restore, .clip => {},
+            .save, .restore, .clip, .clip_text => {},
             else => return,
         };
         if (self.gs.soft_mask) |mask| {
@@ -468,6 +470,11 @@ const Run = struct {
             while (self.mc_stack.items.len > self.mc_floor) self.endMarked();
             self.mc_floor = saved_mc_floor;
         }
+        // A text object belongs to its stream: a Type 3 glyph, run in the
+        // middle of one, has its own.
+        const saved_clip_runs = self.clip_runs;
+        self.clip_runs = .empty;
+        defer self.clip_runs = saved_clip_runs;
         self.resources = resources;
         self.base_ctm = base;
         defer {
@@ -626,8 +633,14 @@ const Run = struct {
             .BT => {
                 self.tm = .identity;
                 self.tlm = .identity;
+                self.clip_runs = .empty;
             },
-            .ET => {},
+            // Clipping happens once the whole text object is painted (9.3.6).
+            .ET => if (self.clip_runs.items.len > 0) {
+                const runs = self.clip_runs.items;
+                self.clip_runs = .empty;
+                try self.emit(.{ .clip_text = .{ .runs = runs } });
+            },
             .Tc => self.gs.tc = num(op, 0),
             .Tw => self.gs.tw = num(op, 0),
             .Tz => self.gs.th = num(op, 0) / 100.0,
@@ -1252,7 +1265,6 @@ const Run = struct {
             self.tm = Matrix.translate(x, y).mul(self.tm);
             return;
         }
-        if (self.gs.mode >= 4) self.r.omissions.text_clip = true;
         for (glyphs.items) |g| if (g.text.len == 0) {
             self.r.omissions.no_unicode = true;
         };
@@ -1261,26 +1273,30 @@ const Run = struct {
         // A Type 3 font draws its glyphs as the paths of their procedures
         // (`type3Run`). The run is also emitted as invisible text (mode 3) so
         // that the characters can be extracted and searched.
-        {
-            try self.emit(.{ .text = .{
-                .font = f,
-                .size = size,
-                .mode = if (f.subtype == .type3) 3 else self.gs.mode,
-                .vertical = vertical,
-                .h_scale = self.gs.th,
-                .rise = self.gs.rise,
-                .tm = run_tm,
-                .ctm = self.gs.ctm,
-                .fill = self.gs.fill.paint,
-                .stroke = self.gs.stroke.paint,
-                .alpha = self.gs.fill_alpha,
-                .stroke_alpha = self.gs.stroke_alpha,
-                .glyphs = glyphs.items,
-                .blend = self.gs.blend,
-            } });
+        const text: display.Text = .{
+            .font = f,
+            .size = size,
+            .mode = if (f.subtype == .type3) 3 else self.gs.mode,
+            .vertical = vertical,
+            .h_scale = self.gs.th,
+            .rise = self.gs.rise,
+            .tm = run_tm,
+            .ctm = self.gs.ctm,
+            .fill = self.gs.fill.paint,
+            .stroke = self.gs.stroke.paint,
+            .alpha = self.gs.fill_alpha,
+            .stroke_alpha = self.gs.stroke_alpha,
+            .glyphs = glyphs.items,
+            .blend = self.gs.blend,
+        };
+        try self.emit(.{ .text = text });
+        // Of the modes only 3 means anything to a Type 3 font (9.3.6), which
+        // therefore never clips.
+        if (f.subtype == .type3) {
+            if (self.r.options.graphics and self.gs.mode != 3) try self.type3Run(f, glyphs.items, run_tm);
+        } else if (self.gs.mode >= 4 and self.r.options.graphics) {
+            try self.clip_runs.append(self.a, text);
         }
-        // Modes 3 and 7 neither fill nor stroke (table 106).
-        if (f.subtype == .type3 and self.r.options.graphics and self.gs.mode != 3 and self.gs.mode != 7) try self.type3Run(f, glyphs.items, run_tm);
         self.tm = Matrix.translate(x, y).mul(self.tm);
     }
 

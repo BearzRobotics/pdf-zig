@@ -68,6 +68,31 @@ fn rgb(w: *std.Io.Writer, p: display.Paint) !void {
     }
 }
 
+/// One glyph as an SVG `text`, filled with `fill` if given.
+fn glyph(w: *std.Io.Writer, t: display.Text, g: display.Glyph, fill: ?display.Paint) !void {
+    if (g.text.len == 0 or g.text[0] == ' ') return;
+    // The glyph's offset is already in text space (9.4.4): it comes after the
+    // size and scale.
+    const sized: display.Matrix = .{ .a = t.size * t.h_scale, .d = t.size, .f = t.rise };
+    const glyph_m = sized.mul(display.Matrix.translate(g.x, g.y)).mul(t.tm).mul(t.ctm);
+    try w.writeAll("<text font-family=\"DejaVu Sans, sans-serif\" font-size=\"1\"");
+    if (fill) |paint| {
+        try w.writeAll(" fill=\"");
+        try rgb(w, paint);
+        try w.writeAll("\"");
+    }
+    try w.writeAll(" transform=\"");
+    try m(w, glyph_m);
+    try w.writeAll(" scale(1,-1)\">");
+    for (g.text) |ch| switch (ch) {
+        '<' => try w.writeAll("&lt;"),
+        '>' => try w.writeAll("&gt;"),
+        '&' => try w.writeAll("&amp;"),
+        else => try w.writeByte(ch),
+    };
+    try w.writeAll("</text>\n");
+}
+
 /// The SVG name of a PDF blend mode (11.3.5).
 fn blendName(blend: []const u8) []const u8 {
     const names = [_][2][]const u8{
@@ -140,6 +165,13 @@ fn draw(gpa: std.mem.Allocator, w: *std.Io.Writer, commands: []const display.Com
             try w.writeAll("\"/>\n");
         },
         .shading => |x| for (x.shading.triangles) |t| try triangle(w, t, x.ctm, x.alpha, 0),
+        .clip_text => |x| {
+            ids.clip += 1;
+            try w.print("<clipPath id=\"c{d}\">", .{ids.clip});
+            for (x.runs) |t| for (t.glyphs) |g| try glyph(w, t, g, null);
+            try w.print("</clipPath><g clip-path=\"url(#c{d})\">", .{ids.clip});
+            extra += 1;
+        },
         .begin_group => |g| {
             var mask_id: ?u32 = null;
             if (g.mask) |mask| {
@@ -164,25 +196,7 @@ fn draw(gpa: std.mem.Allocator, w: *std.Io.Writer, commands: []const display.Com
         .end_group => try w.writeAll("</g>\n"),
         .text => |t| {
             if (t.mode == 3 or t.mode == 7) continue;
-            for (t.glyphs) |g| {
-                if (g.text.len == 0 or g.text[0] == ' ') continue;
-                // The glyph's offset is already in text space (9.4.4): it comes
-                // after the size and scale.
-                const sized: display.Matrix = .{ .a = t.size * t.h_scale, .d = t.size, .f = t.rise };
-                const glyph_m = sized.mul(display.Matrix.translate(g.x, g.y)).mul(t.tm).mul(t.ctm);
-                try w.writeAll("<text font-family=\"DejaVu Sans, sans-serif\" font-size=\"1\" fill=\"");
-                try rgb(w, t.fill);
-                try w.writeAll("\" transform=\"");
-                try m(w, glyph_m);
-                try w.writeAll(" scale(1,-1)\">");
-                for (g.text) |ch| switch (ch) {
-                    '<' => try w.writeAll("&lt;"),
-                    '>' => try w.writeAll("&gt;"),
-                    '&' => try w.writeAll("&amp;"),
-                    else => try w.writeByte(ch),
-                };
-                try w.writeAll("</text>\n");
-            }
+            for (t.glyphs) |g| try glyph(w, t, g, t.fill);
         },
     };
     while (extra > 0) : (extra -= 1) try w.writeAll("</g>");
