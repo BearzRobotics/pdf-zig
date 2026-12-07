@@ -274,6 +274,9 @@ catch-all at `161b555`, so a new command should stop the build. Keep it that way
 | 0.7.0 | No new drawing command | none |
 | 0.8.0 | No new drawing command | none |
 | 0.9.0 | No new drawing command | none |
+| 0.10.0 | Vertical writing (decision 0010): `Glyph.y`, `Text.vertical` | Draw every glyph at `(x, y)` |
+| 0.11.0 | No new drawing command | none |
+| 0.12.0 | **Mesh shadings** (decision 0021): `Shading.kind` can be `.mesh`, with `Shading.triangles`, each three points and RGB colours | Fill each triangle with its corner colours interpolated linearly, **in order**. Draw without anti-aliasing or slightly enlarged, or seams show. `coords` and `stops` are empty. It is used by `sh` commands and by shading paints alike; `background` and `bbox` apply as before. `omissions.shading` now means one could not be built |
 
 **Planned, not built** (`docs/ROADMAP.md`; shapes will change):
 
@@ -281,10 +284,8 @@ catch-all at `161b555`, so a new command should stop the build. Keep it that way
 |---|---|
 | Reasons why a page is incomplete | Say which, in the notice |
 | Text rendering modes 4 to 7 | Clip to the glyph outlines (`Text.mode` is already passed) |
-| Function-based and mesh shadings as coloured triangles | Draw them |
 | Transparency groups and soft masks | The largest item: render groups and apply their masks |
 | ICC profiles passed through | Optional: use a colour library |
-| Vertical writing | Place glyphs downwards |
 
 ## 5. Features to add as pdf-zig gains them
 

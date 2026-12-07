@@ -118,3 +118,25 @@ show), `begin_group` and `end_group` with masks, and `clip_text`.
 | Hand patches and functions to the viewer | exact at any zoom | every viewer needs a function evaluator and five formats |
 | Draw groups and masks to pixels in the library | no viewer work | pdf-zig would need a rasterizer |
 | A mask field on every drawing command | fewer commands | two places for a viewer to apply masks |
+
+## As built
+
+### Step A: shadings as triangles (2026-12-07)
+
+`src/mesh.zig`, `src/interp.zig` (`buildShading`, `buildMesh`, `Options.max_triangles`),
+`src/display.zig` (`ShadingKind.mesh`, `Vertex`, `Triangle`), `src/mesh_tests.zig`,
+`examples/pdfsvg.zig`, `test/tools/rendercheck.py`. As proposed, with these points:
+
+- A function of `t` also splits a triangle whose corners are more than an eighth of the range of
+  `t` apart, since it may change and change back between them.
+- The budget is two numbers for a page: triangles returned (`max_triangles`) and triangles looked at
+  (five times that), so that attempts that fail are bounded too. A mesh stream's bytes count against
+  `max_content_bytes` each time it is painted.
+- Each vertex, and each patch, starts on a byte. Data cut short keeps the whole triangles before the
+  cut; a shading that yields none is left out and `omissions.shading` is set.
+- An `Indexed` space is looked up at the corners and interpolated as RGB.
+
+**Checked:** tests from the edge flags of figures 25 and 31 and tables 85 and 86, the Coons surface
+`SC + SD - SB` against the tensor patch with the standard's inner points, damaged data of every type,
+every allocation failing. `rendercheck.py`: types 1 and 4 to 7 differ from Poppler 26.01 in about 1%
+of pixels, at edges.

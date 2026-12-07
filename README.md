@@ -276,13 +276,13 @@ Drawing content on new pages is not supported yet.
 | File structure | header, cross-reference tables and streams, `/Prev` chains, hybrid files, object streams, incremental updates; **repair** by scanning when the table is damaged |
 | Filters | Flate, LZW, ASCII85, ASCIIHex, RunLength, PNG and TIFF predictors. DCT, JPX, JBIG2 and CCITT are passed on by `Document.decodeStream`, which reports the first one in `rest` (`image.decode` decodes CCITT and most JBIG2) |
 | Page tree | inherited `Resources`, `MediaBox`, `CropBox`, `Rotate`; `UserUnit`; wrong `/Count` and cycles tolerated |
-| Graphics | paths, strokes (width, caps, joins, dashes), fills (both rules), clipping, forms, inline images, image XObjects (referenced, not decoded), axial and radial shadings (sampled to colour stops), shading and tiling patterns, optional content (layers), annotation appearance streams (made when a field or mark has none), transparency values (`ca`, `CA`) and blend-mode names |
+| Graphics | paths, strokes (width, caps, joins, dashes), fills (both rules), clipping, forms, inline images, image XObjects (referenced, not decoded), axial and radial shadings (sampled to colour stops), function-based and mesh shadings (as triangles with a colour at each corner), shading and tiling patterns, optional content (layers), annotation appearance streams (made when a field or mark has none), transparency values (`ca`, `CA`) and blend-mode names |
 | Colour | DeviceGray/RGB/CMYK, Cal*/ICC (as the device space), Lab, Indexed, Separation, DeviceN, Pattern; PDF functions of types 0, 2, 3 and 4 |
 | Text | simple fonts (Type 1, TrueType, Type 3), composite fonts (Type 0 with Identity or embedded CMaps), encodings (Standard, WinAnsi, MacRoman, Differences), `/ToUnicode`, `/Widths`, `/W`, the standard 14 metrics, text state and all text operators |
 | Text extraction | reading order or content-stream order, rotated text along its own baseline; ligatures expanded |
 | Images | `image.decode` gives straight-alpha RGBA for Flate/LZW/ASCII/RunLength/CCITT/JBIG2/raw images: 1, 2, 4, 8, 16 bit, every colour space above, `/Decode`, stencil masks, colour-key masks, soft masks. JPEG and JPX data, and JBIG2 that uses Huffman or MMR coding, halftones or colour, is returned undecoded with the codec name; `image.fromSamples` then applies the colour space and masks to the codec's samples, and `image.withMaskSamples` a mask that needed the codec |
 
-Not done (see `docs/architecture.md`, "Not supported"): DCT and JPX decoding (the viewer's codec's job), the parts of JBIG2 named above, public-key encryption, mesh and function-based shadings, soft masks of graphics state, vertical writing, predefined CJK CMaps other than Identity.
+Not done (see `docs/architecture.md`, "Not supported"): DCT and JPX decoding (the viewer's codec's job), the parts of JBIG2 named above, public-key encryption, soft masks of graphics state, vertical writing, predefined CJK CMaps other than Identity.
 
 Damaged and hostile files are expected: limits on memory and work are described in
 `docs/decisions/0002-work-limits.md`. No claim of being proof against every input is made.

@@ -22,6 +22,7 @@
 | `color.zig` | Colour spaces and conversion to RGB |
 | `display.zig` | The display list types and `Matrix` |
 | `interp.zig` | `Renderer`: graphics state, operators, forms, patterns, shadings, layers, annotations |
+| `mesh.zig` | Shadings of type 1 and 4 to 7 as triangles, within a budget for each page |
 | `text.zig` | Text from a display list |
 | `appearance.zig` | Appearances made while rendering, for annotations and fields that need one (decision 0004) |
 | `draw.zig` | The canvas (paths, text in the built-in fonts, images) and stamps on existing pages (decision 0005) |
@@ -96,7 +97,7 @@ widget uses its inherited values as the update holds them.
 
 `DisplayList.omissions` says what the page uses that the list leaves out or only
 approximates. `incomplete` is set when content is missing: a stream that cannot be decoded,
-a function that cannot be read, a shading of type 1 or 4 to 7, or nesting past
+a function that cannot be read, a shading that could not be turned into triangles, or nesting past
 `max_depth`. The rest (soft masks, transparency groups that matter, overprint, text
 clipping, annotations without an appearance, JBIG2, text without Unicode, vertical fonts,
 `/Matte`) is passed on approximately.
@@ -445,7 +446,8 @@ smaller raised or lowered pieces join the nearest one within half a font size.
   decomposed accents, or compatibility characters that the writer normalized, will not
   open the file. The owner password is not used. A separate crypt filter for embedded
   files (`/EFF`) is not read.
-- Shadings other than types 2 and 3 (function-based and mesh): skipped.
+- Shadings of type 1 and 4 to 7 are turned into triangles (`mesh.zig`, decision 0021), so very
+  large zoom can show facets. Types 2 and 3 are colour stops.
 - Soft masks and transparency groups: alpha values and blend-mode names are passed on;
   masks are not. (Soft masks of images are applied.)
 - Visibility expressions (`/VE`) of optional content are not evaluated.

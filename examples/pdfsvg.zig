@@ -22,6 +22,43 @@ fn pathData(w: *std.Io.Writer, p: display.Path) !void {
     };
 }
 
+/// SVG has no triangles with a colour at each corner: split each until its
+/// corners are alike, then fill it flat. The thin stroke covers the seams.
+fn triangle(w: *std.Io.Writer, t: display.Triangle, mat: display.Matrix, alpha: f64, depth: u8) !void {
+    const far = struct {
+        fn apart(a: display.Rgb, b: display.Rgb) bool {
+            return @abs(a.r - b.r) > 0.02 or @abs(a.g - b.g) > 0.02 or @abs(a.b - b.b) > 0.02;
+        }
+        fn mid(a: display.Vertex, b: display.Vertex) display.Vertex {
+            return .{
+                .p = .{ .x = (a.p.x + b.p.x) / 2, .y = (a.p.y + b.p.y) / 2 },
+                .color = .{ .r = (a.color.r + b.color.r) / 2, .g = (a.color.g + b.color.g) / 2, .b = (a.color.b + b.color.b) / 2 },
+            };
+        }
+    };
+    if (depth < 5 and (far.apart(t[0].color, t[1].color) or far.apart(t[1].color, t[2].color) or far.apart(t[2].color, t[0].color))) {
+        const ab = far.mid(t[0], t[1]);
+        const bc = far.mid(t[1], t[2]);
+        const ca = far.mid(t[2], t[0]);
+        for ([_]display.Triangle{ .{ t[0], ab, ca }, .{ ab, t[1], bc }, .{ ca, bc, t[2] }, .{ ab, bc, ca } }) |part| {
+            try triangle(w, part, mat, alpha, depth + 1);
+        }
+        return;
+    }
+    const c: display.Rgb = .{
+        .r = (t[0].color.r + t[1].color.r + t[2].color.r) / 3,
+        .g = (t[0].color.g + t[1].color.g + t[2].color.g) / 3,
+        .b = (t[0].color.b + t[1].color.b + t[2].color.b) / 3,
+    };
+    var points: [3]display.Point = undefined;
+    for (t, 0..) |v, i| points[i] = mat.apply(v.p.x, v.p.y);
+    try w.print("<path opacity=\"{d:.3}\" stroke-width=\"0.6\" d=\"M{d:.3} {d:.3}L{d:.3} {d:.3}L{d:.3} {d:.3}Z\" fill=\"", .{ alpha, points[0].x, points[0].y, points[1].x, points[1].y, points[2].x, points[2].y });
+    try rgb(w, .{ .color = c });
+    try w.writeAll("\" stroke=\"");
+    try rgb(w, .{ .color = c });
+    try w.writeAll("\"/>\n");
+}
+
 fn rgb(w: *std.Io.Writer, p: display.Paint) !void {
     switch (p) {
         .color => |c| try w.print("rgb({d},{d},{d})", .{ @as(u32, @intFromFloat(c.r * 255)), @as(u32, @intFromFloat(c.g * 255)), @as(u32, @intFromFloat(c.b * 255)) }),
@@ -88,7 +125,17 @@ pub fn main(init: std.process.Init) !u8 {
             try w.print("\"/></clipPath><g clip-path=\"url(#c{d})\">", .{clip_id});
             extra += 1;
         },
-        .fill => |x| {
+        .fill => |x| if (x.paint == .shading and x.paint.shading.shading.kind == .mesh) {
+            // The triangles of the pattern, clipped to the path.
+            clip_id += 1;
+            try w.print("<clipPath id=\"c{d}\"><path clip-rule=\"{s}\" transform=\"", .{ clip_id, if (x.rule == .even_odd) "evenodd" else "nonzero" });
+            try m(w, x.ctm);
+            try w.writeAll("\" d=\"");
+            try pathData(w, x.path);
+            try w.print("\"/></clipPath><g clip-path=\"url(#c{d})\">", .{clip_id});
+            for (x.paint.shading.shading.triangles) |t| try triangle(w, t, x.paint.shading.matrix, x.alpha, 0);
+            try w.writeAll("</g>\n");
+        } else {
             try w.print("<path fill-rule=\"{s}\" fill-opacity=\"{d:.3}\" fill=\"", .{ if (x.rule == .even_odd) "evenodd" else "nonzero", x.alpha });
             try rgb(w, x.paint);
             try w.writeAll("\" transform=\"");
@@ -111,7 +158,7 @@ pub fn main(init: std.process.Init) !u8 {
             try m(w, x.ctm);
             try w.writeAll("\"/>\n");
         },
-        .shading => {},
+        .shading => |x| for (x.shading.triangles) |t| try triangle(w, t, x.ctm, x.alpha, 0),
         .text => |t| {
             if (t.mode == 3 or t.mode == 7) continue;
             for (t.glyphs) |g| {

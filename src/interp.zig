@@ -4,12 +4,11 @@
 //!
 //! Handled: graphics state, paths, painting and clipping, colour (device,
 //! CIE/ICC as device, Indexed, Separation, DeviceN, Lab), text including Type 3
-//! fonts, form and image XObjects, inline images, axial and radial shadings,
+//! fonts, form and image XObjects, inline images, shadings of all types,
 //! shading and tiling patterns, optional content (layers), and annotation
 //! appearance streams.
 //!
-//! Not handled (silently skipped, see docs/architecture.md): mesh and
-//! function-based shadings, soft masks, blend modes beyond naming them,
+//! Not handled (silently skipped, see docs/architecture.md): soft masks, blend modes beyond naming them,
 //! vertical writing, text clipping modes, `d1` colour suppression in Type 3.
 
 const std = @import("std");
@@ -21,6 +20,7 @@ const content = @import("content.zig");
 const display = @import("display.zig");
 const color = @import("color.zig");
 const function = @import("function.zig");
+const mesh = @import("mesh.zig");
 const font_mod = @import("font.zig");
 const pages = @import("pages.zig");
 const Document = doc_mod.Document;
@@ -38,6 +38,9 @@ pub const Options = struct {
     /// form can produce any number of them with few commands.
     max_glyphs: usize = 4_000_000,
     max_path_segments: usize = 8_000_000,
+    /// Most triangles in the mesh shadings of one page (decision 0021). A
+    /// shading that does not fit is made coarser, then left out.
+    max_triangles: usize = 200_000,
     /// Most bytes of content interpreted for one page. A form, pattern cell or
     /// Type 3 glyph counts every time it is run, so this bounds repeated use of
     /// streams that execute few or no operators.
@@ -72,6 +75,8 @@ pub const Renderer = struct {
 
     /// What the current page's display list and pattern cells hold so far.
     produced: struct { commands: usize = 0, glyphs: usize = 0, segments: usize = 0 } = .{},
+    /// What the current page may still spend on mesh shadings.
+    mesh_budget: mesh.Budget = .{ .triangles = 0, .work = 0 },
     /// Becomes `DisplayList.omissions` for the current page.
     omissions: display.Omissions = .{},
 
@@ -101,6 +106,7 @@ pub const Renderer = struct {
         self.decoded = .empty;
         self.produced = .{};
         self.omissions = .{};
+        self.mesh_budget = .{ .triangles = self.options.max_triangles, .work = self.options.max_triangles *| 5 };
         defer {
             self.decoded = .empty;
             _ = self.scratch.?.reset(.{ .retain_with_limit = 4 << 20 });
@@ -855,34 +861,15 @@ const Run = struct {
         return .{ @min(v[0], v[2]), @min(v[1], v[3]), @max(v[0], v[2]), @max(v[1], v[3]) };
     }
 
-    /// Samples an axial or radial shading into colour stops (8.7.4.5.3, 8.7.4.5.4).
+    /// An axial or radial shading becomes colour stops (8.7.4.5.3, 8.7.4.5.4);
+    /// the other types become triangles (`mesh.zig`). Null: nothing to paint.
     fn buildShading(self: *Run, obj: Object) Error!?display.Shading {
         const doc_ = self.doc();
         const sd = obj.asDict() orelse return null;
         const st = doc_.getInt(sd, "ShadingType") orelse return null;
-        if (st != 2 and st != 3) {
-            // Function-based and mesh shadings (types 1 and 4 to 7) are real
-            // content that cannot be passed on.
-            if (st >= 1 and st <= 7) self.r.omissions.shading = true;
-            return null;
-        }
+        if (st < 1 or st > 7) return null;
         const space = try color.parseOwned(doc_, sd.get("ColorSpace") orelse return null, self.resources, 0);
         if (space.isInvisible()) return null;
-        const coords_arr = doc_.getArray(sd, "Coords") orelse return null;
-        const need: usize = if (st == 2) 4 else 6;
-        if (coords_arr.len < need) return null;
-        var coords: [6]f64 = @splat(0);
-        for (0..need) |i| coords[i] = doc_.resolve(coords_arr[i]).asNum() orelse 0;
-        var t0: f64 = 0;
-        var t1: f64 = 1;
-        if (doc_.getArray(sd, "Domain")) |dm| if (dm.len >= 2) {
-            t0 = doc_.resolve(dm[0]).asNum() orelse 0;
-            t1 = doc_.resolve(dm[1]).asNum() orelse 1;
-        };
-        var ext = [2]bool{ false, false };
-        if (doc_.getArray(sd, "Extend")) |ea| if (ea.len >= 2) for (0..2) |i| {
-            ext[i] = if (doc_.resolve(ea[i]) == .boolean) doc_.resolve(ea[i]).boolean else false;
-        };
         // One function with n outputs, or an array of n one-output functions.
         const fobj = doc_.get(sd, "Function");
         var funcs: std.ArrayList(function.Function) = .empty;
@@ -901,6 +888,40 @@ const Run = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.BadFunction => self.r.omissions.bad_function = true,
             },
+        };
+        var bg: ?color.Rgb = null;
+        if (doc_.getArray(sd, "Background")) |ba| {
+            var comps: [function.max_outputs]f64 = @splat(0);
+            for (ba, 0..) |x, i| if (i < comps.len) {
+                comps[i] = doc_.resolve(x).asNum() orelse 0;
+            };
+            bg = space.toRgb(comps[0..@min(ba.len, comps.len)]);
+        }
+        const bbox = self.rectOf(sd, "BBox");
+
+        if (st != 2 and st != 3) {
+            // A function was named and none could be read: the stream holds
+            // `t` values, which must not be taken for colours.
+            if (fobj != null and funcs.items.len == 0) return null;
+            const colorer: mesh.Colorer = .{ .space = space, .functions = funcs.items };
+            const triangles = (try self.buildMesh(obj, @intCast(st), colorer)) orelse return null;
+            return .{ .kind = .mesh, .triangles = triangles, .background = bg, .bbox = bbox };
+        }
+
+        const coords_arr = doc_.getArray(sd, "Coords") orelse return null;
+        const need: usize = if (st == 2) 4 else 6;
+        if (coords_arr.len < need) return null;
+        var coords: [6]f64 = @splat(0);
+        for (0..need) |i| coords[i] = doc_.resolve(coords_arr[i]).asNum() orelse 0;
+        var t0: f64 = 0;
+        var t1: f64 = 1;
+        if (doc_.getArray(sd, "Domain")) |dm| if (dm.len >= 2) {
+            t0 = doc_.resolve(dm[0]).asNum() orelse 0;
+            t1 = doc_.resolve(dm[1]).asNum() orelse 1;
+        };
+        var ext = [2]bool{ false, false };
+        if (doc_.getArray(sd, "Extend")) |ea| if (ea.len >= 2) for (0..2) |i| {
+            ext[i] = if (doc_.resolve(ea[i]) == .boolean) doc_.resolve(ea[i]).boolean else false;
         };
         // A shading of these types must have a function (table 80, table 81);
         // without one there are no colours to show.
@@ -923,15 +944,60 @@ const Run = struct {
             }
             stops[i] = .{ .offset = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n_stops - 1)), .color = space.toRgb(comps[0..n]) };
         }
-        var bg: ?color.Rgb = null;
-        if (doc_.getArray(sd, "Background")) |ba| {
-            var comps: [function.max_outputs]f64 = @splat(0);
-            for (ba, 0..) |x, i| if (i < comps.len) {
-                comps[i] = doc_.resolve(x).asNum() orelse 0;
+        return .{ .kind = if (st == 2) .axial else .radial, .coords = coords, .extend_start = ext[0], .extend_end = ext[1], .stops = stops, .background = bg, .bbox = bbox };
+    }
+
+    /// The triangles of a shading of type 1 or 4 to 7, or null with
+    /// `omissions.shading` set.
+    fn buildMesh(self: *Run, obj: Object, st: u8, colorer: mesh.Colorer) Error!?[]const display.Triangle {
+        const doc_ = self.doc();
+        const sd = obj.asDict().?;
+        const made: mesh.Error![]display.Triangle = if (st == 1) blk: {
+            var d: mesh.Domain = .{ .matrix = self.matrixOf(sd, "Matrix") };
+            if (doc_.getArray(sd, "Domain")) |dm| if (dm.len >= 4) for (0..4) |i| {
+                d.domain[i] = doc_.resolve(dm[i]).asNum() orelse d.domain[i];
             };
-            bg = space.toRgb(comps[0..@min(ba.len, comps.len)]);
-        }
-        return .{ .kind = if (st == 2) .axial else .radial, .coords = coords, .extend_start = ext[0], .extend_end = ext[1], .stops = stops, .background = bg, .bbox = self.rectOf(sd, "BBox") };
+            break :blk mesh.fromDomain(self.list_gpa, colorer, d, &self.r.mesh_budget);
+        } else blk: {
+            if (obj != .stream) break :blk error.Bad;
+            const data = self.contentData(obj.stream) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {
+                    self.r.omissions.undecodable = true;
+                    return null;
+                },
+            };
+            // Reading the stream is work, each time it is painted.
+            if (data.len > self.r.options.max_content_bytes -| self.content_bytes) return error.LimitExceeded;
+            self.content_bytes += data.len;
+            var decode: [4 + 2 * function.max_outputs]f64 = undefined;
+            const arr = doc_.getArray(sd, "Decode") orelse break :blk error.Bad;
+            const len = @min(arr.len, decode.len);
+            for (arr[0..len], 0..) |x, i| decode[i] = doc_.resolve(x).asNum() orelse std.math.nan(f64);
+            break :blk mesh.fromStream(self.list_gpa, colorer, .{
+                .type = st,
+                .data = data,
+                .bits_per_coordinate = self.smallInt(sd, "BitsPerCoordinate"),
+                .bits_per_component = self.smallInt(sd, "BitsPerComponent"),
+                .bits_per_flag = self.smallInt(sd, "BitsPerFlag"),
+                .decode = decode[0..len],
+                .vertices_per_row = std.math.cast(usize, doc_.getInt(sd, "VerticesPerRow") orelse 0) orelse 0,
+            }, &self.r.mesh_budget);
+        };
+        const triangles = made catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Bad, error.TooBig => {
+                self.r.omissions.shading = true;
+                return null;
+            },
+        };
+        defer self.list_gpa.free(triangles);
+        return try self.a.dupe(display.Triangle, triangles);
+    }
+
+    /// A small whole number of a dictionary, 0 if it is not one.
+    fn smallInt(self: *Run, d: Dict, key: []const u8) u8 {
+        return std.math.cast(u8, self.doc().getInt(d, key) orelse 0) orelse 0;
     }
 
     fn shadingOp(self: *Run, op: content.Op) Error!void {

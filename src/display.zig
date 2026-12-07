@@ -106,16 +106,26 @@ pub const StrokeStyle = struct {
 /// A colour stop of a gradient.
 pub const Stop = struct { offset: f64, color: Rgb };
 
-pub const ShadingKind = enum { axial, radial };
+pub const ShadingKind = enum { axial, radial, mesh };
 
-/// An axial (type 2) or radial (type 3) shading, sampled into colour stops.
+/// A corner of a mesh triangle.
+pub const Vertex = struct { p: Point, color: Rgb };
+pub const Triangle = [3]Vertex;
+
+/// An axial (type 2) or radial (type 3) shading, sampled into colour stops, or
+/// a `mesh` of triangles for the other types (1 and 4 to 7).
 pub const Shading = struct {
     kind: ShadingKind,
-    /// Axial: x0 y0 x1 y1. Radial: x0 y0 r0 x1 y1 r1.
-    coords: [6]f64,
-    extend_start: bool,
-    extend_end: bool,
-    stops: []const Stop,
+    /// Axial: x0 y0 x1 y1. Radial: x0 y0 r0 x1 y1 r1. Unused for a mesh.
+    coords: [6]f64 = @splat(0),
+    extend_start: bool = false,
+    extend_end: bool = false,
+    stops: []const Stop = &.{},
+    /// A mesh: fill each triangle with its corners' colours interpolated
+    /// linearly, **in this order**, later ones over earlier ones. Neighbours
+    /// share edges, so draw them without anti-aliasing or slightly enlarged,
+    /// or seams show.
+    triangles: []const Triangle = &.{},
     background: ?Rgb = null,
     bbox: ?[4]f64 = null,
 };
@@ -249,7 +259,8 @@ pub const Omissions = packed struct(u16) {
     bad_function: bool = false,
     /// Forms, patterns or Type 3 glyphs nested beyond the limit.
     too_deep: bool = false,
-    /// A function-based or mesh shading (types 1 and 4 to 7).
+    /// A function-based or mesh shading that could not be read, or was too
+    /// large to turn into triangles.
     shading: bool = false,
 
     // Content that is passed on, but not as the file means it.
@@ -293,8 +304,8 @@ pub const DisplayList = struct {
     width: f64 = 0,
     height: f64 = 0,
     /// Something on the page was left out: a stream that could not be decoded,
-    /// a function that could not be read, a function-based or mesh shading, or
-    /// nesting beyond the limits. The rest of the page was interpreted as usual.
+    /// a function that could not be read, a shading that could not be turned
+    /// into triangles, or nesting beyond the limits. The rest of the page was interpreted as usual.
     incomplete: bool = false,
     /// Which things were left out or approximated. `incomplete` is
     /// `omissions.contentMissing()`. With `Options.graphics` off, only what
