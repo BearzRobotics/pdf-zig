@@ -972,9 +972,9 @@ test "a display list says what it leaves out or approximates" {
         .{ "/G gs", "/ExtGState << /G << /SMask << /S /Luminosity >> >> >>", &.{}, "", .{ .soft_mask = true } },
         .{ "/G gs", "/ExtGState << /G << /SMask /None /OP false >> >>", &.{}, "", .{} },
         .{ "/G gs", "/ExtGState << /G << /op true >> >>", &.{}, "", .{ .overprint = true } },
-        // A group matters only when something applies to it as a whole.
+        // Groups are passed on as groups.
         .{ "/F Do", "/XObject << /F 5 0 R >>", &.{group}, "", .{} },
-        .{ "/G gs /F Do", "/ExtGState << /G << /ca 0.5 >> >> /XObject << /F 5 0 R >>", &.{group}, "", .{ .group = true } },
+        .{ "/G gs /F Do", "/ExtGState << /G << /ca 0.5 >> >> /XObject << /F 5 0 R >>", &.{group}, "", .{} },
         .{ "BT /F1 9 Tf 7 Tr (A) Tj ET", helv, &.{helv_obj}, "", .{ .text_clip = true } },
         // JBIG2 is decoded with the image, which says when it cannot be.
         .{ "/I Do", "/XObject << /I 5 0 R >>", &.{jbig2}, "", .{} },

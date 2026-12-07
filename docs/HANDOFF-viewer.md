@@ -277,6 +277,24 @@ catch-all at `161b555`, so a new command should stop the build. Keep it that way
 | 0.10.0 | Vertical writing (decision 0010): `Glyph.y`, `Text.vertical` | Draw every glyph at `(x, y)` |
 | 0.11.0 | No new drawing command | none |
 | 0.12.0 | **Mesh shadings** (decision 0021): `Shading.kind` can be `.mesh`, with `Shading.triangles`, each three points and RGB colours | Fill each triangle with its corner colours interpolated linearly, **in order**. Draw without anti-aliasing or slightly enlarged, or seams show. `coords` and `stops` are empty. It is used by `sh` commands and by shading paints alike; `background` and `bbox` apply as before. `omissions.shading` now means one could not be built |
+| 0.12.0 | **Groups and soft masks:** new commands `begin_group` (`display.Group`) and `end_group` | See below the table. `omissions.group` is no longer set and `omissions.soft_mask` only when a mask could not be read |
+
+**Drawing groups (0.12.0).** At `begin_group` start a new layer the size of the clip, draw what
+follows into it, and at the matching `end_group` paint the layer once onto what is below, with
+`alpha`, `blend` (a PDF blend mode name) and the mask. Groups nest, also with `save` and `restore`.
+
+- `isolated` true: the layer starts transparent. False happens only when something inside blends
+  with what is below: start the layer with a copy of it, and remove that backdrop from the result
+  before compositing (ISO 32000-1 11.4.4). Treating it as isolated is a visible but modest error.
+- `knockout`: each object replaces earlier ones of the same group where they overlap (11.4.6).
+  Ignoring it is rarely seen.
+- `mask`: draw `mask.commands` into a layer of their own; for `.luminosity` first fill it all over
+  with `mask.backdrop`, for `.alpha` start transparent. A point's mask value is the layer's alpha,
+  or `0.3 R + 0.59 G + 0.11 B`, then `mask.transfer[value * 255]` if there is a table. Multiply the
+  group's layer by it. The same `*SoftMask` can come many times: cache its rendering by pointer and
+  zoom. Mask lists can hold groups with masks of their own (at most 12 deep).
+- Objects under a soft mask each come in a group of one, so there can be many small groups: size
+  each layer to what it holds.
 
 **Planned, not built** (`docs/ROADMAP.md`; shapes will change):
 
@@ -284,7 +302,6 @@ catch-all at `161b555`, so a new command should stop the build. Keep it that way
 |---|---|
 | Reasons why a page is incomplete | Say which, in the notice |
 | Text rendering modes 4 to 7 | Clip to the glyph outlines (`Text.mode` is already passed) |
-| Transparency groups and soft masks | The largest item: render groups and apply their masks |
 | ICC profiles passed through | Optional: use a colour library |
 
 ## 5. Features to add as pdf-zig gains them

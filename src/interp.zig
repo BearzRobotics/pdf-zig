@@ -8,8 +8,8 @@
 //! shading and tiling patterns, optional content (layers), and annotation
 //! appearance streams.
 //!
-//! Not handled (silently skipped, see docs/architecture.md): soft masks, blend modes beyond naming them,
-//! vertical writing, text clipping modes, `d1` colour suppression in Type 3.
+//! Not handled (silently skipped, see docs/architecture.md): blending in a group's own
+//! colour space, text clipping modes, `d1` colour suppression in Type 3.
 
 const std = @import("std");
 const appearance = @import("appearance.zig");
@@ -75,12 +75,20 @@ pub const Renderer = struct {
 
     /// What the current page's display list and pattern cells hold so far.
     produced: struct { commands: usize = 0, glyphs: usize = 0, segments: usize = 0 } = .{},
+    /// Soft masks of the current page, so that a `gs` that is repeated does
+    /// not run the mask's group again.
+    masks: std.ArrayList(CachedMask) = .empty,
     /// What the current page may still spend on mesh shadings.
     mesh_budget: mesh.Budget = .{ .triangles = 0, .work = 0 },
     /// Becomes `DisplayList.omissions` for the current page.
     omissions: display.Omissions = .{},
 
     const StreamKey = struct { ptr: usize, len: usize };
+
+    /// What a soft mask depends on: its dictionary, the resources its group
+    /// may take from where it is set, and the matrix there.
+    const CachedMask = struct { dict: usize, resources: usize, matrix: Matrix, mask: *const display.SoftMask };
+    const max_cached_masks = 256;
 
     pub fn init(doc: *Document, options: Options) Renderer {
         return .{ .doc = doc, .options = options };
@@ -104,11 +112,13 @@ pub const Renderer = struct {
         // only has to live as long as the list it is used for.
         if (self.scratch == null) self.scratch = std.heap.ArenaAllocator.init(self.doc.arena.child_allocator);
         self.decoded = .empty;
+        self.masks = .empty;
         self.produced = .{};
         self.omissions = .{};
         self.mesh_budget = .{ .triangles = self.options.max_triangles, .work = self.options.max_triangles *| 5 };
         defer {
             self.decoded = .empty;
+            self.masks = .empty;
             _ = self.scratch.?.reset(.{ .retain_with_limit = 4 << 20 });
         }
         const scratch = self.scratch.?.allocator();
@@ -256,8 +266,8 @@ const GState = struct {
     fill_alpha: f64 = 1,
     stroke_alpha: f64 = 1,
     blend: []const u8 = "Normal",
-    /// A soft mask is in force. It is not applied; this is for `Omissions`.
-    soft_mask: bool = false,
+    /// The soft mask in force, which each object painted gets (11.6.4.3).
+    soft_mask: ?*const display.SoftMask = null,
     // Text state (9.3).
     font: ?*const font_mod.Font = null,
     size: f64 = 0,
@@ -402,6 +412,41 @@ const Run = struct {
             .save, .restore, .clip => {},
             else => return,
         };
+        if (self.gs.soft_mask) |mask| {
+            // The mask applies to each object on its own: a group of one,
+            // which takes the object's blend mode.
+            var inner = c;
+            const blend: ?[]const u8 = switch (inner) {
+                .fill => |*x| take(&x.blend),
+                .stroke => |*x| take(&x.blend),
+                .text => |*x| take(&x.blend),
+                .shading => |*x| take(&x.blend),
+                // An image's own mask takes the place of this one.
+                .image => |*x| if (self.masksItself(x.stream.dict)) null else take(&x.blend),
+                else => null,
+            };
+            if (blend) |b| {
+                try self.append(.{ .begin_group = .{ .blend = b, .mask = mask } });
+                try self.append(inner);
+                return self.append(.end_group);
+            }
+        }
+        try self.append(c);
+    }
+
+    fn take(blend: *[]const u8) []const u8 {
+        defer blend.* = "Normal";
+        return blend.*;
+    }
+
+    fn masksItself(self: *Run, image: Dict) bool {
+        const doc_ = self.doc();
+        if (doc_.get(image, "SMask")) |m| if (m == .stream) return true;
+        if (doc_.get(image, "Mask")) |m| if (m == .stream or m == .array) return true;
+        return (doc_.getInt(image, "SMaskInData") orelse 0) > 0;
+    }
+
+    fn append(self: *Run, c: display.Command) Error!void {
         if (self.r.produced.commands >= self.r.options.max_commands) return error.LimitExceeded;
         self.r.produced.commands += 1;
         try self.commands.append(self.a, c);
@@ -704,8 +749,11 @@ const Run = struct {
         if (doc_.getNum(d, "CA")) |v| self.gs.stroke_alpha = std.math.clamp(v, 0, 1);
         if (doc_.getNum(d, "ca")) |v| self.gs.fill_alpha = std.math.clamp(v, 0, 1);
         if (doc_.get(d, "SMask")) |mask| {
-            self.gs.soft_mask = !std.mem.eql(u8, mask.asName() orelse "", "None");
-            if (self.gs.soft_mask) self.r.omissions.soft_mask = true;
+            self.gs.soft_mask = null;
+            if (!std.mem.eql(u8, mask.asName() orelse "", "None") and self.r.options.graphics) {
+                if (mask.asDict()) |md| self.gs.soft_mask = try self.softMask(md);
+                if (self.gs.soft_mask == null) self.r.omissions.soft_mask = true;
+            }
         }
         for ([_][]const u8{ "OP", "op" }) |key| {
             if (doc_.get(d, key)) |v| if (v == .boolean and v.boolean) {
@@ -843,6 +891,125 @@ const Run = struct {
         cell.height = bbox[3] - bbox[1];
         if (num_id != 0) try self.tiling_cache.put(self.a, key, cell);
         return .{ .tiling = .{ .cell = cell, .bbox = bbox, .xstep = xstep, .ystep = ystep, .matrix = m, .color = rgb } };
+    }
+
+    /// The soft mask of dictionary `md` (table 144), or null if it cannot be
+    /// made. Its group is run now, with the matrix in force (11.6.5.2).
+    fn softMask(self: *Run, md: Dict) Error!?*const display.SoftMask {
+        const doc_ = self.doc();
+        const res_here = @intFromPtr(self.resources.entries.ptr);
+        for (self.r.masks.items) |c| {
+            if (c.dict == @intFromPtr(md.entries.ptr) and c.resources == res_here and std.meta.eql(c.matrix, self.gs.ctm)) return c.mask;
+        }
+        const subtype = doc_.getName(md, "S") orelse return null;
+        const kind: display.MaskKind = if (std.mem.eql(u8, subtype, "Alpha")) .alpha else if (std.mem.eql(u8, subtype, "Luminosity")) .luminosity else return null;
+        const g = doc_.get(md, "G") orelse return null;
+        if (g != .stream) return null;
+        const num_id: u32 = if (md.get("G")) |r| (if (r == .ref) r.ref.num else 0) else 0;
+        if (self.depth >= self.r.options.max_depth) {
+            self.r.omissions.too_deep = true;
+            return null;
+        }
+        // A group whose mask is made of itself.
+        if (num_id != 0 and self.active_forms.contains(num_id)) return null;
+
+        const mask = try self.a.create(display.SoftMask);
+        mask.* = .{ .kind = kind, .commands = &.{} };
+        if (kind == .luminosity) mask.backdrop = try self.backdropColor(md, g.stream.dict);
+        mask.transfer = try self.transferTable(md);
+
+        const data = self.contentData(g.stream) catch {
+            self.r.omissions.undecodable = true;
+            return null;
+        };
+        var sub: Run = .{ .r = self.r, .a = self.a, .list_gpa = self.list_gpa, .scratch = self.scratch, .depth = self.depth + 1 };
+        sub.ops = self.ops;
+        sub.content_bytes = self.content_bytes;
+        sub.active_forms = self.active_forms;
+        sub.gs = .{ .ctm = self.matrixOf(g.stream.dict, "Matrix").mul(self.gs.ctm) };
+        const res = doc_.getDict(g.stream.dict, "Resources") orelse self.resources;
+        if (num_id != 0) try sub.active_forms.put(self.a, num_id, {});
+        if (self.rectOf(g.stream.dict, "BBox")) |b| try sub.clipRect(b);
+        try sub.interpret(data, res, sub.gs.ctm);
+        if (num_id != 0) _ = sub.active_forms.remove(num_id);
+        self.active_forms = sub.active_forms;
+        self.ops = sub.ops;
+        self.content_bytes = sub.content_bytes;
+        mask.commands = sub.commands.items;
+        if (self.r.masks.items.len < Renderer.max_cached_masks) {
+            try self.r.masks.append(self.scratch, .{ .dict = @intFromPtr(md.entries.ptr), .resources = res_here, .matrix = self.gs.ctm, .mask = mask });
+        }
+        return mask;
+    }
+
+    /// The `/BC` colour, in the colour space of the mask's group; black, the
+    /// space's initial colour, without one.
+    fn backdropColor(self: *Run, md: Dict, group_form: Dict) Error!color.Rgb {
+        const doc_ = self.doc();
+        const bc = doc_.getArray(md, "BC") orelse return .black;
+        const group = doc_.getDict(group_form, "Group") orelse return .black;
+        const space = try color.parseOwned(doc_, group.get("CS") orelse return .black, self.resources, 0);
+        var comps: [function.max_outputs]f64 = @splat(0);
+        const n = @min(bc.len, comps.len);
+        for (bc[0..n], 0..) |x, i| comps[i] = doc_.resolve(x).asNum() orelse 0;
+        return space.toRgb(comps[0..n]);
+    }
+
+    /// The `/TR` function sampled, or null if it is absent, `Identity` or
+    /// cannot be read (which `omissions.soft_mask` then says).
+    fn transferTable(self: *Run, md: Dict) Error!?*const [256]f32 {
+        const doc_ = self.doc();
+        const tr = doc_.get(md, "TR") orelse return null;
+        if (tr.asName()) |name| {
+            if (!std.mem.eql(u8, name, "Identity")) self.r.omissions.soft_mask = true;
+            return null;
+        }
+        const f = function.loadKept(doc_, md.get("TR").?, true) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFunction => {
+                self.r.omissions.soft_mask = true;
+                return null;
+            },
+        };
+        if (f.nInputs() != 1 or f.nOutputs() != 1) {
+            self.r.omissions.soft_mask = true;
+            return null;
+        }
+        const table = try self.a.create([256]f32);
+        for (table, 0..) |*v, i| {
+            var out: [1]f64 = .{0};
+            f.eval(&.{@as(f64, @floatFromInt(i)) / 255}, &out);
+            v.* = if (std.math.isNan(out[0])) 0 else @floatCast(std.math.clamp(out[0], 0, 1));
+        }
+        return table;
+    }
+
+    /// Clips to the rectangle `b` of the current space.
+    fn clipRect(self: *Run, b: [4]f64) Error!void {
+        const clip_path = try self.a.alloc(display.Seg, 5);
+        clip_path[0] = .{ .move = .{ .x = b[0], .y = b[1] } };
+        clip_path[1] = .{ .line = .{ .x = b[2], .y = b[1] } };
+        clip_path[2] = .{ .line = .{ .x = b[2], .y = b[3] } };
+        clip_path[3] = .{ .line = .{ .x = b[0], .y = b[3] } };
+        clip_path[4] = .close;
+        try self.emit(.{ .clip = .{ .path = clip_path, .rule = .nonzero, .ctm = self.gs.ctm } });
+    }
+
+    /// Whether any of `commands` blends with what is below it.
+    fn blends(commands: []const display.Command) bool {
+        for (commands) |c| {
+            const blend = switch (c) {
+                .fill => |x| x.blend,
+                .stroke => |x| x.blend,
+                .text => |x| x.blend,
+                .image => |x| x.blend,
+                .shading => |x| x.blend,
+                .begin_group => |x| x.blend,
+                else => continue,
+            };
+            if (!std.mem.eql(u8, blend, "Normal") and !std.mem.eql(u8, blend, "Compatible")) return true;
+        }
+        return false;
     }
 
     fn matrixOf(self: *Run, d: Dict, key: []const u8) Matrix {
@@ -1257,24 +1424,33 @@ const Run = struct {
         };
         const res = doc_.getDict(st.dict, "Resources") orelse self.resources;
         const m = self.matrixOf(st.dict, "Matrix");
-        // A group is composited as one object (11.4.5). That only shows when
-        // something applies to the object as a whole.
-        if (self.gs.fill_alpha < 1 or self.gs.soft_mask or !std.mem.eql(u8, self.gs.blend, "Normal")) {
-            if (doc_.getDict(st.dict, "Group")) |group| {
-                if (std.mem.eql(u8, doc_.getName(group, "S") orelse "", "Transparency")) self.r.omissions.group = true;
+        // A transparency group is painted as one object (11.6.6): what applies
+        // to it applies to the whole, and starts afresh inside. A wrapper is
+        // kept only where it can show.
+        var group: ?display.Group = null;
+        var needed = false;
+        var declared_isolated = false;
+        if (self.r.options.graphics) if (doc_.getDict(st.dict, "Group")) |gd| {
+            if (std.mem.eql(u8, doc_.getName(gd, "S") orelse "", "Transparency")) {
+                declared_isolated = self.flag(gd, "I");
+                const g: display.Group = .{ .alpha = self.gs.fill_alpha, .blend = self.gs.blend, .knockout = self.flag(gd, "K"), .mask = self.gs.soft_mask };
+                needed = g.alpha < 1 or !std.mem.eql(u8, g.blend, "Normal") or g.mask != null or g.knockout;
+                group = g;
             }
-        }
+        };
+        const group_at = self.commands.items.len;
+        if (group) |g| try self.emit(.{ .begin_group = g });
+        // False when the content is hidden, so that nothing was appended.
+        const wrapped = self.commands.items.len > group_at;
         try self.save();
-        self.gs.ctm = m.mul(self.gs.ctm);
-        if (if (self.r.options.graphics) self.rectOf(st.dict, "BBox") else null) |b| {
-            const clip_path = try self.a.alloc(display.Seg, 5);
-            clip_path[0] = .{ .move = .{ .x = b[0], .y = b[1] } };
-            clip_path[1] = .{ .line = .{ .x = b[2], .y = b[1] } };
-            clip_path[2] = .{ .line = .{ .x = b[2], .y = b[3] } };
-            clip_path[3] = .{ .line = .{ .x = b[0], .y = b[3] } };
-            clip_path[4] = .close;
-            try self.emit(.{ .clip = .{ .path = clip_path, .rule = .nonzero, .ctm = self.gs.ctm } });
+        if (group != null) {
+            self.gs.fill_alpha = 1;
+            self.gs.stroke_alpha = 1;
+            self.gs.blend = "Normal";
+            self.gs.soft_mask = null;
         }
+        self.gs.ctm = m.mul(self.gs.ctm);
+        if (if (self.r.options.graphics) self.rectOf(st.dict, "BBox") else null) |b| try self.clipRect(b);
         const saved_depth = self.depth;
         self.depth += 1;
         defer self.depth = saved_depth;
@@ -1290,6 +1466,23 @@ const Run = struct {
         self.path = saved_path;
         self.pending_clip = saved_clip;
         try self.restore();
+        if (wrapped) {
+            const blending = blends(self.commands.items[group_at + 1 ..]);
+            // An isolated group differs from none only if something blends.
+            if (needed or (declared_isolated and blending)) {
+                // Without blending inside, isolated or not gives the same.
+                self.commands.items[group_at].begin_group.isolated = declared_isolated or !blending;
+                try self.emit(.end_group);
+            } else {
+                _ = self.commands.orderedRemove(group_at);
+                self.r.produced.commands -= 1;
+            }
+        }
+    }
+
+    fn flag(self: *Run, d: Dict, key: []const u8) bool {
+        const v = self.doc().get(d, key) orelse return false;
+        return v == .boolean and v.boolean;
     }
 
     // ---- annotations ----------------------------------------------------------------------------

@@ -40,6 +40,8 @@ pub fn main(init: std.process.Init) !u8 {
         .fill => |x| std.debug.print("fill {d} segs {s}\n", .{ x.path.len, @tagName(x.paint) }),
         .stroke => |x| std.debug.print("stroke {d} segs width {d:.2}\n", .{ x.path.len, x.style.width }),
         .shading => std.debug.print("shading\n", .{}),
+        .begin_group => |x| std.debug.print("begin group alpha {d:.2} {s}{s}{s}{s}\n", .{ x.alpha, x.blend, if (x.isolated) " isolated" else "", if (x.knockout) " knockout" else "", if (x.mask != null) " masked" else "" }),
+        .end_group => std.debug.print("end group\n", .{}),
         .image => |x| std.debug.print("image {d}x{d}{s}\n", .{ x.width, x.height, if (x.is_mask) " mask" else "" }),
         .text => |x| {
             std.debug.print("text font={s} size={d:.1} mode={d} glyphs={d}:", .{ x.font.base_font, x.size, x.mode, x.glyphs.len });

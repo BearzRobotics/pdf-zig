@@ -140,3 +140,23 @@ show), `begin_group` and `end_group` with masks, and `clip_text`.
 `SC + SD - SB` against the tensor patch with the standard's inner points, damaged data of every type,
 every allocation failing. `rendercheck.py`: types 1 and 4 to 7 differ from Poppler 26.01 in about 1%
 of pixels, at edges.
+
+### Step B: transparency groups and soft masks (2026-12-07)
+
+`src/display.zig` (`Group`, `SoftMask`, `begin_group`, `end_group`), `src/interp.zig` (`emit`,
+`formOp`, `softMask`), `src/group_tests.zig`, `examples/pdfsvg.zig`, `examples/pdfdump.zig`. As
+proposed, with these points:
+
+- **A mask has no `bbox` of its own:** its commands begin with the clip of the group's `BBox`, and
+  the renderer's layer is filled with the backdrop all over, which gives the value outside the box.
+- A mask is cached by its dictionary, the resources where it was set and the matrix (up to 256 for a
+  page), so that a repeated `gs` does not run the group again.
+- A mask that cannot be made leaves the content unmasked and sets `omissions.soft_mask`; a `TR`
+  that cannot be used is taken as unchanged and sets it too.
+- `Text.alpha` and the like inside a group are 1, and a group of one object around masked content
+  takes that object's blend mode.
+
+**Checked:** tests of each rule above, masks made of themselves and chains past the nesting limit,
+the command limit, hidden layers. `rendercheck.py`: group alpha and blending, luminosity and alpha
+masks, `BC` and per-object masking differ from Poppler 26.01 in under 2% of pixels, at edges.
+`TR` is checked by test only: `pdfsvg` does not draw it.

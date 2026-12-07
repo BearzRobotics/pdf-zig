@@ -98,7 +98,7 @@ widget uses its inherited values as the update holds them.
 `DisplayList.omissions` says what the page uses that the list leaves out or only
 approximates. `incomplete` is set when content is missing: a stream that cannot be decoded,
 a function that cannot be read, a shading that could not be turned into triangles, or nesting past
-`max_depth`. The rest (soft masks, transparency groups that matter, overprint, text
+`max_depth`. The rest (soft masks that cannot be read, overprint, text
 clipping, annotations without an appearance, JBIG2, text without Unicode, vertical fonts,
 `/Matte`) is passed on approximately.
 
@@ -448,8 +448,9 @@ smaller raised or lowered pieces join the nearest one within half a font size.
   files (`/EFF`) is not read.
 - Shadings of type 1 and 4 to 7 are turned into triangles (`mesh.zig`, decision 0021), so very
   large zoom can show facets. Types 2 and 3 are colour stops.
-- Soft masks and transparency groups: alpha values and blend-mode names are passed on;
-  masks are not. (Soft masks of images are applied.)
+- Transparency (decision 0021): groups are `begin_group` and `end_group`, soft masks of the graphics
+  state are lists of their own. Blending is left to the renderer, in RGB: a group's colour space is
+  not honoured. `AIS` is not read. (Soft masks of images are applied to their pixels.)
 - Visibility expressions (`/VE`) of optional content are not evaluated.
 - Predefined CMaps other than Identity are treated as the identity (CIDs equal codes),
   so CJK text without `/ToUnicode` has no Unicode (decision 0010, steps B and C).

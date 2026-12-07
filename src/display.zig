@@ -237,6 +237,37 @@ pub const ShadingFill = struct {
     blend: []const u8 = "Normal",
 };
 
+/// What a soft mask takes its values from (11.5).
+pub const MaskKind = enum { alpha, luminosity };
+
+/// A soft mask from a transparency group (11.6.5.2). To use it: draw
+/// `commands` into a layer of their own, which for `.luminosity` is first
+/// filled all over with `backdrop` and for `.alpha` starts transparent. The
+/// mask value of each point is the layer's alpha, or its luminosity
+/// `0.3 R + 0.59 G + 0.11 B`, put through `transfer` if there is one.
+pub const SoftMask = struct {
+    kind: MaskKind,
+    commands: []const Command,
+    backdrop: Rgb = .black,
+    /// The `/TR` function at `i / 255`; null means unchanged.
+    transfer: ?*const [256]f32 = null,
+};
+
+/// A transparency group (11.4): draw what follows, up to the matching
+/// `end_group`, into a layer, then paint that layer once with `alpha`,
+/// `blend` and `mask`.
+pub const Group = struct {
+    alpha: f64 = 1,
+    blend: []const u8 = "Normal",
+    /// The layer starts transparent. When false, it starts with what is below
+    /// (11.4.5), which is only said when something inside blends with it.
+    isolated: bool = true,
+    /// Each object paints over the layer's start, replacing the objects
+    /// before it where they overlap (11.4.6).
+    knockout: bool = false,
+    mask: ?*const SoftMask = null,
+};
+
 pub const Command = union(enum) {
     save,
     restore,
@@ -246,6 +277,9 @@ pub const Command = union(enum) {
     text: Text,
     image: Image,
     shading: ShadingFill,
+    /// Nests, and is balanced like `save` and `restore`.
+    begin_group: Group,
+    end_group,
 };
 
 /// What the page uses that its display list leaves out, or only approximates, so
@@ -265,10 +299,11 @@ pub const Omissions = packed struct(u16) {
 
     // Content that is passed on, but not as the file means it.
 
-    /// A soft mask in the graphics state: the content is not masked.
+    /// A soft mask in the graphics state that could not be read, wholly (the
+    /// content is not masked) or its `/TR` (taken as unchanged).
     soft_mask: bool = false,
-    /// A transparency group drawn with alpha, a blend mode or a soft mask:
-    /// its parts get them one by one.
+    /// **No longer set,** and kept so that code naming it still builds:
+    /// groups are `begin_group` and `end_group`.
     group: bool = false,
     /// Overprinting was asked for.
     overprint: bool = false,

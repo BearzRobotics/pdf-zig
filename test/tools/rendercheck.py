@@ -87,7 +87,39 @@ def type7():
     return shaded(stream("/ShadingType 7/BitsPerFlag 8" + MESH, data))
 
 
-CASES = {"type1": type1, "type4": type4, "type5": type5, "type6": type6,
+# Two overlapping squares, for what applies to them as one or one by one.
+SQUARES = "1 0 0 rg 20 20 110 110 re f 0 0 1 rg 70 70 110 110 re f"
+FORM = "/Type/XObject/Subtype/Form/BBox[0 0 200 200]"
+GROUP = "/Group<</S/Transparency/CS/DeviceRGB>>"
+BACK = "0 0.8 0 rg 0 90 200 40 re f "
+
+
+def form(content, entries=GROUP):
+    return stream(FORM + entries, content.encode())
+
+
+def group(state, entries=GROUP):
+    return pdf(BACK + "/G gs /F Do", "/ExtGState<</G<<%s>>>>/XObject<</F 5 0 R>>" % state, [form(SQUARES, entries)])
+
+
+def mask(subtype, content, extra=""):
+    gray = "/Group<</S/Transparency/CS/DeviceGray>>"
+    resources = "/ExtGState<</G<</SMask<</S/%s/G 6 0 R%s>>>>>>/XObject<</F 5 0 R>>" % (subtype, extra)
+    return pdf(BACK + "/G gs /F Do", resources, [form(SQUARES), form(content, gray)])
+
+
+# Two gray levels and an area left to the backdrop.
+LEVELS = "0.75 g 20 20 80 160 re f 0.25 g 100 20 40 160 re f"
+
+CASES = {"group-alpha": lambda: group("/ca 0.5"),
+         "group-blend": lambda: group("/BM/Multiply"),
+         "mask-luminosity": lambda: mask("Luminosity", LEVELS),
+         "mask-backdrop": lambda: mask("Luminosity", LEVELS, "/BC[0.5]"),
+         "mask-alpha": lambda: mask("Alpha", "0 g 40 40 100 130 re f"),
+         "mask-per-object": lambda: pdf(
+             BACK + "/G gs " + SQUARES, "/ExtGState<</G<</SMask<</S/Luminosity/G 5 0 R>>>>>>",
+             [form(LEVELS, "/Group<</S/Transparency/CS/DeviceGray>>")]),
+         "type1": type1, "type4": type4, "type5": type5, "type6": type6,
          "type6-function": lambda: type6(True), "type7": type7}
 # The most pixels, of 100, that may differ plainly: edges are smoothed differently.
 LIMIT = 3.0

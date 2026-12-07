@@ -68,6 +68,130 @@ fn rgb(w: *std.Io.Writer, p: display.Paint) !void {
     }
 }
 
+/// The SVG name of a PDF blend mode (11.3.5).
+fn blendName(blend: []const u8) []const u8 {
+    const names = [_][2][]const u8{
+        .{ "Multiply", "multiply" },     .{ "Screen", "screen" },        .{ "Overlay", "overlay" },
+        .{ "Darken", "darken" },         .{ "Lighten", "lighten" },      .{ "ColorDodge", "color-dodge" },
+        .{ "ColorBurn", "color-burn" },  .{ "HardLight", "hard-light" }, .{ "SoftLight", "soft-light" },
+        .{ "Difference", "difference" }, .{ "Exclusion", "exclusion" },  .{ "Hue", "hue" },
+        .{ "Saturation", "saturation" }, .{ "Color", "color" },          .{ "Luminosity", "luminosity" },
+    };
+    for (names) |n| if (std.mem.eql(u8, blend, n[0])) return n[1];
+    return "normal";
+}
+
+const Ids = struct { clip: u32 = 0, mask: u32 = 0 };
+
+fn draw(gpa: std.mem.Allocator, w: *std.Io.Writer, commands: []const display.Command, ids: *Ids) !void {
+    var levels: std.ArrayList(u32) = .empty; // groups opened per save level
+    defer levels.deinit(gpa);
+    var extra: u32 = 0; // groups opened by clips at the top level
+    for (commands) |c| switch (c) {
+        .save => {
+            try levels.append(gpa, extra);
+            extra = 0;
+        },
+        .restore => {
+            var k: u32 = 0;
+            while (k < extra) : (k += 1) try w.writeAll("</g>");
+            extra = levels.pop() orelse 0;
+        },
+        .clip => |x| {
+            ids.clip += 1;
+            try w.print("<clipPath id=\"c{d}\"><path clip-rule=\"{s}\" transform=\"", .{ ids.clip, if (x.rule == .even_odd) "evenodd" else "nonzero" });
+            try m(w, x.ctm);
+            try w.writeAll("\" d=\"");
+            try pathData(w, x.path);
+            try w.print("\"/></clipPath><g clip-path=\"url(#c{d})\">", .{ids.clip});
+            extra += 1;
+        },
+        .fill => |x| if (x.paint == .shading and x.paint.shading.shading.kind == .mesh) {
+            // The triangles of the pattern, clipped to the path.
+            ids.clip += 1;
+            try w.print("<clipPath id=\"c{d}\"><path clip-rule=\"{s}\" transform=\"", .{ ids.clip, if (x.rule == .even_odd) "evenodd" else "nonzero" });
+            try m(w, x.ctm);
+            try w.writeAll("\" d=\"");
+            try pathData(w, x.path);
+            try w.print("\"/></clipPath><g clip-path=\"url(#c{d})\">", .{ids.clip});
+            for (x.paint.shading.shading.triangles) |t| try triangle(w, t, x.paint.shading.matrix, x.alpha, 0);
+            try w.writeAll("</g>\n");
+        } else {
+            try w.print("<path style=\"mix-blend-mode:{s}\" fill-rule=\"{s}\" fill-opacity=\"{d:.3}\" fill=\"", .{ blendName(x.blend), if (x.rule == .even_odd) "evenodd" else "nonzero", x.alpha });
+            try rgb(w, x.paint);
+            try w.writeAll("\" transform=\"");
+            try m(w, x.ctm);
+            try w.writeAll("\" d=\"");
+            try pathData(w, x.path);
+            try w.writeAll("\"/>\n");
+        },
+        .stroke => |x| {
+            try w.print("<path fill=\"none\" stroke-width=\"{d:.4}\" stroke-opacity=\"{d:.3}\" stroke=\"", .{ x.style.width, x.alpha });
+            try rgb(w, x.paint);
+            try w.writeAll("\" transform=\"");
+            try m(w, x.ctm);
+            try w.writeAll("\" d=\"");
+            try pathData(w, x.path);
+            try w.writeAll("\"/>\n");
+        },
+        .image => |x| {
+            try w.writeAll("<rect width=\"1\" height=\"1\" fill=\"#bbb\" fill-opacity=\"0.6\" transform=\"");
+            try m(w, x.ctm);
+            try w.writeAll("\"/>\n");
+        },
+        .shading => |x| for (x.shading.triangles) |t| try triangle(w, t, x.ctm, x.alpha, 0),
+        .begin_group => |g| {
+            var mask_id: ?u32 = null;
+            if (g.mask) |mask| {
+                ids.mask += 1;
+                const id = ids.mask;
+                mask_id = id;
+                // `/TR` is not drawn here.
+                try w.print("<mask id=\"m{d}\" maskUnits=\"userSpaceOnUse\" x=\"-100000\" y=\"-100000\" width=\"200000\" height=\"200000\">", .{id});
+                if (mask.kind == .luminosity) {
+                    try w.writeAll("<rect x=\"-100000\" y=\"-100000\" width=\"200000\" height=\"200000\" fill=\"");
+                    try rgb(w, .{ .color = mask.backdrop });
+                    try w.writeAll("\"/>");
+                } else try w.writeAll("<g filter=\"url(#alpha)\">");
+                try draw(gpa, w, mask.commands, ids);
+                if (mask.kind == .alpha) try w.writeAll("</g>");
+                try w.writeAll("</mask>\n");
+            }
+            try w.print("<g opacity=\"{d:.3}\" style=\"mix-blend-mode:{s}{s}\"", .{ g.alpha, blendName(g.blend), if (g.isolated) ";isolation:isolate" else "" });
+            if (mask_id) |id| try w.print(" mask=\"url(#m{d})\"", .{id});
+            try w.writeAll(">");
+        },
+        .end_group => try w.writeAll("</g>\n"),
+        .text => |t| {
+            if (t.mode == 3 or t.mode == 7) continue;
+            for (t.glyphs) |g| {
+                if (g.text.len == 0 or g.text[0] == ' ') continue;
+                // The glyph's offset is already in text space (9.4.4): it comes
+                // after the size and scale.
+                const sized: display.Matrix = .{ .a = t.size * t.h_scale, .d = t.size, .f = t.rise };
+                const glyph_m = sized.mul(display.Matrix.translate(g.x, g.y)).mul(t.tm).mul(t.ctm);
+                try w.writeAll("<text font-family=\"DejaVu Sans, sans-serif\" font-size=\"1\" fill=\"");
+                try rgb(w, t.fill);
+                try w.writeAll("\" transform=\"");
+                try m(w, glyph_m);
+                try w.writeAll(" scale(1,-1)\">");
+                for (g.text) |ch| switch (ch) {
+                    '<' => try w.writeAll("&lt;"),
+                    '>' => try w.writeAll("&gt;"),
+                    '&' => try w.writeAll("&amp;"),
+                    else => try w.writeByte(ch),
+                };
+                try w.writeAll("</text>\n");
+            }
+        },
+    };
+    while (extra > 0) : (extra -= 1) try w.writeAll("</g>");
+    while (levels.pop()) |k| {
+        var j: u32 = 0;
+        while (j < k) : (j += 1) try w.writeAll("</g>");
+    }
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
@@ -102,91 +226,9 @@ pub fn main(init: std.process.Init) !u8 {
     try m(w, dl.base);
     try w.writeAll("\">\n");
 
-    var levels: std.ArrayList(u32) = .empty; // groups opened per save level
-    defer levels.deinit(gpa);
-    var extra: u32 = 0; // groups opened by clips at the top level
-    var clip_id: u32 = 0;
-    for (dl.commands) |c| switch (c) {
-        .save => {
-            try levels.append(gpa, extra);
-            extra = 0;
-        },
-        .restore => {
-            var k: u32 = 0;
-            while (k < extra) : (k += 1) try w.writeAll("</g>");
-            extra = levels.pop() orelse 0;
-        },
-        .clip => |x| {
-            clip_id += 1;
-            try w.print("<clipPath id=\"c{d}\"><path clip-rule=\"{s}\" transform=\"", .{ clip_id, if (x.rule == .even_odd) "evenodd" else "nonzero" });
-            try m(w, x.ctm);
-            try w.writeAll("\" d=\"");
-            try pathData(w, x.path);
-            try w.print("\"/></clipPath><g clip-path=\"url(#c{d})\">", .{clip_id});
-            extra += 1;
-        },
-        .fill => |x| if (x.paint == .shading and x.paint.shading.shading.kind == .mesh) {
-            // The triangles of the pattern, clipped to the path.
-            clip_id += 1;
-            try w.print("<clipPath id=\"c{d}\"><path clip-rule=\"{s}\" transform=\"", .{ clip_id, if (x.rule == .even_odd) "evenodd" else "nonzero" });
-            try m(w, x.ctm);
-            try w.writeAll("\" d=\"");
-            try pathData(w, x.path);
-            try w.print("\"/></clipPath><g clip-path=\"url(#c{d})\">", .{clip_id});
-            for (x.paint.shading.shading.triangles) |t| try triangle(w, t, x.paint.shading.matrix, x.alpha, 0);
-            try w.writeAll("</g>\n");
-        } else {
-            try w.print("<path fill-rule=\"{s}\" fill-opacity=\"{d:.3}\" fill=\"", .{ if (x.rule == .even_odd) "evenodd" else "nonzero", x.alpha });
-            try rgb(w, x.paint);
-            try w.writeAll("\" transform=\"");
-            try m(w, x.ctm);
-            try w.writeAll("\" d=\"");
-            try pathData(w, x.path);
-            try w.writeAll("\"/>\n");
-        },
-        .stroke => |x| {
-            try w.print("<path fill=\"none\" stroke-width=\"{d:.4}\" stroke-opacity=\"{d:.3}\" stroke=\"", .{ x.style.width, x.alpha });
-            try rgb(w, x.paint);
-            try w.writeAll("\" transform=\"");
-            try m(w, x.ctm);
-            try w.writeAll("\" d=\"");
-            try pathData(w, x.path);
-            try w.writeAll("\"/>\n");
-        },
-        .image => |x| {
-            try w.writeAll("<rect width=\"1\" height=\"1\" fill=\"#bbb\" fill-opacity=\"0.6\" transform=\"");
-            try m(w, x.ctm);
-            try w.writeAll("\"/>\n");
-        },
-        .shading => |x| for (x.shading.triangles) |t| try triangle(w, t, x.ctm, x.alpha, 0),
-        .text => |t| {
-            if (t.mode == 3 or t.mode == 7) continue;
-            for (t.glyphs) |g| {
-                if (g.text.len == 0 or g.text[0] == ' ') continue;
-                // The glyph's offset is already in text space (9.4.4): it comes
-                // after the size and scale.
-                const sized: display.Matrix = .{ .a = t.size * t.h_scale, .d = t.size, .f = t.rise };
-                const glyph_m = sized.mul(display.Matrix.translate(g.x, g.y)).mul(t.tm).mul(t.ctm);
-                try w.writeAll("<text font-family=\"DejaVu Sans, sans-serif\" font-size=\"1\" fill=\"");
-                try rgb(w, t.fill);
-                try w.writeAll("\" transform=\"");
-                try m(w, glyph_m);
-                try w.writeAll(" scale(1,-1)\">");
-                for (g.text) |ch| switch (ch) {
-                    '<' => try w.writeAll("&lt;"),
-                    '>' => try w.writeAll("&gt;"),
-                    '&' => try w.writeAll("&amp;"),
-                    else => try w.writeByte(ch),
-                };
-                try w.writeAll("</text>\n");
-            }
-        },
-    };
-    while (extra > 0) : (extra -= 1) try w.writeAll("</g>");
-    while (levels.pop()) |k| {
-        var j: u32 = 0;
-        while (j < k) : (j += 1) try w.writeAll("</g>");
-    }
+    try w.writeAll("<filter id=\"alpha\" x=\"-100000\" y=\"-100000\" width=\"200000\" height=\"200000\" filterUnits=\"userSpaceOnUse\"><feColorMatrix type=\"matrix\" values=\"0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 1 0\"/></filter>\n");
+    var ids: Ids = .{};
+    try draw(gpa, w, dl.commands, &ids);
     try w.writeAll("</g>\n</svg>\n");
     try w.flush();
     return 0;
