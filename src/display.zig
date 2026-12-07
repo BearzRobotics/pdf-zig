@@ -318,7 +318,8 @@ pub const Omissions = packed struct(u16) {
     no_unicode: bool = false,
     /// A vertical font, placed as if it were horizontal.
     vertical_text: bool = false,
-    /// An image soft mask with `/Matte`, which is not undone.
+    /// An image soft mask with `/Matte` on an image that is not gray or RGB:
+    /// it is taken out of the converted RGB pixels, which is approximate.
     matte: bool = false,
     /// A composite font's CMap, or one it adds to, could not be found, so its
     /// codes were read as CIDs (`Document.Options.cmaps`).

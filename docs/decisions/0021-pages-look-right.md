@@ -160,3 +160,12 @@ proposed, with these points:
 the command limit, hidden layers. `rendercheck.py`: group alpha and blending, luminosity and alpha
 masks, `BC` and per-object masking differ from Poppler 26.01 in under 2% of pixels, at edges.
 `TR` is checked by test only: `pdfsvg` does not draw it.
+
+### Step C: `Matte` (2026-12-07)
+
+`src/image.zig` (`matteColor`, `applyAlpha`, `PendingMask.matte`), `src/interp.zig` (`noteImage`).
+As proposed. For an `Indexed` image the matte is read in the colours of the table. A `Matte` that
+cannot be read, or on a `Mask` rather than an `SMask`, is ignored.
+
+**Checked:** tests with samples blended by the standard's formula, the same through a mask the
+caller decodes, and `rendercheck.py` against Poppler 26.01 on a faded image with a red matte.

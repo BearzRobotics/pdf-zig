@@ -966,6 +966,7 @@ test "a display list says what it leaves out or approximates" {
     const jbig2 = "<< /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode /Length 1 >>\nstream\nx\nendstream";
     const matte = "<< /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /SMask 6 0 R /Length 1 >>\nstream\nx\nendstream";
     const soft = "<< /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0] /Length 1 >>\nstream\nx\nendstream";
+    const matte_cmyk = "<< /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceCMYK /SMask 6 0 R /Length 4 >>\nstream\nxxxx\nendstream";
     const Case = struct { []const u8, []const u8, []const []const u8, []const u8, display.Omissions };
     for ([_]Case{
         .{ "0 0 1 1 re f", "", &.{}, "", .{} },
@@ -978,7 +979,9 @@ test "a display list says what it leaves out or approximates" {
         .{ "BT /F1 9 Tf 7 Tr (A) Tj ET", helv, &.{helv_obj}, "", .{ .text_clip = true } },
         // JBIG2 is decoded with the image, which says when it cannot be.
         .{ "/I Do", "/XObject << /I 5 0 R >>", &.{jbig2}, "", .{} },
-        .{ "/I Do", "/XObject << /I 5 0 R >>", &.{ matte, soft }, "", .{ .matte = true } },
+        // A matte is taken out of the pixels, exactly for gray and RGB.
+        .{ "/I Do", "/XObject << /I 5 0 R >>", &.{ matte, soft }, "", .{} },
+        .{ "/I Do", "/XObject << /I 5 0 R >>", &.{ matte_cmyk, soft }, "", .{ .matte = true } },
         .{ "", "", &.{}, "/Annots [<< /Subtype /Widget /Rect [1 1 9 9] >>]", .{ .no_appearance = true } },
         // Links have nothing to show, and hidden or empty ones are not missed.
         .{ "", "", &.{}, "/Annots [<< /Subtype /Link /Rect [1 1 9 9] >> << /Subtype /Widget /F 2 /Rect [1 1 9 9] >> << /Subtype /Square /Rect [1 1 1 1] >>]", .{} },

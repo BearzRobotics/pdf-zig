@@ -1374,7 +1374,7 @@ const Run = struct {
         if (!is_mask and space.isInvisible()) return;
         // An image that sets its own colours has no place in a glyph or cell that takes the current one.
         if (self.colors_locked and !is_mask) return;
-        self.noteImage(st);
+        self.noteImage(st, space);
         try self.emit(.{ .image = .{
             .stream = st,
             .width = @intCast(w),
@@ -1390,8 +1390,11 @@ const Run = struct {
     }
 
     /// Records what about image `st` cannot be passed on or decoded.
-    fn noteImage(self: *Run, st: object.Stream) void {
+    fn noteImage(self: *Run, st: object.Stream, space: color.Space) void {
         const doc_ = self.doc();
+        // `image.zig` takes the matte out of the RGB pixels, which is exact
+        // only where those are the image's own components.
+        if (space == .gray or space == .rgb) return;
         if (doc_.get(st.dict, "SMask")) |mask| if (mask.asDict()) |d| {
             if (d.has("Matte")) self.r.omissions.matte = true;
         };

@@ -278,6 +278,7 @@ catch-all at `161b555`, so a new command should stop the build. Keep it that way
 | 0.11.0 | No new drawing command | none |
 | 0.12.0 | **Mesh shadings** (decision 0021): `Shading.kind` can be `.mesh`, with `Shading.triangles`, each three points and RGB colours | Fill each triangle with its corner colours interpolated linearly, **in order**. Draw without anti-aliasing or slightly enlarged, or seams show. `coords` and `stops` are empty. It is used by `sh` commands and by shading paints alike; `background` and `bbox` apply as before. `omissions.shading` now means one could not be built |
 | 0.12.0 | **Groups and soft masks:** new commands `begin_group` (`display.Group`) and `end_group` | See below the table. `omissions.group` is no longer set and `omissions.soft_mask` only when a mask could not be read |
+| 0.12.0 | `/Matte` is taken out of image pixels; `PendingMask` has a `matte` field | Nothing, if the viewer passes `pending_mask` back to `image.withMaskSamples` as given. Build a `PendingMask` of its own and it must copy `matte` |
 
 **Drawing groups (0.12.0).** At `begin_group` start a new layer the size of the clip, draw what
 follows into it, and at the matching `end_group` paint the layer once onto what is below, with

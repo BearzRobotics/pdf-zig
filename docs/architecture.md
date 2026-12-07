@@ -100,7 +100,7 @@ approximates. `incomplete` is set when content is missing: a stream that cannot 
 a function that cannot be read, a shading that could not be turned into triangles, or nesting past
 `max_depth`. The rest (soft masks that cannot be read, overprint, text
 clipping, annotations without an appearance, JBIG2, text without Unicode, vertical fonts,
-`/Matte`) is passed on approximately.
+`/Matte` on images that are not gray or RGB) is passed on approximately.
 
 ## New documents
 

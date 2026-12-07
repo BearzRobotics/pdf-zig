@@ -111,6 +111,17 @@ def mask(subtype, content, extra=""):
 # Two gray levels and an area left to the backdrop.
 LEVELS = "0.75 g 20 20 80 160 re f 0.25 g 100 20 40 160 re f"
 
+def matte():
+    """An image of one colour preblended with a red matte, faded left to right."""
+    m, c, n = (1, 0, 0), (0, 0.4, 1), 64
+    alphas = bytes(round(x * 255 / (n - 1)) for x in range(n))
+    row = bytes(round((m[k] + a / 255 * (c[k] - m[k])) * 255) for a in alphas for k in range(3))
+    image = "/Type/XObject/Subtype/Image/Width %d/Height 1/BitsPerComponent 8" % n
+    return pdf("q 160 0 0 160 20 20 cm /I Do Q", "/XObject<</I 5 0 R>>",
+               [stream(image + "/ColorSpace/DeviceRGB/SMask 6 0 R", row),
+                stream(image + "/ColorSpace/DeviceGray/Matte[1 0 0]", alphas)])
+
+
 CASES = {"group-alpha": lambda: group("/ca 0.5"),
          "group-blend": lambda: group("/BM/Multiply"),
          "mask-luminosity": lambda: mask("Luminosity", LEVELS),
@@ -123,6 +134,19 @@ CASES = {"group-alpha": lambda: group("/ca 0.5"),
          "type6-function": lambda: type6(True), "type7": type7}
 # The most pixels, of 100, that may differ plainly: edges are smoothed differently.
 LIMIT = 3.0
+# Pages that are one image, drawn into this square: `pdfsvg` has no image
+# pixels, so ours is `pdfimg`'s, put in place.
+IMAGE_CASES = {"matte": (matte, (20, 20, 160))}
+
+
+def image_page(base, size, square):
+    x, y, side = square
+    subprocess.run([binary("pdfimg"), base + ".pdf", "1", "1", base + ".ppm"], check=True, capture_output=True, timeout=120)
+    scale = size[0] / SIZE
+    page = Image.new("RGB", size, (255, 255, 255))
+    picture = Image.open(base + ".ppm").convert("RGB").resize((round(side * scale),) * 2, Image.NEAREST)
+    page.paste(picture, (round(x * scale), round((SIZE - y - side) * scale)))
+    page.save(base + "-ours.png")
 
 
 def main():
@@ -130,16 +154,20 @@ def main():
     os.makedirs(out, exist_ok=True)
     svg = binary("pdfsvg")
     failed = 0
-    for name, make in CASES.items():
+    cases = list(CASES.items()) + [(name, make) for name, (make, _) in IMAGE_CASES.items()]
+    for name, make in cases:
         base = os.path.join(out, name)
         with open(base + ".pdf", "wb") as f:
             f.write(make())
         subprocess.run(["pdftoppm", "-r", str(DPI), "-png", "-singlefile", base + ".pdf", base + "-poppler"], check=True, timeout=120)
-        with open(base + ".svg", "wb") as f:
-            subprocess.run([svg, base + ".pdf", "1"], stdout=f, check=True, timeout=120)
         a = Image.open(base + "-poppler.png").convert("RGB")
-        subprocess.run(["inkscape", base + ".svg", f"--export-width={a.size[0]}", f"--export-height={a.size[1]}",
-                        f"--export-filename={base}-ours.png"], check=True, capture_output=True, timeout=600)
+        if name in IMAGE_CASES:
+            image_page(base, a.size, IMAGE_CASES[name][1])
+        else:
+            with open(base + ".svg", "wb") as f:
+                subprocess.run([svg, base + ".pdf", "1"], stdout=f, check=True, timeout=120)
+            subprocess.run(["inkscape", base + ".svg", f"--export-width={a.size[0]}", f"--export-height={a.size[1]}",
+                            f"--export-filename={base}-ours.png"], check=True, capture_output=True, timeout=600)
         b = Image.open(base + "-ours.png").convert("RGB")
         bands = ImageChops.difference(a, b).split()
         worst = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2]).histogram()
@@ -152,7 +180,7 @@ def main():
         ok = plain <= LIMIT and inked > 5
         failed += not ok
         print(f"{'ok ' if ok else 'BAD'} {name:16} differ {plain:5.2f}%  mean {mean:5.2f}  painted {inked:4.1f}%")
-    print(f"{len(CASES) - failed} of {len(CASES)} alike; files in {out}")
+    print(f"{len(cases) - failed} of {len(cases)} alike; files in {out}")
     sys.exit(1 if failed else 0)
 
 

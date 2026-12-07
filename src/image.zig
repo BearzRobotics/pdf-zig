@@ -43,6 +43,9 @@ pub const PendingMask = struct {
     codec: Codec,
     /// The mask image's dictionary.
     dict: Dict,
+    /// The colour the image was blended with beforehand (`/Matte`), which
+    /// `withMaskSamples` takes out again.
+    matte: ?color.Rgb = null,
 };
 
 /// A stream that needs a codec this library does not have.
@@ -311,6 +314,8 @@ fn applyMasks(doc: *Document, a: Allocator, d: Dict, px: Pixels) Error!Pixels {
     const hm = doc.get(d, "Mask");
     const mask_obj = if (sm != null and sm.? == .stream) sm else if (hm != null and hm.? == .stream) hm else return px;
     const mst = mask_obj.?.stream;
+    // Only a soft mask can say that the image was preblended (11.6.5.3).
+    const matte = if (sm != null and sm.? == .stream) try matteColor(doc, d, mst.dict) else null;
     const mw: u32 = @intCast(std.math.clamp(doc.getInt(mst.dict, "Width") orelse return px, 1, 1 << 20));
     const mh: u32 = @intCast(std.math.clamp(doc.getInt(mst.dict, "Height") orelse return px, 1, 1 << 20));
     if (@as(u64, mw) * mh > max_pixels) return px;
@@ -336,7 +341,7 @@ fn applyMasks(doc: *Document, a: Allocator, d: Dict, px: Pixels) Error!Pixels {
     }
     if (dec.rest.len > 0) {
         var out = px;
-        out.pending_mask = .{ .codec = .{ .name = dec.rest[0].name, .data = dec.data, .parms = dec.rest[0].parms }, .dict = mst.dict };
+        out.pending_mask = .{ .codec = .{ .name = dec.rest[0].name, .data = dec.data, .parms = dec.rest[0].parms }, .dict = mst.dict, .matte = matte };
         return out;
     }
     const is_stencil = isStencil(doc, mst.dict);
@@ -347,7 +352,20 @@ fn applyMasks(doc: *Document, a: Allocator, d: Dict, px: Pixels) Error!Pixels {
             else => 8,
         };
     };
-    return applyAlpha(doc, a, mst.dict, px, dec.data, mw, mh, bpc);
+    return applyAlpha(doc, a, mst.dict, px, dec.data, mw, mh, bpc, matte);
+}
+
+/// The `/Matte` of the soft mask `mask` as RGB, from the components it gives
+/// in the colour space of the image `d` (for `Indexed`, of its table).
+fn matteColor(doc: *Document, d: Dict, mask: Dict) Allocator.Error!?color.Rgb {
+    const arr = doc.getArray(mask, "Matte") orelse return null;
+    const space = try color.parse(doc, d.get("ColorSpace") orelse d.get("CS") orelse return null, null, 0);
+    const of = if (space == .indexed) space.indexed.base.* else space;
+    const n = of.components();
+    if (n == 0 or n > function_max or arr.len < n) return null;
+    var comps: [function_max]f64 = @splat(0);
+    for (arr[0..n], 0..) |x, i| comps[i] = doc.resolve(x).asNum() orelse return null;
+    return of.toRgb(comps[0..n]);
 }
 
 fn isStencil(doc: *Document, mask_dict: Dict) bool {
@@ -359,13 +377,13 @@ fn isStencil(doc: *Document, mask_dict: Dict) bool {
 /// byte per pixel of the `width` x `height` mask, rows tightly packed.
 pub fn withMaskSamples(doc: *Document, a: Allocator, px: Pixels, mask: PendingMask, samples: []const u8, width: u32, height: u32) Error!Pixels {
     if (width == 0 or height == 0 or @as(u64, width) * height > max_pixels) return error.TooBig;
-    var out = try applyAlpha(doc, a, mask.dict, px, samples, width, height, 8);
+    var out = try applyAlpha(doc, a, mask.dict, px, samples, width, height, 8, mask.matte);
     out.pending_mask = null;
     return out;
 }
 
 /// `px` with the alpha channel taken from the mask samples.
-fn applyAlpha(doc: *Document, a: Allocator, mask_dict: Dict, px: Pixels, data: []const u8, mw: u32, mh: u32, bpc: u8) Error!Pixels {
+fn applyAlpha(doc: *Document, a: Allocator, mask_dict: Dict, px: Pixels, data: []const u8, mw: u32, mh: u32, bpc: u8, matte: ?color.Rgb) Error!Pixels {
     const is_stencil = isStencil(doc, mask_dict);
     const mdec = try decodeArray(doc, a, mask_dict, 1);
     const invert = if (mdec) |dd| dd[0] > dd[1] else false;
@@ -394,6 +412,15 @@ fn applyAlpha(doc: *Document, a: Allocator, mask_dict: Dict, px: Pixels, data: [
                 alpha = if ((alpha > 0.5) != invert) 0 else 1;
             } else if (invert) alpha = 1 - alpha;
             out[o + 3] = @intFromFloat(std.math.clamp(alpha, 0, 1) * 255 + 0.5);
+            // `c' = m + alpha (c - m)` taken back (11.6.5.3). Where alpha is
+            // 0 nothing is seen and any colour will do.
+            if (matte) |m| if (alpha > 0) {
+                for (out[o .. o + 3], [3]f32{ m.r, m.g, m.b }) |*byte, mc| {
+                    const blended = @as(f64, @floatFromInt(byte.*)) / 255;
+                    const c = mc + (blended - mc) / alpha;
+                    byte.* = @intFromFloat(std.math.clamp(c, 0, 1) * 255 + 0.5);
+                }
+            };
         }
     }
     return .{ .width = tw, .height = th, .rgba = out };

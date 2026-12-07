@@ -543,3 +543,76 @@ test "a JBIG2 stencil mask is applied, and one that cannot be decoded is left to
     try testing.expect(opaque_.pending_mask == null);
     for (0..16) |i| try testing.expectEqual(@as(u8, 255), opaque_.rgba[i * 4 + 3]);
 }
+
+test "a Matte is taken out of the colours it was blended into" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The image holds m + alpha (c - m) (ISO 32000-1 11.6.5.3) with the matte m
+    // = (1, 0, 0.2), for alpha 1, 0.2, 0.6 and 0, and one colour c = (0.4, 0.8, 1).
+    const m = [3]f64{ 1, 0, 0.2 };
+    const c = [3]f64{ 0.4, 0.8, 1 };
+    const alphas = [4]u8{ 255, 51, 153, 0 };
+    var data: [12]u8 = undefined;
+    for (alphas, 0..) |al, i| for (0..3) |k| {
+        data[i * 3 + k] = @intFromFloat(@round((m[k] + @as(f64, @floatFromInt(al)) / 255 * (c[k] - m[k])) * 255));
+    };
+    const px = try decodeFirst(a, &.{
+        try imageBody(a, "/Width 4 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R", &data),
+        try imageBody(a, "/Width 4 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [1 0 0.2]", &alphas),
+    }, "");
+    for (0..3) |i| {
+        try testing.expectEqual(alphas[i], px.rgba[i * 4 + 3]);
+        // The stored sample is rounded, and dividing by alpha enlarges that.
+        for (0..3) |k| try testing.expectApproxEqAbs(c[k] * 255, @as(f64, @floatFromInt(px.rgba[i * 4 + k])), 3);
+    }
+    try testing.expectEqual(@as(u8, 0), px.rgba[15]);
+    // Without a Matte the colours stay as stored.
+    const plain = try decodeFirst(a, &.{
+        try imageBody(a, "/Width 4 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R", &data),
+        try imageBody(a, "/Width 4 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", &alphas),
+    }, "");
+    try testing.expectEqual(data[3], plain.rgba[4]);
+    // One that cannot be read is ignored.
+    for ([_][]const u8{ "/Matte [1 0]", "/Matte [1 /x 0]" }) |bad| {
+        const px2 = try decodeFirst(a, &.{
+            try imageBody(a, "/Width 4 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R", &data),
+            try imageBody(a, try std.fmt.allocPrint(a, "/Width 4 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {s}", .{bad}), &alphas),
+        }, "");
+        try testing.expectEqual(data[3], px2.rgba[4]);
+    }
+}
+
+test "a Matte of an Indexed image is in the colours of its table" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Entry 0 is black blended half and half with a white matte.
+    const px = try decodeFirst(a, &.{
+        try imageBody(a, "/Width 1 /Height 1 /ColorSpace [/Indexed /DeviceRGB 0 <808080>] /BitsPerComponent 8 /SMask 6 0 R", "\x00"),
+        try imageBody(a, "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [1 1 1]", "\x80"),
+    }, "");
+    try testing.expectApproxEqAbs(@as(f64, 2), @as(f64, @floatFromInt(px.rgba[0])), 2);
+}
+
+test "a Matte is taken out too when the viewer decodes the mask" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bytes = try it.page(a, "q 10 0 0 10 0 0 cm /Im0 Do Q", "/XObject << /Im0 5 0 R >>", &.{
+        try imageBody(a, "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R", "\xBF"),
+        try imageBody(a, "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode /Matte [1]", "jpeg"),
+    }, "");
+    const r = try it.render(bytes);
+    defer it.done(r);
+    for (r.list.commands) |c| if (c == .image) {
+        const px = (try pdf.image.decode(&r.doc, a, c.image)).pixels;
+        // Not applied yet: the colour is still the stored one.
+        try testing.expectEqual(@as(u8, 0xBF), px.rgba[0]);
+        // Alpha 0.5 and a white matte: 0.75 was blended from 0.5.
+        const done_px = try pdf.image.withMaskSamples(&r.doc, a, px, px.pending_mask.?, &.{128}, 1, 1);
+        try testing.expectApproxEqAbs(@as(f64, 127.5), @as(f64, @floatFromInt(done_px.rgba[0])), 1);
+        return;
+    };
+    return error.NoImage;
+}
