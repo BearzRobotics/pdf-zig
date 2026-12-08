@@ -1,0 +1,36 @@
+# Safeguards of decision 0021, steps B to D (groups, soft masks, Matte, text clipping).
+# Run: python3 test/tools/mutate.py test/tools/mutants-transparency.py
+I = "src/interp.zig"
+G = "src/image.zig"
+M = [
+ ("mask on hidden or masked image", I, [(".image => |*x| if (self.masksItself(x.stream.dict)) null else take(&x.blend),", ".image => |*x| take(&x.blend),")]),
+ ("color key counts as own mask", I, [("if (m == .stream or m == .array) return true;", "if (m == .stream) return true;")]),
+ ("blend moves to the group", I, [("        defer blend.* = \"Normal\";\n", "")]),
+ ("mask cleared by None", I, [("            self.gs.soft_mask = null;\n            if (!std.mem.eql", "            if (!std.mem.eql")]),
+ ("mask depth", I, [("        if (self.depth >= self.r.options.max_depth) {\n            self.r.omissions.too_deep = true;\n            return null;\n        }\n        // A group whose mask", "        // A group whose mask")]),
+ ("mask of itself", I, [("        if (num_id != 0 and self.active_forms.contains(num_id)) return null;\n\n        const mask", "\n        const mask")]),
+ ("mask marks its group active", I, [("        if (num_id != 0) try sub.active_forms.put(self.a, num_id, {});\n", "")]),
+ ("mask cache by matrix", I, [(" and c.resources == res_here and std.meta.eql(c.matrix, self.gs.ctm)) return c.mask;", " and c.resources == res_here) return c.mask;")]),
+ ("mask backdrop only for luminosity", I, [("if (kind == .luminosity) mask.backdrop", "if (kind != .luminosity or kind == .luminosity) mask.backdrop")]),
+ ("transfer arity", I, [("if (f.nInputs() != 1 or f.nOutputs() != 1) {", "if (f.nInputs() == 99) {")]),
+ ("transfer unknown name", I, [("if (!std.mem.eql(u8, name, \"Identity\")) self.r.omissions.soft_mask = true;", "_ = name;")]),
+ ("transfer clamp", I, [("else @floatCast(std.math.clamp(out[0], 0, 1));", "else @floatCast(out[0]);")]),
+ ("group resets alpha", I, [("            self.gs.fill_alpha = 1;\n            self.gs.stroke_alpha = 1;\n", "")]),
+ ("group resets mask", I, [("            self.gs.blend = \"Normal\";\n            self.gs.soft_mask = null;\n", "            self.gs.blend = \"Normal\";\n")]),
+ ("group only for transparency", I, [("if (std.mem.eql(u8, doc_.getName(gd, \"S\") orelse \"\", \"Transparency\")) {", "if (gd.entries.len > 0) {")]),
+ ("knockout needs a group", I, [(" or g.mask != null or g.knockout;", " or g.mask != null;")]),
+ ("isolated with blending", I, [("if (needed or (declared_isolated and blending)) {", "if (needed) {")]),
+ ("isolated flag", I, [(".begin_group.isolated = declared_isolated or !blending;", ".begin_group.isolated = true;")]),
+ ("removed wrapper not counted", I, [("                self.r.produced.commands -= 1;\n", "")]),
+ ("hidden group", I, [("const wrapped = self.commands.items.len > group_at;", "const wrapped = group != null;")]),
+ ("matte only from SMask", G, [("const matte = if (sm != null and sm.? == .stream) try matteColor(doc, d, mst.dict) else null;", "const matte = try matteColor(doc, d, mst.dict);")]),
+ ("matte length", G, [("if (n == 0 or n > function_max or arr.len < n) return null;", "if (n == 0 or n > function_max or arr.len == 0) return null;")]),
+ ("matte indexed base", G, [("const of = if (space == .indexed) space.indexed.base.* else space;", "const of = space;")]),
+ ("matte alpha zero", G, [("if (matte) |m| if (alpha > 0) {", "if (matte) |m| if (alpha >= 0) {")]),
+ ("matte for a pending mask", G, [(".dict = mst.dict, .matte = matte };", ".dict = mst.dict };")]),
+ ("clip runs per stream", I, [("        self.clip_runs = .empty;\n        defer self.clip_runs = saved_clip_runs;\n", "        defer self.clip_runs = saved_clip_runs;\n")]),
+ ("clip runs at BT", I, [("                self.tlm = .identity;\n                self.clip_runs = .empty;\n", "                self.tlm = .identity;\n")]),
+ ("clip runs emptied at ET", I, [("                self.clip_runs = .empty;\n                try self.emit(.{ .clip_text", "                try self.emit(.{ .clip_text")]),
+ ("type 3 does not clip", I, [("        } else if (self.gs.mode >= 4 and self.r.options.graphics) {", "        }\n        if (self.gs.mode >= 4 and self.r.options.graphics) {")]),
+ ("hidden clip kept", I, [(".save, .restore, .clip, .clip_text => {},", ".save, .restore, .clip => {},")]),
+]

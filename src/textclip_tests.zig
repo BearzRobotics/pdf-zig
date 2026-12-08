@@ -108,3 +108,30 @@ test "a Type 3 font is drawn in mode 7 and never clips" {
     try testing.expectEqual(@as(usize, 1), runs.len);
     try testing.expectEqual(@as(u32, 'Z'), runs[0].glyphs[0].code);
 }
+
+test "one ET gives one clip" {
+    try expectShape("tC", "BT /F 9 Tf 7 Tr (A) Tj ET ET");
+}
+
+test "a glyph that ends a text object it did not begin takes no runs of the page" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const type3 = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /ga 6 0 R >> /Encoding << /Differences [97 /ga] >> /FirstChar 97 /Widths [1000] >>";
+    const proc = "1000 0 d0 ET";
+    const glyph = try std.fmt.allocPrint(a, "<< /Length {d} >>\nstream\n{s}\nendstream", .{ proc.len, proc });
+    const dl = try render(a, "BT /F 9 Tf 7 Tr (Z) Tj /G 9 Tf <61> Tj ET", "/Font << /G 5 0 R /F 7 0 R >>", &.{ type3, glyph, font }, .{});
+    try testing.expectEqualStrings("tt()C", try shape(a, dl.commands));
+}
+
+test "text in a hidden layer still clips" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bytes = try it.page(a, "/OC /L BDC BT /F 9 Tf 7 Tr (A) Tj ET EMC 0 0 9 9 re f", "/Font << /F 5 0 R >> /Properties << /L 6 0 R >>", &.{ font, "<< /Type /OCG /Name (x) >>" }, "");
+    const off = try std.mem.replaceOwned(u8, a, bytes, "/Pages 2 0 R >>", "/Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>");
+    var doc = try pdf.Document.open(a, off, .{});
+    var rend = pdf.Renderer.init(&doc, .{});
+    const dl = try rend.render(a, pdf.pages.page(&doc, try pdf.pages.PageList.build(&doc), 0).?);
+    try testing.expectEqualStrings("Cf", try shape(a, dl.commands));
+}

@@ -296,3 +296,30 @@ test "a hidden group leaves nothing, not even half a wrapper" {
     try testing.expectEqualStrings("f", try shape(a, dl.commands));
     try expectBalanced(dl.commands);
 }
+
+test "a transfer function is held to the range of a mask" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // From -1 at 0 to 2 at 1, with no Range to clip it.
+    const dl = try render(a, "/G gs 0 0 9 9 re f", "/ExtGState << /G << /SMask << /S /Alpha /G 5 0 R /TR 6 0 R >> >> >>", &.{
+        try form(a, "/Group << /S /Transparency >>", "0 0 9 9 re f"),
+        "<< /FunctionType 2 /Domain [0 1] /C0 [-1] /C1 [2] /N 1 >>",
+    }, .{});
+    const table = (try firstGroup(dl.commands)).mask.?.transfer.?;
+    try testing.expectEqual(@as(f32, 0), table[0]);
+    try testing.expectEqual(@as(f32, 1), table[255]);
+}
+
+test "a wrapper that is taken away again does not count against the limit" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const content = "/F Do /F Do /F Do /F Do /F Do /F Do /F Do /F Do";
+    const resources = "/XObject << /F 5 0 R >>";
+    const objects = &.{try form(a, "/Group << /S /Transparency >>", "0 0 9 9 re f")};
+    const dl = try render(a, content, resources, objects, .{});
+    try testing.expectEqualStrings("ffffffff", try shape(a, dl.commands));
+    // One to spare for the wrapper while it is there.
+    _ = try render(a, content, resources, objects, .{ .max_commands = dl.commands.len + 1 });
+}

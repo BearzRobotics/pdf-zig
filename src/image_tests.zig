@@ -566,7 +566,15 @@ test "a Matte is taken out of the colours it was blended into" {
         // The stored sample is rounded, and dividing by alpha enlarges that.
         for (0..3) |k| try testing.expectApproxEqAbs(c[k] * 255, @as(f64, @floatFromInt(px.rgba[i * 4 + k])), 3);
     }
+    // Where nothing is seen the colour is left, not divided by 0.
     try testing.expectEqual(@as(u8, 0), px.rgba[15]);
+    try testing.expectEqualSlices(u8, data[9..12], px.rgba[12..15]);
+    // Only a soft mask has a Matte: on a Mask it means nothing.
+    const hard = try decodeFirst(a, &.{
+        try imageBody(a, "/Width 4 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask 6 0 R", &data),
+        try imageBody(a, "/Width 4 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Matte [1 0 0.2]", &alphas),
+    }, "");
+    try testing.expectEqual(data[3], hard.rgba[4]);
     // Without a Matte the colours stay as stored.
     const plain = try decodeFirst(a, &.{
         try imageBody(a, "/Width 4 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R", &data),

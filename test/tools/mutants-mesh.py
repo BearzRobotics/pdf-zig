@@ -22,7 +22,7 @@ M = [
  ("colour test", G, [("var split = off(ab.rgb, a.rgb, b.rgb) or off(bc.rgb, b.rgb, c.rgb) or off(ca.rgb, c.rgb, a.rgb);", "var split = false;")]),
  ("shared side", G, [("const from = ring[(3 * flag + k) % 12];", "const from = ring[(3 + k) % 12];")]),
  ("shared colours", G, [("patch.c[1] = prev.c[(flag + 1) % 4];", "patch.c[1] = prev.c[flag];")]),
- ("empty domain", G, [("    if (!(width > 0) or !(height > 0)) return error.Bad;\n", "")]),
+ ("empty domain", G, [("if (!(width > 0) or !(height > 0)) return error.Bad;", "if (!(width > -1e300) or !(height > -1e300)) return error.Bad;")]),
  ("domain without function", G, [("    if (colorer.functions.len == 0) return error.Bad;\n    for (d.domain)", "    for (d.domain)")]),
  ("functions unread", I, [("            if (fobj != null and funcs.items.len == 0) return null;\n", "")]),
  ("mesh bytes charged", I, [("            self.content_bytes += data.len;\n            var decode", "            var decode")]),

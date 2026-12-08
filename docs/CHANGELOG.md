@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Pages look right (decision 0021)
+
+**A viewer built with 0.11.0 does not compile against this** until it handles the new cases; see
+`docs/HANDOFF-viewer.md`, section 4.
+
+- **Shadings of type 1 and 4 to 7** are drawn, as `ShadingKind.mesh`: a list of triangles with a
+  colour at each corner. At most `Options.max_triangles` (200,000) for a page.
+- **Transparency groups and soft masks:** new commands `begin_group` and `end_group`
+  (`display.Group`, `display.SoftMask`). An object painted under a soft mask is a group of its own.
+  Inside a group, alpha is 1, the blend mode `Normal` and there is no mask. Blending is in RGB; a
+  group's colour space and `AIS` are not honoured.
+- **Text clipping** (modes 4 to 7): new command `clip_text`.
+- **`Matte`** of image soft masks is taken out of the pixels (`PendingMask.matte` is new). Exact for
+  gray and RGB images, approximate for others (`omissions.matte`).
+- `omissions.text_clip` and `omissions.group` are no longer set; `omissions.soft_mask` only when a
+  mask or its transfer function cannot be used.
+- A Type 3 font is now painted in rendering mode 7: only mode 3 means anything to it (9.3.6).
+
 ### New
 
 - **Text from composite fonts without `ToUnicode`** (decision 0020): for an embedded TrueType or

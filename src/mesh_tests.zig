@@ -408,3 +408,108 @@ test "a mesh's data counts as content each time it is painted" {
     _ = try render(a, "/S sh", shading, &.{}, .{ .max_content_bytes = 1000 });
     try testing.expectError(error.LimitExceeded, render(a, "/S sh /S sh /S sh", shading, &.{}, .{ .max_content_bytes = 1000 }));
 }
+
+test "what the guards of a mesh refuse" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: std.ArrayList(u8) = .empty;
+    try vertex(&d, a, 0, 0, 0, &.{9});
+    try vertex(&d, a, 0, 10, 0, &.{9});
+    try vertex(&d, a, 0, 0, 10, &.{9});
+    // A colour range that is not a number, and a pattern's colour space.
+    for ([_][]const u8{
+        "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 1 0 1 0 /x]",
+        "/ShadingType 4 /ColorSpace [/Pattern /DeviceGray] /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 1 0 1 0 1]",
+    }) |entries| {
+        const r = try render(a, "/S sh", try stream(a, entries, d.items), &.{}, .{});
+        try testing.expectEqual(@as(usize, 0), (try r.triangles(a)).len);
+        try testing.expect(r.omissions.shading);
+    }
+    // There is no edge flag 3 in a triangle mesh: the mesh ends there.
+    try vertex(&d, a, 3, 20, 20, &.{9});
+    try vertex(&d, a, 1, 30, 30, &.{9});
+    const r = try render(a, "/S sh", try stream(a, gray4, d.items), &.{}, .{});
+    try testing.expectEqual(@as(usize, 1), (try r.triangles(a)).len);
+}
+
+test "each vertex starts on a byte" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A 2 bit flag, two coordinates and a colour: 26 bits, padded to 4 bytes.
+    const entries = "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 2 /Decode [0 255 0 255 0 1]";
+    var d: std.ArrayList(u8) = .empty;
+    for ([_][2]u8{ .{ 10, 20 }, .{ 60, 20 }, .{ 10, 90 } }) |p| {
+        var bytes: [4]u8 = undefined;
+        // Ones in the padding, which is to be ignored.
+        std.mem.writeInt(u32, &bytes, (@as(u32, p[0]) << 22) | (@as(u32, p[1]) << 14) | (@as(u32, 51) << 6) | 0x3F, .big);
+        try d.appendSlice(a, &bytes);
+    }
+    const t = try (try render(a, "/S sh", try stream(a, entries, d.items), &.{}, .{})).triangles(a);
+    try testing.expectEqual(@as(usize, 1), t.len);
+    try expectCorners(t[0], .{ .{ 10, 20 }, .{ 60, 20 }, .{ 10, 90 } });
+    for (t[0]) |v| try testing.expectApproxEqAbs(@as(f32, 0.2), v.color.r, 1e-6);
+}
+
+test "colours that do not convert linearly are split" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const entries = "/ShadingType 4 /ColorSpace /DeviceCMYK /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [-100 155 -100 155 0 1 0 1 0 1 0 1]";
+    var d: std.ArrayList(u8) = .empty;
+    try vertex(&d, a, 0, 0, 0, &.{ 0, 0, 0, 0 });
+    try vertex(&d, a, 0, 100, 0, &.{ 255, 255, 0, 255 });
+    try vertex(&d, a, 0, 0, 100, &.{ 0, 0, 0, 0 });
+    const t = try (try render(a, "/S sh", try stream(a, entries, d.items), &.{}, .{})).triangles(a);
+    try testing.expect(t.len > 1);
+    // The inks run with x, and every corner has their colour.
+    const space: pdf.color.Space = .cmyk;
+    for (t) |tri| for (tri) |v| {
+        const k = v.p.x / 100;
+        const want = space.toRgb(&.{ k, k, 0, k });
+        try testing.expectApproxEqAbs(want.r, v.color.r, 1e-5);
+        try testing.expectApproxEqAbs(want.b, v.color.b, 1e-5);
+    };
+}
+
+test "a function that rises and falls between the corners is found" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // White for t from 0.2 to 0.3, else black: the ends and the middle agree.
+    const flat = "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [{d}] /C1 [{d}] >>";
+    const function = try std.fmt.allocPrint(a, " /Function << /FunctionType 3 /Domain [0 1] /Bounds [0.2 0.3] /Encode [0 1 0 1 0 1] /Functions [{s} {s} {s}] >>", .{
+        try std.fmt.allocPrint(a, flat, .{ 0, 0 }),
+        try std.fmt.allocPrint(a, flat, .{ 1, 1 }),
+        try std.fmt.allocPrint(a, flat, .{ 0, 0 }),
+    });
+    var d: std.ArrayList(u8) = .empty;
+    try vertex(&d, a, 0, 0, 0, &.{0});
+    try vertex(&d, a, 0, 100, 0, &.{255});
+    try vertex(&d, a, 0, 0, 100, &.{0});
+    const t = try (try render(a, "/S sh", try stream(a, try std.mem.concat(a, u8, &.{ gray4, function }), d.items), &.{}, .{})).triangles(a);
+    var white = false;
+    for (t) |tri| for (tri) |v| {
+        if (v.color.r == 1) white = true;
+    };
+    try testing.expect(white);
+}
+
+test "work is bounded apart from the triangles returned" {
+    const data = [_]u8{ 0, 0, 0, 9, 0, 10, 0, 9, 0, 0, 10, 9 };
+    const m: mesh.Mesh = .{ .type = 4, .data = &data, .bits_per_coordinate = 8, .bits_per_component = 8, .bits_per_flag = 8, .decode = &.{ 0, 255, 0, 255, 0, 1 } };
+    var none: mesh.Budget = .{ .triangles = 100, .work = 0 };
+    try testing.expectError(error.TooBig, mesh.fromStream(testing.allocator, .{ .space = .gray }, m, &none));
+    var some: mesh.Budget = .{ .triangles = 100, .work = 1 };
+    testing.allocator.free(try mesh.fromStream(testing.allocator, .{ .space = .gray }, m, &some));
+    try testing.expectEqual(@as(usize, 0), some.work);
+}
+
+test "points that are not finite make no triangle" {
+    const data = [_]u8{ 0, 255, 0, 9, 0, 10, 0, 9, 0, 0, 10, 9 };
+    // The range of x is wider than the largest number.
+    const m: mesh.Mesh = .{ .type = 4, .data = &data, .bits_per_coordinate = 8, .bits_per_component = 8, .bits_per_flag = 8, .decode = &.{ -1.7e308, 1.7e308, 0, 255, 0, 1 } };
+    var budget: mesh.Budget = .{ .triangles = 100, .work = 500 };
+    try testing.expectError(error.Bad, mesh.fromStream(testing.allocator, .{ .space = .gray }, m, &budget));
+}

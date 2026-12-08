@@ -75,9 +75,13 @@ fn survey(io: std.Io, gpa: std.mem.Allocator, a: std.mem.Allocator, doc: *pdf.Do
     while (index < count and chosen < first_pages + spread_pages) : (chosen += 1) {
         const page = pdf.pages.page(doc, list, index).?;
         if (page.user_unit != 1) try found.put(a, "user-unit", {});
+        const start = std.Io.Clock.now(.awake, io);
         if (renderer.render(gpa, page)) |rendered| {
             var dl = rendered;
             defer dl.deinit();
+            const took = start.durationTo(std.Io.Clock.now(.awake, io)).toMilliseconds();
+            if (took > 1000) try found.put(a, if (took > 4000) "page-render:over-4s" else "page-render:over-1s", {});
+            try drawing(a, doc, dl.commands, found);
             if (try onPage(a, doc, &dl, found)) try onScan(io, gpa, a, doc, &dl, found);
         } else |err| try found.put(a, try std.fmt.allocPrint(a, "page-error:{t}", .{err}), {});
         var links_arena = std.heap.ArenaAllocator.init(gpa);
@@ -185,6 +189,35 @@ fn compositeFont(a: std.mem.Allocator, doc: *pdf.Document, t: display.Text, foun
         if (font.predefined_cmap.len > 0) try found.put(a, "font:cjk-predefined", {});
         if (font.predefined_cmap.len > 0 and !has_unicode) try found.put(a, "font:cjk-predefined-no-tounicode", {});
     }
+}
+
+/// What the display list asks of a viewer beyond plain painting, and whether
+/// the pixels of an image with a matte can be made.
+fn drawing(a: std.mem.Allocator, doc: *pdf.Document, commands: []const display.Command, found: *Found) !void {
+    for (commands) |command| switch (command) {
+        .begin_group => |g| {
+            try found.put(a, if (g.isolated) "draws:group" else "draws:group-not-isolated", {});
+            if (g.mask) |soft| {
+                try found.put(a, try std.fmt.allocPrint(a, "draws:soft-mask-{t}", .{soft.kind}), {});
+                if (soft.transfer != null) try found.put(a, "draws:soft-mask-transfer", {});
+                try drawing(a, doc, soft.commands, found);
+            }
+        },
+        .clip_text => try found.put(a, "draws:text-clip", {}),
+        .shading => |x| if (x.shading.kind == .mesh) try found.put(a, "draws:mesh", {}),
+        .fill => |x| if (x.paint == .shading and x.paint.shading.shading.kind == .mesh) try found.put(a, "draws:mesh", {}),
+        .image => |image| {
+            const soft = doc.get(image.stream.dict, "SMask") orelse continue;
+            if (soft != .stream or !soft.stream.dict.has("Matte")) continue;
+            try found.put(a, "draws:matte", {});
+            var arena = std.heap.ArenaAllocator.init(doc.arena.child_allocator);
+            defer arena.deinit();
+            _ = pdf.image.decode(doc, arena.allocator(), image) catch |err| {
+                try found.put(a, try std.fmt.allocPrint(a, "matte-error:{t}", .{err}), {});
+            };
+        },
+        else => {},
+    };
 }
 
 /// Whether the page is a scan.

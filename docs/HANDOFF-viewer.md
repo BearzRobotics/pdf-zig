@@ -7,7 +7,7 @@ what changed in the library and **which features the viewer needs to add**.
 Work on pdf-zig does not change viewer code: it only records here what the viewer needs.
 
 **This file is kept up to date by whoever changes pdf-zig:** anything that needs work in
-the viewer is added here in the same commit. Last updated 2026-12-03, for pdf-zig 0.10.0 and what follows it on master.
+the viewer is added here in the same commit. Last updated 2026-12-07, for pdf-zig 0.12.0.
 
 Read `dkde`'s own `ai/AGENTS.md` and docs first. Its rules govern that repository. Do not
 push or release unless asked. The maintainer is "they" if a pronoun is needed. For this
@@ -85,7 +85,7 @@ The viewer needs to add these. None needs new drawing code.
 | (0.5.0) **Add:** stamps | `draw.Canvas` sized with `page.displaySize()`, `draw.Stamp.place(page, &canvas, .over or .under)`, then `finish` before `upd.write` | Watermarks and page numbers. For OCR results, one invisible `textWith` per word with `fit_width` (for text beyond WinAnsi, an embedded font that has the characters (0.6.0); right-to-left and shaped scripts still need OCRmyPDF). `.under` is hidden on scans. Handle `draw.StampError` |
 | (0.6.0) **Add:** forms and text boxes in any left-to-right script | `form.setTextWith`, `setChoicesWith`, `resetWith`, `annot.addFreeTextWith`, `setContentsWith` with a `form.Typeface` (`truetype.Font` and one `draw.Embedder` per update; call `finish` before `upd.write`) | When what the user types is not all in WinAnsi (`draw.Font.covers` on a built-in font says), fill with a font that has it (`.covers` again); the viewer chooses the font. Handle `MissingGlyph`, `FontNotForForms`, `BadFont`, and `write.Error.UnfinishedFonts`. Editing a text box made this way needs the typeface again |
 | (0.6.0) Text in any left-to-right script on drawn pages and stamps | `truetype.Font.init`, then `draw.Font{ .embedded = &font }` | Offer a TrueType font where text goes beyond Western European (`font.covers`). For OCR text layers in those scripts, a font that has the characters is needed. `compose.Error` and `draw.StampError` have the new `BadFont` |
-| (0.5.0) Say why a page may look wrong | `DisplayList.omissions`: a flag for each thing left out or approximated | Name the ones that change what is seen (`soft_mask`, `group`, `shading`, `no_appearance`, `text_clip`) in the notice (`jbig2` is set only up to 0.8.0; see the JBIG2 section). `no_unicode` only affects search and copy |
+| (0.5.0) Say why a page may look wrong | `DisplayList.omissions`: a flag for each thing left out or approximated | Name the ones that change what is seen (`soft_mask`, `shading`, `no_appearance`; up to 0.11.0 also `group` and `text_clip`) in the notice (`jbig2` is set only up to 0.8.0; see the JBIG2 section). `no_unicode` only affects search and copy |
 | Clickable links | `link.list(arena, &doc, list, page)`: rectangle in user space, and a page, a URI, a named action or `unsupported` | Hit-test with the inverse of `baseMatrix`, as annotations are. **A URI is untrusted:** open only schemes you choose (`http`, `https`, `mailto`), show the address, and ask first. Never run `file:` or anything else |
 | Extract, delete, reorder, merge, split, rotate pages | `compose.Builder` | See below |
 

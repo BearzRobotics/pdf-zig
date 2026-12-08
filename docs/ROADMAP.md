@@ -212,12 +212,12 @@ In this order. **Design first** where an item changes the display list or is lar
 
 | Item | Size | Viewer work |
 |---|---|---|
-| Function-based and mesh shadings (8.7.4.5, types 1 and 4 to 7). Proposal: turn all five into one list of coloured triangles | L | **yes**: draw triangles |
-| Transparency groups and soft masks (11.4, 11.6.5): new commands that begin and end a group and name its mask | L | **yes, the larger part** |
-| `Matte` of image soft masks | S | none |
+| ~~Function-based and mesh shadings (8.7.4.5, types 1 and 4 to 7). Proposal: turn all five into one list of coloured triangles~~ done (0021) | L | **yes**: draw triangles |
+| ~~Transparency groups and soft masks (11.4, 11.6.5): new commands that begin and end a group and name its mask~~ done (0021) | L | **yes, the larger part** |
+| ~~`Matte` of image soft masks~~ done (0021) | S | none |
 | Colour: hand ICC profiles to the viewer; read default colour spaces and output intents | M | **yes** to use a profile |
 | Overprint and transfer settings: pass them on | S | optional |
-| Text clipping modes 4 to 7 | S | **yes**: clip to glyph shapes |
+| ~~Text clipping modes 4 to 7~~ done (0021) | S | **yes**: clip to glyph shapes |
 
 **Design first**, covering both libraries' sides: these change the display list, and the
 viewer must then handle the new cases (it will: answer 5). A colour management engine
