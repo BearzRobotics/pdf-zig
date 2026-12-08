@@ -19,6 +19,7 @@ const doc_mod = @import("document.zig");
 const content = @import("content.zig");
 const display = @import("display.zig");
 const color = @import("color.zig");
+const icc = @import("icc.zig");
 const function = @import("function.zig");
 const mesh = @import("mesh.zig");
 const font_mod = @import("font.zig");
@@ -266,6 +267,8 @@ const GState = struct {
     fill_alpha: f64 = 1,
     stroke_alpha: f64 = 1,
     blend: []const u8 = "Normal",
+    /// The rendering intent colours are converted for (8.6.5.8).
+    intent: icc.Intent = .relative,
     /// The soft mask in force, which each object painted gets (11.6.4.3).
     soft_mask: ?*const display.SoftMask = null,
     // Text state (9.3).
@@ -570,7 +573,10 @@ const Run = struct {
                     self.gs.line.dash_phase = num(op, 1);
                 };
             },
-            .ri, .i, .MP, .DP, .BX, .EX, .d0 => {},
+            .ri => if (op.operands.len > 0) {
+                if (op.operands[0].asName()) |name| self.setIntent(.fromName(name));
+            },
+            .i, .MP, .DP, .BX, .EX, .d0 => {},
             .d1 => if (self.in_glyph) {
                 self.colors_locked = true;
             },
@@ -761,6 +767,7 @@ const Run = struct {
         if (doc_.getNum(d, "ML")) |v| self.gs.line.miter_limit = v;
         if (doc_.getNum(d, "CA")) |v| self.gs.stroke_alpha = std.math.clamp(v, 0, 1);
         if (doc_.getNum(d, "ca")) |v| self.gs.fill_alpha = std.math.clamp(v, 0, 1);
+        if (doc_.getName(d, "RI")) |intent| if (!self.colors_locked) self.setIntent(.fromName(intent));
         if (doc_.get(d, "SMask")) |mask| {
             self.gs.soft_mask = null;
             if (!std.mem.eql(u8, mask.asName() orelse "", "None") and self.r.options.graphics) {
@@ -800,6 +807,22 @@ const Run = struct {
 
     // ---- colour ---------------------------------------------------------------------------
 
+    /// A colour space of the file, for the intent in force.
+    fn useSpace(self: *Run, space: color.Space) color.Space {
+        if (space.lacksProfile()) self.r.omissions.color_profile = true;
+        return space.withIntent(self.gs.intent);
+    }
+
+    /// Colours already set are converted again for the new intent.
+    fn setIntent(self: *Run, intent: icc.Intent) void {
+        self.gs.intent = intent;
+        for ([_]*ColorState{ &self.gs.fill, &self.gs.stroke }) |cs| {
+            if (cs.space != .icc) continue;
+            cs.space = cs.space.withIntent(intent);
+            if (cs.paint == .color) cs.paint = .{ .color = cs.space.toRgb(cs.comps[0..cs.space.components()]) };
+        }
+    }
+
     fn setDevice(self: *Run, space: color.Space, op: content.Op, is_fill: bool) Error!void {
         const cs: *ColorState = if (is_fill) &self.gs.fill else &self.gs.stroke;
         cs.space = space;
@@ -812,7 +835,7 @@ const Run = struct {
     fn setSpace(self: *Run, op: content.Op, is_fill: bool) Error!void {
         if (op.operands.len == 0) return;
         const cs: *ColorState = if (is_fill) &self.gs.fill else &self.gs.stroke;
-        cs.space = try color.parse(self.doc(), op.operands[0], self.resources, 0);
+        cs.space = self.useSpace(try color.parse(self.doc(), op.operands[0], self.resources, 0));
         cs.comps = @splat(0);
         const n = cs.space.components();
         cs.space.initial(cs.comps[0..n]);
@@ -961,7 +984,7 @@ const Run = struct {
         const doc_ = self.doc();
         const bc = doc_.getArray(md, "BC") orelse return .black;
         const group = doc_.getDict(group_form, "Group") orelse return .black;
-        const space = try color.parseOwned(doc_, group.get("CS") orelse return .black, self.resources, 0);
+        const space = self.useSpace(try color.parseOwned(doc_, group.get("CS") orelse return .black, self.resources, 0));
         var comps: [function.max_outputs]f64 = @splat(0);
         const n = @min(bc.len, comps.len);
         for (bc[0..n], 0..) |x, i| comps[i] = doc_.resolve(x).asNum() orelse 0;
@@ -1048,7 +1071,7 @@ const Run = struct {
         const sd = obj.asDict() orelse return null;
         const st = doc_.getInt(sd, "ShadingType") orelse return null;
         if (st < 1 or st > 7) return null;
-        const space = try color.parseOwned(doc_, sd.get("ColorSpace") orelse return null, self.resources, 0);
+        const space = self.useSpace(try color.parseOwned(doc_, sd.get("ColorSpace") orelse return null, self.resources, 0));
         if (space.isInvisible()) return null;
         // One function with n outputs, or an array of n one-output functions.
         const fobj = doc_.get(sd, "Function");
@@ -1382,7 +1405,7 @@ const Run = struct {
         const h = doc_.getInt(st.dict, "Height") orelse doc_.getInt(st.dict, "H") orelse return;
         if (w <= 0 or h <= 0 or w > 1 << 20 or h > 1 << 20) return;
         const is_mask = if (doc_.get(st.dict, "ImageMask")) |m| (m == .boolean and m.boolean) else false;
-        const space: color.Space = if (is_mask) .gray else if (st.dict.get("ColorSpace") orelse st.dict.get("CS")) |cs|
+        var space: color.Space = if (is_mask) .gray else if (st.dict.get("ColorSpace") orelse st.dict.get("CS")) |cs|
             // An inline image's dictionary is a copy made for this list.
             if (inline_image) try color.parse(doc_, cs, self.resources, 0) else try color.parseOwned(doc_, cs, self.resources, 0)
         else
@@ -1390,6 +1413,9 @@ const Run = struct {
         if (!is_mask and space.isInvisible()) return;
         // An image that sets its own colours has no place in a glyph or cell that takes the current one.
         if (self.colors_locked and !is_mask) return;
+        space = self.useSpace(space);
+        // An image may name an intent of its own (table 89).
+        if (doc_.getName(st.dict, "Intent")) |name| space = space.withIntent(.fromName(name));
         self.noteImage(st, space);
         try self.emit(.{ .image = .{
             .stream = st,

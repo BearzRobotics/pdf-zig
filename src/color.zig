@@ -2,15 +2,16 @@
 //! Colour spaces (ISO 32000-1:2008, 8.6) and conversion to RGB.
 //!
 //! Device, CIE-based, ICC-based, Indexed, Separation, DeviceN and Pattern
-//! spaces are read. CIE-based and ICC-based spaces are treated as the device
-//! space with the same number of components, except Lab, which is converted
-//! properly. CMYK is converted with the simple formula `R = (1-C)(1-K)`;
-//! colour management is the renderer's business.
+//! spaces are read. `CalGray`, `CalRGB`, `Lab` and ICC profiles are converted
+//! to sRGB as they say (`icc.zig`, decision 0022). `DeviceGray` and
+//! `DeviceRGB` are taken as the screen's own, and `DeviceCMYK` through a table
+//! of a typical press.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const object = @import("object.zig");
 const function = @import("function.zig");
+const icc = @import("icc.zig");
 const doc_mod = @import("document.zig");
 const Document = doc_mod.Document;
 const Object = object.Object;
@@ -35,6 +36,18 @@ pub const Tint = struct {
     none: bool,
 };
 
+/// `CalGray`, `CalRGB` or `ICCBased` (8.6.5).
+pub const Calibrated = struct {
+    /// Null for a profile that could not be used: `fallback` is then followed.
+    profile: ?*const icc.Profile,
+    /// The `Alternate` space, or the device space of as many components. It
+    /// gives the number of components.
+    fallback: *const Space,
+    /// The `/Range` of an ICC space: the least and greatest of each component.
+    range: [8]f64 = .{ 0, 1, 0, 1, 0, 1, 0, 1 },
+    intent: icc.Intent = .relative,
+};
+
 pub const Space = union(enum) {
     gray,
     rgb,
@@ -44,6 +57,25 @@ pub const Space = union(enum) {
     tint: Tint,
     /// A pattern space with the space of uncoloured patterns, if any.
     pattern: ?*const Space,
+    icc: Calibrated,
+
+    /// The same space, converted for the rendering intent `intent`.
+    pub fn withIntent(self: Space, intent: icc.Intent) Space {
+        var out = self;
+        if (out == .icc) out.icc.intent = intent;
+        return out;
+    }
+
+    /// Whether a profile in this space, or in one it rests on, is not used.
+    pub fn lacksProfile(self: Space) bool {
+        return switch (self) {
+            .icc => |c| c.profile == null,
+            .indexed => |ix| ix.base.lacksProfile(),
+            .tint => |t| t.alt.lacksProfile(),
+            .pattern => |p| if (p) |b| b.lacksProfile() else false,
+            else => false,
+        };
+    }
 
     /// Whether painting in this space marks nothing (a `None` separation).
     pub fn isInvisible(self: Space) bool {
@@ -59,6 +91,7 @@ pub const Space = union(enum) {
             .indexed => 1,
             .tint => |t| t.n,
             .pattern => |p| if (p) |b| b.components() else 0,
+            .icc => |c| c.fallback.components(),
         };
     }
 
@@ -70,6 +103,10 @@ pub const Space = union(enum) {
                 out[3] = 1;
             },
             .tint => @memset(out, 1),
+            // 0, or the nearest value its range allows (table 74).
+            .icc => |c| for (out, 0..) |*x, i| {
+                if (i < 4) x.* = @max(c.range[2 * i], @min(0, c.range[2 * i + 1]));
+            },
             else => {},
         }
     }
@@ -95,6 +132,10 @@ pub const Space = union(enum) {
                     comp[1] = l.range[0] + comp[1] * (l.range[1] - l.range[0]);
                     comp[2] = l.range[2] + comp[2] * (l.range[3] - l.range[2]);
                 }
+                if (ix.base.* == .icc) {
+                    const range = ix.base.icc.range;
+                    for (0..@min(n, 4)) |k| comp[k] = range[2 * k] + comp[k] * (range[2 * k + 1] - range[2 * k]);
+                }
                 return ix.base.toRgb(comp[0..n]);
             },
             .tint => |t| {
@@ -108,6 +149,16 @@ pub const Space = union(enum) {
                 return grayRgb(1 - at(c, 0));
             },
             .pattern => return Rgb.black,
+            .icc => |s| {
+                const profile = s.profile orelse return s.fallback.toRgb(c);
+                var in: [4]f64 = @splat(0);
+                for (0..profile.data.channels()) |i| {
+                    const lo = s.range[2 * i];
+                    const width = s.range[2 * i + 1] - lo;
+                    in[i] = if (width > 0) (at(c, i) - lo) / width else 0;
+                }
+                return profile.toRgb(s.intent, in[0..profile.data.channels()]);
+            },
         }
     }
 };
@@ -195,6 +246,28 @@ fn labRgb(l: Lab, ls: f64, as: f64, bs: f64) Rgb {
     return .{ .r = clamp(gamma(r)), .g = clamp(gamma(gg)), .b = clamp(gamma(bb)) };
 }
 
+fn positive(value: ?f64, otherwise: f64) f64 {
+    const v = value orelse return otherwise;
+    return if (v > 0 and std.math.isFinite(v)) v else otherwise;
+}
+
+/// Fills `out` from the array `key` if it has that many numbers.
+fn numbers(doc: *Document, d: Dict, key: []const u8, out: []f64) bool {
+    const arr = doc.getArray(d, key) orelse return false;
+    if (arr.len < out.len) return false;
+    for (arr[0..out.len]) |x| if (doc.resolve(x).asNum() == null) return false;
+    for (out, arr[0..out.len]) |*o, x| o.* = doc.resolve(x).asNum().?;
+    return true;
+}
+
+fn calibrated(a: Allocator, profile: icc.Profile, device: Space) Allocator.Error!Space {
+    const kept = try a.create(icc.Profile);
+    kept.* = profile;
+    const fallback = try a.create(Space);
+    fallback.* = device;
+    return .{ .icc = .{ .profile = kept, .fallback = fallback } };
+}
+
 fn byName(name: []const u8) ?Space {
     const eq = std.mem.eql;
     if (eq(u8, name, "DeviceGray") or eq(u8, name, "G") or eq(u8, name, "CalGray")) return .gray;
@@ -258,8 +331,23 @@ fn parseNew(doc: *Document, obj: Object, resources: ?Dict, depth: u8, owned: boo
             const family = doc.resolve(arr[0]).asName() orelse return .gray;
             const eq = std.mem.eql;
             if (arr.len == 1) return byName(family) orelse .gray;
-            if (eq(u8, family, "CalGray")) return .gray;
-            if (eq(u8, family, "CalRGB")) return .rgb;
+            if (eq(u8, family, "CalGray")) {
+                const d = doc.resolve(arr[1]).asDict() orelse return .gray;
+                var gamma: f64 = 1;
+                if (doc.get(d, "Gamma")) |g| gamma = positive(g.asNum(), 1);
+                return calibrated(a, icc.calGray(gamma), .gray);
+            }
+            if (eq(u8, family, "CalRGB")) {
+                const d = doc.resolve(arr[1]).asDict() orelse return .rgb;
+                var white = icc.d50;
+                _ = numbers(doc, d, "WhitePoint", &white);
+                var gamma: [3]f64 = @splat(1);
+                _ = numbers(doc, d, "Gamma", &gamma);
+                for (&gamma) |*g| g.* = positive(g.*, 1);
+                var matrix = [9]f64{ 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+                _ = numbers(doc, d, "Matrix", &matrix);
+                return calibrated(a, icc.calRgb(white, gamma, matrix), .rgb);
+            }
             if (eq(u8, family, "Lab")) {
                 const d = doc.resolve(arr[1]).asDict() orelse return .gray;
                 var white: [3]f64 = .{ 0.9505, 1.0, 1.089 };
@@ -281,12 +369,33 @@ fn parseNew(doc: *Document, obj: Object, resources: ?Dict, depth: u8, owned: boo
             if (eq(u8, family, "ICCBased")) {
                 const s = doc.resolve(arr[1]);
                 const d = s.asDict() orelse return .gray;
-                const n = doc.getInt(d, "N") orelse 3;
-                return switch (n) {
-                    1 => .gray,
-                    4 => .cmyk,
-                    else => .rgb,
+                const n: u8 = switch (doc.getInt(d, "N") orelse 3) {
+                    1 => 1,
+                    4 => 4,
+                    else => 3,
                 };
+                const fallback = try a.create(Space);
+                fallback.* = if (n == 1) .gray else if (n == 4) .cmyk else .rgb;
+                if (d.get("Alternate")) |alternate| {
+                    const space = try parseCached(doc, alternate, resources, depth + 1, owned, named_out);
+                    if (space != .pattern and space.components() == n) fallback.* = space;
+                }
+                var out: Calibrated = .{ .profile = null, .fallback = fallback };
+                if (doc.getArray(d, "Range")) |r| if (r.len >= 2 * n) for (0..2 * n) |i| {
+                    out.range[i] = doc.resolve(r[i]).asNum() orelse out.range[i];
+                };
+                if (s == .stream) profile: {
+                    const data = doc.streamData(s.stream) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => break :profile,
+                    };
+                    const read = icc.parse(data) catch break :profile;
+                    if (read.data.channels() != n) break :profile;
+                    const kept = try a.create(icc.Profile);
+                    kept.* = read;
+                    out.profile = kept;
+                }
+                return .{ .icc = out };
             }
             if (eq(u8, family, "Indexed") or eq(u8, family, "I")) {
                 if (arr.len < 4) return .gray;

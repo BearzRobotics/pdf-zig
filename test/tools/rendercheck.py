@@ -141,7 +141,23 @@ def text_clip(mode):
     return pdf(content, "/Font<</F 5 0 R>>", objects)
 
 
-CASES = {"text-clip": lambda: text_clip(7),
+# Profiles of the machine (Debian's `icc-profiles` and `icc-profiles-free`).
+RGB_PROFILE = "/usr/share/color/icc/compatibleWithAdobeRGB1998.icc"
+CMYK_PROFILE = "/usr/share/color/icc/ISOcoated_v2_bas.ICC"
+
+
+def icc():
+    """Patches in two ICC spaces, far enough from the device spaces to tell."""
+    rgbs = [(0, 1, 0), (1, 0, 0), (0, .6, .8), (.2, .5, .2)]
+    cmyks = [(1, 0, 0, 0), (0, 1, 0, 0), (1, 1, 0, 0), (0, 0, 0, 1)]
+    content = "/R cs " + " ".join("%g %g %g sc %d 100 50 100 re f" % (*c, 50 * i) for i, c in enumerate(rgbs))
+    content += " /K cs " + " ".join("%g %g %g %g sc %d 0 50 100 re f" % (*c, 50 * i) for i, c in enumerate(cmyks))
+    objects = [stream("/N 3", open(RGB_PROFILE, "rb").read()), stream("/N 4", open(CMYK_PROFILE, "rb").read())]
+    return pdf(content, "/ColorSpace<</R[/ICCBased 5 0 R]/K[/ICCBased 6 0 R]>>", objects)
+
+
+CASES = {"icc": icc,
+         "text-clip": lambda: text_clip(7),
          "group-alpha": lambda: group("/ca 0.5"),
          "group-blend": lambda: group("/BM/Multiply"),
          "mask-luminosity": lambda: mask("Luminosity", LEVELS),

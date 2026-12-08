@@ -61,3 +61,34 @@ may ignore both.
 | **Convert in pdf-zig** (proposed) | right colours with no viewer work; images too | several hundred lines that read hostile data; approximates by grid |
 | Hand profiles and components to the viewer (the roadmap's first idea) | the viewer can use Little CMS and the screen's own profile | every viewer needs a colour library; the display list must carry components; nothing improves until then |
 | Both | most capable | the most work, with no user for the second yet |
+
+## As built
+
+### Step A: calibrated and ICC spaces (2026-12-08)
+
+`src/icc.zig` (new), `src/color.zig` (`Space.icc`, `Calibrated`), `src/interp.zig` (intents),
+`src/image.zig`, `src/icc_tests.zig`, `test/tools/icccheck.py`. As proposed, except:
+
+- **No sampled grid:** a profile is evaluated for each colour, which is simpler and exact. Images
+  keep the last colour of each of 4,096 slots. A 4 megapixel image (ReleaseSafe) takes as long as a
+  device one where colours repeat, and 1.0 to 1.5 s instead of 0.14 s for random noise.
+- The initial colour of a four-component ICC space is now all 0, as table 74 says (it was black).
+- A rendering intent set after a colour converts that colour again.
+- `Matte` is reported as approximate (`omissions.matte`) for calibrated and ICC images too, since it
+  is taken out after conversion.
+
+**Checked:** against Little CMS 2.17 on 152 profiles installed on the development machine, to sRGB,
+media-relative: 148 differ by at most 5 of 255 in any channel. Three CMYK profiles with very coarse
+tables differ by up to 21 between table points and agree at them (the two interpolate differently).
+One HDR profile differs wholly: its curves pass 1, which ICC.1 10.18 says to clip and Little CMS
+does not.
+
+**Also:** damaged and truncated profiles by the thousand, every allocation failing while a page with
+these spaces is drawn, and each of the 25 safeguards of `test/tools/mutants-icc.py` removed in turn:
+24 are caught (one by a test that no longer ends), and one cannot show on a 64-bit build (the length
+check of a `curv` curve, which guards an overflow of 32 bits).
+
+**Against Poppler** (`rendercheck.py`, a page of two installed profiles): the RGB patches agree within
+1; the CMYK ones are up to 17 lighter here. Poppler asks Little CMS for **black point compensation**,
+which maps the darkest ink to the screen's black; pdf-zig does not do it (Little CMS without it gives
+pdf-zig's values). ISO 32000-1 does not ask for it.

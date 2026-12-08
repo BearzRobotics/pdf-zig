@@ -17,6 +17,7 @@ pub const cmap = @import("cmap.zig");
 pub const font = @import("font.zig");
 pub const function = @import("function.zig");
 pub const color = @import("color.zig");
+pub const icc = @import("icc.zig");
 pub const display = @import("display.zig");
 pub const interp = @import("interp.zig");
 pub const text = @import("text.zig");
@@ -70,6 +71,7 @@ test {
     _ = @import("mesh_tests.zig");
     _ = @import("group_tests.zig");
     _ = @import("textclip_tests.zig");
+    _ = @import("icc_tests.zig");
     _ = @import("color.zig");
     _ = @import("display.zig");
     _ = @import("interp.zig");

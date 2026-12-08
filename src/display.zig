@@ -316,6 +316,9 @@ pub const Omissions = packed struct(u16) {
     group: bool = false,
     /// Overprinting was asked for.
     overprint: bool = false,
+    /// A colour profile that could not be used: its `Alternate` or the device
+    /// space stands in.
+    color_profile: bool = false,
     /// **No longer set,** and kept so that code naming it still builds: text
     /// rendering modes 4 to 7 give a `clip_text` command.
     text_clip: bool = false,
@@ -334,7 +337,7 @@ pub const Omissions = packed struct(u16) {
     /// A composite font's CMap, or one it adds to, could not be found, so its
     /// codes were read as CIDs (`Document.Options.cmaps`).
     cmap: bool = false,
-    _: u2 = 0,
+    _: u1 = 0,
 
     pub fn contentMissing(self: Omissions) bool {
         return self.undecodable or self.bad_function or self.too_deep or self.shading;

@@ -20,6 +20,7 @@
 | `font.zig` | `Font` from a font dictionary: widths, encoding, composite fonts, Unicode, the embedded program |
 | `function.zig` | PDF functions, types 0, 2, 3, 4 |
 | `color.zig` | Colour spaces and conversion to RGB |
+| `icc.zig` | ICC profiles and calibrated colour to sRGB (decision 0022) |
 | `display.zig` | The display list types and `Matrix` |
 | `interp.zig` | `Renderer`: graphics state, operators, forms, patterns, shadings, layers, annotations |
 | `mesh.zig` | Shadings of type 1 and 4 to 7 as triangles, within a budget for each page |

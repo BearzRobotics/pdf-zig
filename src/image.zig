@@ -179,6 +179,7 @@ fn decodeArray(doc: *Document, a: Allocator, d: Dict, n: usize) Allocator.Error!
 /// table 90). Indexed images, whose samples are indices, are handled apart.
 fn defaultRange(space: color.Space, c: usize) [2]f64 {
     return switch (space) {
+        .icc => |s| if (c < 4) s.range[2 * c ..][0..2].* else .{ 0, 1 },
         .lab => |lab| switch (c) {
             0 => .{ 0, 100 },
             1 => lab.range[0..2].*,
@@ -258,6 +259,11 @@ fn fromSamplesBpc(doc: *Document, a: Allocator, img: display.Image, samples: []c
     }
 
     var comps: [function_max]f64 = undefined;
+    // A profile is evaluated for each colour met, not for each pixel: the
+    // last colour of each of 4096 slots is kept.
+    const Slot = struct { key: u64, rgb: color.Rgb };
+    const cache: ?[]?Slot = if (lut == null and space == .icc and ncomp <= 4 and @as(u64, width) * height > 4096) try a.alloc(?Slot, 4096) else null;
+    if (cache) |slots| @memset(slots, null);
     for (0..height) |y| {
         const start = y * row_bytes;
         const row = if (start + row_bytes <= samples.len) samples[start .. start + row_bytes] else if (start < samples.len) samples[start..] else samples[0..0];
@@ -269,8 +275,10 @@ fn fromSamplesBpc(doc: *Document, a: Allocator, img: display.Image, samples: []c
                 rgb = t[s];
                 if (color_key) |ck| keyed = s >= ck[0] and s <= ck[1];
             } else {
+                var key: u64 = 0;
                 for (0..@min(ncomp, function_max)) |c| {
                     const s = sampleAt(row, x * ncomp + c, bpc);
+                    key = (key << 16) | s;
                     if (color_key) |ck| {
                         if (!(s >= ck[2 * c] and s <= ck[2 * c + 1])) keyed = false;
                     }
@@ -278,7 +286,13 @@ fn fromSamplesBpc(doc: *Document, a: Allocator, img: display.Image, samples: []c
                     const range: [2]f64 = if (dec) |dd| dd[2 * c ..][0..2].* else defaultRange(space, c);
                     comps[c] = range[0] + v * (range[1] - range[0]) / maxv;
                 }
-                rgb = space.toRgb(comps[0..@min(ncomp, function_max)]);
+                const slot: ?*?Slot = if (cache) |slots| &slots[@intCast((key *% 0x9E3779B97F4A7C15) >> 52)] else null;
+                if (slot != null and slot.?.* != null and slot.?.*.?.key == key) {
+                    rgb = slot.?.*.?.rgb;
+                } else {
+                    rgb = space.toRgb(comps[0..@min(ncomp, function_max)]);
+                    if (slot) |kept| kept.* = .{ .key = key, .rgb = rgb };
+                }
             }
             const o = (y * width + x) * 4;
             rgba[o] = @intFromFloat(std.math.clamp(rgb.r, 0, 1) * 255 + 0.5);
