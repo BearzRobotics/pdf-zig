@@ -303,7 +303,6 @@ follows into it, and at the matching `end_group` paint the layer once onto what 
 
 | Planned change | Viewer work |
 |---|---|
-| Reasons why a page is incomplete | Say which, in the notice |
 | ICC profiles passed through | Optional: use a colour library |
 
 ## 5. Features to add as pdf-zig gains them

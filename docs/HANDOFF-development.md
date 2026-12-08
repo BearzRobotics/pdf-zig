@@ -22,8 +22,8 @@ release of 0.11.0; the State section was brought up to date 2026-12-08. For the 
   sample met is not known (its file list was not kept). Reopen if a file is refused.
 - **The three CJK files of 0010: not met again** (2026-12-07; no code changed). 6 files with predefined
   CMaps in 100,000 all agree with Poppler up to normalisation (see 0010, "As built", step C).
-- **Next, in this order** (the maintainer's standing order): the rest of the "After stage 6" list in
-  `ROADMAP.md` (colour profiles and overprint were put off by 0021; then "Other text"), then stage 7.
+- **Next, in this order** (the maintainer's standing order): "Left to do" in `ROADMAP.md`
+  (colour first, then other text, around the page, editing and security, then stage 7).
   The two open points at the end of decision 0017 (VRI key input, extension declaration for `/DSS`)
   are still open.
 - **Standing rules from the maintainer:** one commit per step; design first; the clean-room rule for

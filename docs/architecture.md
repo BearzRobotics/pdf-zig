@@ -435,8 +435,7 @@ smaller raised or lowered pieces join the nearest one within half a font size.
 - Signatures (decisions 0006 to 0008, `pdf_openssl`): the checks follow those decisions,
   **not PAdES validation** (ETSI EN 319 102-1, not read), and CAdES is not checked for
   conformance to its profiles. Nothing is fetched, so revocation rests on data at hand.
-  Whether changes after signing are permitted is not judged. Not built: long-term
-  signatures (B-LT, B-LTA), Ed25519 signing, and the chain limit of RFC 5035.
+  Whether changes after signing are permitted is not judged.
 - In new documents: encryption.
 - Embedding fonts with CFF outlines (`.otf`) or from collections (`.ttc`), and text
   shaping.
@@ -452,17 +451,15 @@ smaller raised or lowered pieces join the nearest one within half a font size.
   state are lists of their own. Blending is left to the renderer, in RGB: a group's colour space is
   not honoured. `AIS` is not read. (Soft masks of images are applied to their pixels.)
 - Visibility expressions (`/VE`) of optional content are not evaluated.
-- Predefined CMaps other than Identity are treated as the identity (CIDs equal codes),
-  so CJK text without `/ToUnicode` has no Unicode (decision 0010, steps B and C).
+- Predefined CMaps other than Identity need the data of the optional `pdf_cjk` module
+  (decision 0010). Without it they are treated as the identity (CIDs equal codes), so CJK text
+  without `/ToUnicode` may have no Unicode.
 - Image codecs: DCT and JPX data is not decoded (`image.decode` returns it with the
   codec name, for the viewer to decode and pass to `image.fromSamples`; a mask in one of
-  them is reported as `Pixels.pending_mask`). Of JBIG2, Huffman and MMR coding, halftones,
-  colour and the template of 12 adaptive pixels are not decoded, and are handed on the
-  same way.
+  them is reported as `Pixels.pending_mask`). Of JBIG2, colour and the template of 12
+  adaptive pixels are not decoded, and are handed on the same way.
 - Text clipping (modes 4 to 7) is passed on as `clip_text`, with the runs whose glyph shapes
   make the clip: the library has no outlines to make a path of them.
-- Symbol and ZapfDingbats built-in encodings and widths (a typical width is used);
-  MacExpertEncoding; `a_b` ligature glyph names.
 - References are resolved by object number; the generation is not compared.
 
 ## Encryption
