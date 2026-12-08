@@ -184,3 +184,9 @@ proposed, with these points:
 
 **Checked:** tests of which runs clip and when; `rendercheck.py`: stripes through large letters
 differ from Poppler 26.01 in under 3% of pixels, at edges.
+
+### Safeguard check (2026-12-07)
+
+The guards of all four steps were removed in turn (`test/tools/mutants-mesh.py`, 23, and
+`mutants-transparency.py`, 30). The first run found 16 that no test noticed or that did not compile;
+tests were added, and a second run of those 16 caught them all.
