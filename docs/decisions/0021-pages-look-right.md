@@ -190,3 +190,17 @@ differ from Poppler 26.01 in under 3% of pixels, at edges.
 The guards of all four steps were removed in turn (`test/tools/mutants-mesh.py`, 23, and
 `mutants-transparency.py`, 30). The first run found 16 that no test noticed or that did not compile;
 tests were added, and a second run of those 16 caught them all.
+
+### Real files and fuzzing (2026-12-08)
+
+A sample of 2,000 files of the maintainer's collection (read-only, counts only, at most 30 pages of
+each): all opened, none crashed, timed out, failed a page, hit a limit or took over a second to
+render a page. Files that use them: `Matte` 254 (all on gray or RGB images, all decoded), transparency
+groups 7, soft masks 3, text clipping 1, mesh shadings none. This sample has few scans, and differs
+from that of 2026-11-27. 0.11.0 on the same files flagged a soft mask in one more: there the only
+thing painted under it is an image with its own mask, which takes its place.
+
+So **mesh shadings have not met a real file here**, and a viewer has drawn none of this yet.
+
+Fuzzing: 23,700 runs of `pdfsurvey` and `pdfsvg` on damaged copies of the pages of `rendercheck.py`
+(ReleaseSafe), no crashes or hangs.

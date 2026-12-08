@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 (2026-12-08)
+
+Pages look right (mesh shadings, transparency groups and soft masks, `Matte`, text clipping), JBIG2
+completed, a new license, and smaller items. **A viewer built with 0.11.0 needs changes before it
+compiles.** Nothing here has been vetted or reviewed for security.
 
 ### License
 

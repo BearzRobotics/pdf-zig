@@ -1,24 +1,18 @@
 # Handoff: continuing work on pdf-zig
 
 For the next Claude (or person) who works on the library. Written 2026-12-05, at the
-release of 0.11.0; the State section was brought up to date 2026-12-07. For the viewer's side see `HANDOFF-viewer.md`.
+release of 0.11.0; the State section was brought up to date 2026-12-08. For the viewer's side see `HANDOFF-viewer.md`.
 
 ## State
 
-- **Released:** 0.11.0 (2026-12-05), stage 6 part one: Symbol/ZapfDingbats/MacExpert fonts (0011,
-  0012), the `d1` colour rule (0013), border styles (0014), field text margin (0015), document
-  information, page labels and attachments (0016), and long-term signatures: `validation.needed`,
-  `dss.add` / `validation.add`, `sign.documentTimeStamp`, `validation.level` and the example
-  `pdfvalidate` (0017). Releases so far: see `docs/CHANGELOG.md`. **Releases need the
+- **Released:** 0.12.0 (2026-12-08): "Pages look right" (0021: mesh shadings as triangles,
+  transparency groups and soft masks, `Matte`, text clipping), 0018 (Ed25519 signing, the limit of
+  RFC 5035), 0019 (JBIG2: MMR, Huffman, halftones; all of annex H of T.88 decodes), 0020 (text from
+  composite fonts without `ToUnicode`), and the licence change to `LGPL-2.1-or-later WITH
+  Simple-Library-Usage-exception`. Releases so far: see `docs/CHANGELOG.md`. **Releases need the
   maintainer's approval each time**; approval for one does not cover the next.
-- **Done after 0.11.0 (all committed on master, not released):** the 0012 safeguard check; 0018
-  (Ed25519 signing, the limit of RFC 5035); **0019 (scans)**: MMR, Huffman coding and halftones in
-  JBIG2, whose decoder now decodes all of annex H of T.88, and step D (packed bitmaps) measured and
-  dropped; **0020**: text from composite fonts without `ToUnicode`, taken from the embedded font
-  program. Last commit when this was written: "Text from composite fonts without ToUnicode
-  (decision 0020)". The tree was clean then. Debug tests passed with and without `-Dopenssl=true`
-  (685 and 740 tests); every safeguard of 0019 and 0020 was removed in turn with `test/tools/mutate.py`
-  and caught, except the mutants left as comments with reasons.
+- **Not checked in 0.12.0:** no viewer has drawn the new commands; the sampled files held no mesh
+  shading; overprint, ICC profiles and default colour spaces are not part of it.
 - **Unsupported encryption: looked for, not found** (2026-12-07; no code changed). A sample of 20,000
   files of the collection (read-only, counts only; encryption found by `/Encrypt` in the first or last
   64 KiB) had 88 encrypted files. None was refused with `UnsupportedEncryption`. Two need a password,
@@ -28,10 +22,10 @@ release of 0.11.0; the State section was brought up to date 2026-12-07. For the 
   sample met is not known (its file list was not kept). Reopen if a file is refused.
 - **The three CJK files of 0010: not met again** (2026-12-07; no code changed). 6 files with predefined
   CMaps in 100,000 all agree with Poppler up to normalisation (see 0010, "As built", step C).
-- **Next, in this order** (the maintainer's standing order): the "After stage 6" list in `ROADMAP.md`;
-  then stage 7. A release (0.12.0 would
-  hold 0018 to 0020) needs the maintainer's fresh approval and the full matrix below. The two open
-  points at the end of decision 0017 (VRI key input, extension declaration for `/DSS`) are still open.
+- **Next, in this order** (the maintainer's standing order): the rest of the "After stage 6" list in
+  `ROADMAP.md` (colour profiles and overprint were put off by 0021; then "Other text"), then stage 7.
+  The two open points at the end of decision 0017 (VRI key input, extension declaration for `/DSS`)
+  are still open.
 - **Standing rules from the maintainer:** one commit per step; design first; the clean-room rule for
   JBIG2 (written from the T.88 text only, no other decoder's source); build the scan work and never
   propose dropping it; a corpus scan only when the machine is quiet and the maintainer agrees, read-only,
