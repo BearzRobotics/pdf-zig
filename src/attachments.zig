@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! File attachments (ISO 32000-1 7.11.4 and 12.5.6.15): `list` finds the files embedded in a
 //! document, `extract` gives a file's bytes (decision 0016).
 //!

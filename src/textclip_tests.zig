@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Text as a clipping path: rendering modes 4 to 7 (ISO 32000-1 9.3.6;
 //! decision 0021).
 

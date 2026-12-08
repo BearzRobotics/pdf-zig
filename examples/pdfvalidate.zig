@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Long-term validation data for signed PDFs (decision 0017). It takes a build with
 //! `-Dopenssl=true`. **It fetches nothing**: it says what a signature's chain needs, a
 //! program or a person gets it, and this adds it to the file.

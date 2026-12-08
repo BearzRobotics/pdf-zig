@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Prints the display list of a page:  zig build && zig-out/bin/pdfdump FILE.pdf [PAGE]
 
 const std = @import("std");

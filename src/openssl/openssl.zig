@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! `pdf_openssl`: a `pdf.verify.Verifier`, a `pdf.trust.Judge` and a
 //! `pdf.sign.Signer` (see `signer.zig`) on OpenSSL (3.5 or later). Optional: built with `-Dopenssl=true`. A program that includes
 //! OpenSSL should be distributed under LGPL version 3 or later (decision 0006).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! `pdf_openssl`'s `pdf.trust.Judge`: certificate chains with OpenSSL 3.5, and
 //! then revocation (`revocation.zig`), by the rules of decision 0008. A directly
 //! trusted certificate has no chain, so its revocation is never checked.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LGPL-2.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception */
 /* What pdf_openssl uses of OpenSSL, translated by the build. */
 #include <openssl/opensslv.h>
 

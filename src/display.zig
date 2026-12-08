@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The display list: a page as a flat sequence of drawing commands with the
 //! graphics state resolved (the output of `interp.zig`). A renderer walks it;
 //! this library draws nothing itself.

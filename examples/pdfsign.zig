@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Signs a PDF, invisibly. It takes a build with `-Dopenssl=true`.
 //!     pdfsign [OPTIONS] KEY.p12 IN.pdf OUT.pdf
 //!     pdfsign [OPTIONS] -c CERTS.pem KEY.pem IN.pdf OUT.pdf

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The character of each glyph of an embedded font program, for text extraction from a
 //! composite font that has no `/ToUnicode` (decision 0020). Read from the `cmap` table
 //! backwards, then from the names of the `post` table or a CFF charset. The program is

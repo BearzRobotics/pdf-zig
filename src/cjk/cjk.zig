@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! `pdf_cjk`: the predefined CMaps of Chinese, Japanese and Korean fonts
 //! (ISO 32000-1 table 118), as a `pdf.cmap.Provider` (decision 0010).
 //!

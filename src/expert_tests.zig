@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! MacExpertEncoding (ISO 32000-1 Annex D.4), the plain text of glyph variants such as small
 //! capitals and old-style figures, and glyph names that join characters (`f_f_i`).
 

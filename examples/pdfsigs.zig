@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Lists the signatures of a PDF, what each claims and covers, and what changed
 //! afterwards. Built with `-Dopenssl=true`, it also says whether the signed bytes
 //! are unaltered and, given certificates to trust (DER files), whether the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Drawing page content (docs/decisions/0005-drawing-content.md). A `Canvas`
 //! records paths, text and images; `compose.Builder.addPage` makes a page of
 //! it, and a `Stamp` puts it on a page of an existing file.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Lists the form fields of a PDF, or fills them:
 //!     pdffill IN.pdf                       list the fields
 //!     pdffill IN.pdf OUT.pdf name=value…   fill text fields; for a choice an option's value

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Signing a PDF through a signer that the program supplies (ISO 32000-1 12.8;
 //! decision 0007). pdf-zig does no cryptography and **never sees a private
 //! key**. It lays out an incremental update with room for the signature value,

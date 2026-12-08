@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The links of a page and where they go (ISO 32000-1:2008, 12.5.6.5), through
 //! a destination (12.3.2) or an action (12.6).
 //!

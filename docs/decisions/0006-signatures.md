@@ -160,7 +160,7 @@ From the 3.5.5 manual page `CMS_verify(3)`:
 
 **Licensing: the maintainer's decision.** `pdf_openssl` stays LGPL-2.0-or-later, like the
 rest, with a note that a build including OpenSSL should be distributed under LGPL version
-3 or later. Nothing is relicensed, and builds without the module are not affected.
+3 or later. Nothing is relicensed, and builds without the module are not affected. **Later (2026-12-07):** the licence is now `LGPL-2.1-or-later WITH Simple-Library-Usage-exception`.
 
 What it rests on. Read: the FSF's license list, the ASF's page on GPL compatibility,
 OpenSSL's license page, and the texts of LGPL-2.1 and LGPL-3.0 (not LGPL-2.0 or

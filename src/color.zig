@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Colour spaces (ISO 32000-1:2008, 8.6) and conversion to RGB.
 //!
 //! Device, CIE-based, ICC-based, Indexed, Separation, DeviceN and Pattern

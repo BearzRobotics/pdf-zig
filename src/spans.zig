@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Overlapping integer ranges made disjoint, so that a lookup is one binary
 //! search. CMaps and CID width tables may define a range and then redefine
 //! parts of it; the later definition applies.

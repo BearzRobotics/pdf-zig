@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Makes a sample document with the drawing functions:
 //!     zig build && zig-out/bin/pdfdraw OUT.pdf [PICTURE.jpg] [FONT.ttf]
 //! Used to check the output against other PDF readers.

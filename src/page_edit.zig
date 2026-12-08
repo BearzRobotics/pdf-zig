@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Adding drawing to a page of an existing file, in a `write.Update`: what
 //! flattening a form and stamping a canvas share.
 

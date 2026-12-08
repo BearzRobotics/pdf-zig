@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### License
+
+- From 0.12.0 pdf-zig is `LGPL-2.1-or-later WITH Simple-Library-Usage-exception`: it may be linked,
+  also statically, into a program under terms of the program's choice, with prominent notice that it
+  uses pdf-zig (and its copyright notice among any the program shows). Earlier releases keep their
+  terms. Material from others (the Adobe Glyph List, Adobe's font metrics and CMap data, the fax
+  code tables from zigimg) keeps its own.
+
 ### Pages look right (decision 0021)
 
 **A viewer built with 0.11.0 does not compile against this** until it handles the new cases; see

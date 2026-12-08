@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Border styles of generated widget appearances (ISO 32000-1 12.5.4; decision 0014):
 //! solid, dashed, beveled, inset and underline, as Poppler draws them.
 

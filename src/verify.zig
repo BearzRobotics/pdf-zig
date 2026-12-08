@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Checking that a signature's signed bytes are unaltered, through a verifier
 //! that the program supplies (ISO 32000-1 12.8; decision 0006, step S2).
 //! pdf-zig does no cryptography itself.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The encoding inside an embedded Type 1 or CFF font program (ISO 32000-1 9.6.6.2),
 //! read only to find the Unicode of each code for text extraction (decision 0011). The
 //! program is untrusted: every read is bounds-checked and the work is bounded.

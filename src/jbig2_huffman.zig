@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Huffman coding for JBIG2 (ITU-T T.88 annex B): code tables, standard and sent in a code table
 //! segment, and a reader of the bits they are decoded from. Written from the text of the
 //! standard (decision 0019).

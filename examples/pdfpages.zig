@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Makes a new PDF from pages of others, so as to extract, reorder or merge:
 //!     zig build && zig-out/bin/pdfpages OUT.pdf IN.pdf[:PAGES] ...
 //! PAGES is a list such as `3,1,5-9` or `9-1`; without it, every page. A PDF

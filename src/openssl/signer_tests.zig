@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! `pdf_openssl`'s signer: what it signs is checked by the backend's verifier
 //! and judge. **Keys, certificates and the time stamp authority are made when
 //! the tests run and kept in memory only.**

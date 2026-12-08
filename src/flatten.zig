@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Flattening a form: the widgets of a page become part of the page's content,
 //! and the fields are taken out of the form. The page looks as before and can
 //! no longer be filled in.

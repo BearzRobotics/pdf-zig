@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! CCITTFaxDecode (ISO 32000-1:2008, 7.4.6): ITU-T T.4 (Group 3, one- and
 //! two-dimensional) and T.6 (Group 4) fax coding.
 //!

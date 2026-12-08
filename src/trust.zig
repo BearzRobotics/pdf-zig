@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Whether an intact signature's certificate leads to someone the caller
 //! trusts, and whether it was revoked, through a judge the program supplies
 //! (decision 0008, step S3). pdf-zig builds no chains itself and **fetches

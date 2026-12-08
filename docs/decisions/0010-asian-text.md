@@ -9,7 +9,7 @@ built. It is stage 5 of `docs/ROADMAP.md`, which follows 0009 (JBIG2); stage 6 f
   character maps is **an optional module** (roadmap, answer 3).
 - The library comes first and DKDE will adapt to it (2026-11-30): a change to the display
   list is fine if `docs/HANDOFF-viewer.md` says what the viewer must do.
-- The library stays LGPL-2.0-or-later (2026-12-01). Data under Adobe's BSD-3-Clause may be
+- The library stays LGPL-2.0-or-later (2026-12-01). **Later (2026-12-07):** the licence is now `LGPL-2.1-or-later WITH Simple-Library-Usage-exception`. Data under Adobe's BSD-3-Clause may be
   shipped with it, and **its notice goes with it.**
 
 ## Problem

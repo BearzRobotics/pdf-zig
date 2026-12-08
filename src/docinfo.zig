@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The document information dictionary (ISO 32000-1 14.3.3): `read` gives its eight standard
 //! entries as UTF-8, and `Info` is what `compose.Builder.setInfo` takes (decision 0016).
 //! Custom keys and XMP metadata are not read.

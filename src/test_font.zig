@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! TrueType fonts made for the tests, so that none has to be shipped.
 //!
 //! Glyphs: 0 `.notdef`, 1 "A" (a triangle), 2 "B" (a square), 3 "C" (made of

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The names that `pdf_cjk` holds.
 
 /// ISO 32000-1 table 118 (and not Identity-H and -V, which need no data).

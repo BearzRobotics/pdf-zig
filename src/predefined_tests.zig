@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Fonts with predefined CMaps (ISO 32000-1 9.7.5.2), through a provider of the
 //! tests' own: what a font does with the map, and what it says when the map is
 //! not there.

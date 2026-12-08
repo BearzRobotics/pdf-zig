@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! pdf-zig build script. `zig build test` runs the tests; with `-Dopenssl=true`
 //! also those of the `pdf_openssl` module, which needs OpenSSL 3.5 or later.
 //! A change is only tested when both pass.

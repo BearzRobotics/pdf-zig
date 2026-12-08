@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Colour inside Type 3 glyphs that begin with `d1` and inside uncoloured tiling patterns
 //! (ISO 32000-1 8.6.8, 9.6.5; decision 0013).
 

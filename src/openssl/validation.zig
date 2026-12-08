@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! What revocation data a signature's chain needs, for a program to fetch
 //! (decision 0017, step A). **pdf-zig fetches nothing.**
 //!

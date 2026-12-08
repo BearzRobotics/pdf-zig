@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Prints the text of a PDF:  zig build && zig-out/bin/pdftext [-raw] FILE.pdf [PAGE]
 
 const std = @import("std");

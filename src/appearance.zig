@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Appearances made in memory for annotations and form fields that need one
 //! while a page is rendered (ISO 32000-1:2008, 12.5.5 and 12.7.3.3; decision
 //! 0004). The file is not changed.

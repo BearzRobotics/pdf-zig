@@ -339,10 +339,14 @@ tested. Changes between releases are in
 
 Copyright (c) 2026 Dakota James Owen Keeler.
 
-pdf-zig is free software under the GNU Library General Public License, version 2
-or (at your option) any later version (`LGPL-2.0-or-later`). It comes with no
-warranty. See `LICENSE`. Releases made before this change were published
-under the MIT License.
+pdf-zig is free software under the GNU Lesser General Public License, version
+2.1 or (at your option) any later version, with the Simple Library Usage
+Exception (`LGPL-2.1-or-later WITH Simple-Library-Usage-exception`). The
+exception lets you link it, also statically, into a program under terms of your
+choice, if you give prominent notice that the program uses pdf-zig, and show its
+copyright notice if the program shows copyright notices. It comes with no
+warranty. See `LICENSE`. Earlier releases keep the terms they were published
+under: 0.3.0 to 0.11.0 `LGPL-2.0-or-later`, up to 0.2.2 the MIT License.
 
 Material from others keeps its own terms: the Adobe Glyph List in `src/agl.zig`
 (its notice is in the file) and the fax code tables in `src/ccitt_tables.zig`

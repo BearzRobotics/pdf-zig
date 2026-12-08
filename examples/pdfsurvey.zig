@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Says which features a PDF uses, as a line of words, to measure what matters:
 //!     zig build && zig-out/bin/pdfsurvey FILE.pdf
 //! `test/tools/survey.py` runs it over many files and adds up. It prints no

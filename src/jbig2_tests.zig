@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The JBIG2 decoder. Streams come from two places: `jbig2enc`, an encoder
 //! written elsewhere (`test/fixtures/jbig2/make.py`), and the encoder here,
 //! which is written from annex E of T.88 with its own description of the

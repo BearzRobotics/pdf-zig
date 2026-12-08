@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! A JBIG2 decoder (ITU-T T.88 (08/2018)) for the embedded organisation that
 //! PDF uses (T.88 D.3; ISO 32000-1 7.4.7). Decision 0009 says what is built:
 //! **generic regions, refinement regions, symbol dictionaries and text regions,

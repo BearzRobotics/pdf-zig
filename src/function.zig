@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! PDF functions (ISO 32000-1:2008, 7.10): sampled (type 0), exponential
 //! (type 2), stitching (type 3) and PostScript calculator (type 4).
 //!

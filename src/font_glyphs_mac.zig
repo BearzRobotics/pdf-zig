@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The 258 glyph names of the Macintosh standard order, which the `post` table of a TrueType font
 //! refers to by index 0 to 257 (the OpenType specification, `post`). The names after index 257 are
 //! the font's own.

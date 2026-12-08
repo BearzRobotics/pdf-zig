@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! `sign.sign`: what it writes and what it refuses. The signer here is a
 //! stand-in that signs nothing: its value is a digest of what it was handed.
 

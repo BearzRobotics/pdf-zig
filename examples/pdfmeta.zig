@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Prints the document information of a PDF file, one `key: value` line each, and its page labels
 //! (decision 0016):
 //!

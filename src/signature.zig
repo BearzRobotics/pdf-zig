@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The signatures of a document: what each claims, which bytes it covers and
 //! what changed afterwards (ISO 32000-1 12.8; decision 0006, step S1).
 //!

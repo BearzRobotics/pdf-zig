@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Whether the certificates of a trusted chain were revoked, from CRLs
 //! (RFC 5280) and OCSP responses (RFC 6960) that are at hand. **Nothing is
 //! fetched.** The rules are those of decision 0008, which err towards "not

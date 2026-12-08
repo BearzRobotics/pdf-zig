@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Listing signatures: claims, coverage and later changes. The attack cases
 //! follow the structures described at pdf-insecurity.org and in the CCS 2019
 //! paper on spoofing PDF signatures.

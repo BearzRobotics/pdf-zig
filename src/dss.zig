@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The validation data a file carries for its signatures: the Document Security
 //! Store (ETSI EN 319 142-1 V1.1.1, 5.4.2; not part of ISO 32000-1).
 //!

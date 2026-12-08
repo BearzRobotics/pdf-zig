@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The standard Huffman tables B.1 to B.15 of ITU-T T.88 (annex B), as a code table segment would
 //! send them. Written by `test/tools/gen_jbig2_tables.py` from the text of the standard: do not edit.
 

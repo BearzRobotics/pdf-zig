@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Building a new document from blank pages and pages of other documents, and
 //! writing it as a complete file (docs/decisions/0003-writing-new-documents.md).
 //! This is how pages are created, deleted, reordered, merged and split. To

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The objects of an embedded TrueType font (ISO 32000-1:2008, 9.7 to 9.10): a
 //! Type 0 font with `Identity-H` over a `CIDFontType2`, whose character codes
 //! are glyph numbers, with a `/ToUnicode` map so that the text can be selected

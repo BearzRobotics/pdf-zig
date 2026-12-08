@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! What every judge of trust must answer about certificate chains and
 //! revocation, on the throwaway certificates and data made by
 //! `make_trust_fixtures.py`. A backend's tests call `run`, `revocation`,

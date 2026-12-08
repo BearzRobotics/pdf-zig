@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! `pdf_cjk` against the files it was made from: every CMap of table 118, with
 //! those that it adds to, must give the same CID for the same code as parsing
 //! Adobe's text does. Run with `zig build test -Dcjk=true`.

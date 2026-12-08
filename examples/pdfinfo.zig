@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Prints what pdf-zig sees in a PDF file, and decodes every stream:
 //!
 //!     zig build && zig-out/bin/pdfinfo FILE.pdf

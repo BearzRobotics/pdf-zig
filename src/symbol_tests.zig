@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The standard fonts Symbol and ZapfDingbats: built-in encodings, widths and text
 //! (ISO 32000-1 Annex D.5 and D.6), from Adobe's AFM files.
 

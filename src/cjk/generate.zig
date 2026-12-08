@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Makes the data of `pdf_cjk` (decision 0010): the predefined CMaps of ISO
 //! 32000-1 table 118, and those they `usecmap`, read from Adobe's
 //! `cmap-resources` (BSD-3-Clause) and packed as `cmap.Packed` wants them.

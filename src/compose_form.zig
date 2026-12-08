@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The part of `compose.Builder.importPages` that carries a form over (ISO
 //! 32000-1:2008, 12.7).
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Vertical writing (ISO 32000-1 9.7.4.3, 9.4.4): the metrics a CIDFont gives,
 //! where glyphs are placed, and the order of the text that is read from them.
 

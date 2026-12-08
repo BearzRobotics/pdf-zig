@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! What `trust.check` asks a judge and which answers it takes. The judge and
 //! the verifier here are stand-ins that look at no certificate.
 

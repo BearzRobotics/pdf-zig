@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! What `verify.check` asks a verifier and which answers it takes. The verifier
 //! here is a stand-in without cryptography: its "signature" is a bare SHA-256
 //! of the signed bytes, which anyone could make.

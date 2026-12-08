@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The arithmetic decoder of JBIG2 (ITU-T T.88 (08/2018), annex E) and its
 //! integer decoding procedures (annex A).
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Text must not be lost when a form is flattened, or redrawn, although
 //! WinAnsi Helvetica lacks it.
 

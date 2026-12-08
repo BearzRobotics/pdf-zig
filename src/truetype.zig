@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! TrueType fonts for embedding (OpenType 1.9.1; docs/decisions/0005). Only
 //! what writing a PDF needs is read: which glyph a character has, how wide it
 //! is, what a font descriptor says, and enough to cut a subset. Nothing is

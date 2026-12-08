@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Page labels (ISO 32000-1 12.4.2): the numbering a viewer shows for the pages ("iv", "A-3"),
 //! read from the catalog's `/PageLabels` number tree, and the text of each page's label
 //! (decision 0016).

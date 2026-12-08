@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The text of the glyphs of an embedded font program (decision 0020): programs the tests make,
 //! and fonts in PDF files that have no `/ToUnicode`.
 

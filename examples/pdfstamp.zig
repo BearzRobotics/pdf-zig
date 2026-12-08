@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Puts a watermark across every page, and numbers the pages:
 //!     zig build && zig-out/bin/pdfstamp IN.pdf OUT.pdf TEXT [--under]
 //! With `--under` the watermark goes behind what the page shows (a page that

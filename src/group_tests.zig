@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Transparency groups and soft masks (ISO 32000-1 11.4, 11.6; decision 0021).
 
 const std = @import("std");

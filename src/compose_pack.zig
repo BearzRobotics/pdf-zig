@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-2.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The compact form of a new file for `compose.Builder`: objects that are not
 //! streams are gathered into compressed object streams (ISO 32000-1:2008,
 //! 7.5.7), and the objects are found through a cross-reference stream (7.5.8).
