@@ -18,7 +18,7 @@ targets, **M** like forms and bookmarks in new documents, **L** like all of page
 | Hand ICC profiles to the viewer; read default colour spaces and output intents | M | **yes** to use a profile |
 | Overprint and transfer settings: pass them on | S | optional |
 
-These change the display list. A colour management engine inside pdf-zig is not proposed here.
+Design: `docs/decisions/0022-colour.md` (accepted): pdf-zig converts profiles to sRGB itself.
 
 ### 2. Other text
 
