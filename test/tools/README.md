@@ -16,6 +16,7 @@ in `PDFZIG_BIN`. Each exits non-zero if something failed or nothing was run.
 | `cjkcheck.py CMAP_RESOURCES_DIR [NAME ...]` | for each predefined CJK CMap of ISO 32000-1 table 118, a PDF with an unembedded font showing every mapped code, with the text of `pdftext` (built with `-Dcjk=true`) against Poppler's and MuPDF's (needs `pdftotext` and `mutool`); counts and a few examples |
 | `rendercheck.py [KEEP_DIR]` | pages made for one drawing feature each, rendered by Poppler and from `pdfsvg`'s output (needs Poppler, Inkscape and Pillow), compared pixel by pixel |
 | `icccheck.py DIR_OF_PROFILES OUTDIR` | a fill in each ICC profile of a directory, `pdfsvg`'s colour against Little CMS (through Pillow), media-relative; the known differences are named in the script |
+| `rtlcheck.py LIST` | files with Hebrew or Arabic text, and whether `pdftext` and Poppler agree on the words and not on the reverse of them; counts only |
 | `mutate.py MUTANTS.py [NAME ...]` | removes one safeguard at a time (a list of text replacements) and checks that `zig build test` then fails; see its docstring for the rules; `mutants-expert.py` is the pending list for decision 0012 |
 | `survey.py DIR_OR_LIST --sample N` | runs `pdfsurvey` over many files and counts which features they use, and on scanned pages decodes every image and mask (`scan:` words; use a longer `--timeout`); prints counts only, and writes the paths of failures outside the repository |
 

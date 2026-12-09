@@ -21,10 +21,12 @@ colour spaces, output intents, and overprint and transfer settings passed on.
 | Item | Size | Notes |
 |---|---|---|
 | `ActualText` (14.9.4) | S to M | |
-| Right-to-left text: first test real files, then decide | S, then unknown | |
+| Right-to-left text: first test real files, then decide | S, then unknown | measured (0023): 0.13% of 3000 files, no reversed order seen; nothing to do now |
 | Reading order from the tagged structure (14.8) | L | later, only if wanted |
 
-### 3. Around the page
+### 3. Around the page: done, not yet released
+
+Decision 0024: XMP, viewer preferences and the opening action, layers.
 
 | Item | Size |
 |---|---|

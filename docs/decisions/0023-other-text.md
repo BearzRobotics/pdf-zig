@@ -66,3 +66,7 @@ file made from the cases above gives the same text as Poppler's, except for sequ
 sequences, where Poppler gives the drawn text and pdf-zig the outer replacement. Of 400 PDFs of the
 development machine, 4 change (all one LaTeX package's listings, which mark visible-space dots as
 spaces in `ActualText`): pdf-zig now gives the spaces the file says, Poppler the dots.
+
+### B. Right-to-left text: measured, nothing changed
+
+`test/tools/rtlcheck.py` on a random sample of 3000 PDFs of the maintainer's collection (read only; counts only). 2 would not be read; **4 had Hebrew or Arabic text** (0.13%), and Poppler found it in all 4. The Hebrew and Arabic words agree in 1 of the 4 files and differ in 3; in none of them are the differing words mostly the reverse of Poppler's, so there is no sign of text stored in visual order. Over the 4 files pdf-zig gave 11 such words and Poppler 23, 4 of them alike. With so few files this says only that right-to-left text is rare in the collection and that pdf-zig does not reverse it; the cause of the difference in words (shaped Arabic forms and ligatures are the likely one) was not examined. Nothing is to be done now; a file that a user finds wrong is the next place to look.
