@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Around the page (decision 0024)
+
+- **XMP metadata is read:** `xmp.read` gives the catalog's packet and its common properties (title,
+  description, creators, subjects, languages, creator tool, producer, keywords, dates, the PDF/A
+  claim). `pdfmeta` prints them.
+
 ### Replacement text (decision 0023)
 
 - **`ActualText` of marked content is used:** text, search and selection give what the file says

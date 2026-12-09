@@ -56,6 +56,16 @@ pub fn main(init: std.process.Init) !u8 {
         const value = @field(info, field);
         if (value.len > 0) try w.print("{s}: {s}\n", .{ field, value });
     }
+    if (try pdf.xmp.read(arena.allocator(), &doc)) |x| {
+        try w.print("xmp: {d} bytes\n", .{x.raw.len});
+        inline for (.{ "title", "description", "creator_tool", "producer", "keywords", "create_date", "modify_date", "pdfa_part", "pdfa_conformance" }) |field| {
+            const value = @field(x, field);
+            if (value.len > 0) try w.print("xmp-{s}: {s}\n", .{ field, value });
+        }
+        inline for (.{ "creators", "subjects", "languages" }) |field| {
+            for (@field(x, field)) |value| try w.print("xmp-{s}: {s}\n", .{ field, value });
+        }
+    }
     const labels = try pdf.labels.read(arena.allocator(), &doc);
     const own = labels.ranges.len > 1 or !std.meta.eql(labels.ranges[0], pdf.labels.default_range);
     if (own) try w.print("page-labels: {d} ranges\n", .{labels.ranges.len});

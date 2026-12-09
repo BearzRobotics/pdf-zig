@@ -74,3 +74,11 @@ reads them; real files for counts only.
 | **Read XMP as a few properties and raw bytes** (proposed) | small; the viewer can parse the rest | a viewer wanting all of XMP parses it again |
 | A full RDF/XMP model | everything is available | large, much of it unused, and a bigger hostile surface |
 | Layer state saved into the file | a viewer need not remember | writing optional content is an edit with its own design; not asked for |
+
+## As built
+
+### Step A: XMP
+
+`src/xmp.zig` and `src/xmp_tests.zig` as designed. Limits: depth 64, 200 000 elements, 64 attributes per element, 256 declarations, 256 list items, 64 KiB per value, 256 KiB of values in all, 1 MiB of packet. A `<!DOCTYPE` ends the reading, so no entity is ever defined by the file. UTF-16 packets give only `raw`.
+
+Checks: 781+ tests (hostile packets, truncation, fuzz, every allocation failing); 34 of the 400 system PDFs carry a packet, and `pdfmeta` agrees with an independent reading (Python's ElementTree over the packet from `pdfinfo -meta`) on all 34. The safeguard check (`test/tools/mutants-xmp.py`, 13 mutants) catches every one that can be seen. Two cannot be seen and are not claimed: the per-value cut in `characters` (`clean` cuts at the same size, so only memory use differs) and the declaration cap (only time differs).

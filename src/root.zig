@@ -40,6 +40,7 @@ pub const draw = @import("draw.zig");
 pub const truetype = @import("truetype.zig");
 pub const form = @import("form.zig");
 pub const docinfo = @import("docinfo.zig");
+pub const xmp = @import("xmp.zig");
 pub const labels = @import("labels.zig");
 pub const attachments = @import("attachments.zig");
 pub const signature = @import("signature.zig");
@@ -73,6 +74,7 @@ test {
     _ = @import("textclip_tests.zig");
     _ = @import("icc_tests.zig");
     _ = @import("actualtext_tests.zig");
+    _ = @import("xmp_tests.zig");
     _ = @import("color.zig");
     _ = @import("display.zig");
     _ = @import("interp.zig");
