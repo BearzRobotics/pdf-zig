@@ -287,6 +287,103 @@ pub fn parse(doc: *Document, obj: Object, resources: ?Dict, depth: u8) ParseErro
     return parseCached(doc, obj, resources, depth, false, &named);
 }
 
+/// What takes the place of the device colour spaces (8.6.5.6).
+pub const Defaults = struct {
+    gray: ?Space = null,
+    rgb: ?Space = null,
+    cmyk: ?Space = null,
+
+    /// `space` as selected: a device space, also one under `Indexed`,
+    /// `Pattern`, `Separation` or `DeviceN`, gives way to its default. The
+    /// values of the colour stay as they are.
+    pub fn apply(self: Defaults, a: Allocator, space: Space) Allocator.Error!Space {
+        switch (space) {
+            .gray => return self.gray orelse space,
+            .rgb => return self.rgb orelse space,
+            .cmyk => return self.cmyk orelse space,
+            .indexed => |x| {
+                var out = x;
+                out.base = try self.under(a, x.base) orelse return space;
+                return .{ .indexed = out };
+            },
+            .tint => |t| {
+                var out = t;
+                out.alt = try self.under(a, t.alt) orelse return space;
+                return .{ .tint = out };
+            },
+            .pattern => |p| {
+                const base = p orelse return space;
+                return .{ .pattern = try self.under(a, base) orelse return space };
+            },
+            .lab, .icc => return space,
+        }
+    }
+
+    /// The default for a device space that another rests on, or null.
+    fn under(self: Defaults, a: Allocator, base: *const Space) Allocator.Error!?*const Space {
+        const to = switch (base.*) {
+            .gray => self.gray,
+            .rgb => self.rgb,
+            .cmyk => self.cmyk,
+            else => null,
+        } orelse return null;
+        const kept = try a.create(Space);
+        kept.* = to;
+        return kept;
+    }
+
+    /// The `DefaultGray`, `DefaultRGB` and `DefaultCMYK` of `resources`.
+    pub fn read(doc: *Document, resources: Dict) ParseError!Defaults {
+        var out: Defaults = .{};
+        const spaces = doc.getDict(resources, "ColorSpace") orelse return out;
+        inline for (.{ .{ "DefaultGray", "gray", 1 }, .{ "DefaultRGB", "rgb", 3 }, .{ "DefaultCMYK", "cmyk", 4 } }) |entry| {
+            if (spaces.get(entry[0])) |obj| {
+                const space = try parseOwned(doc, obj, resources, 0);
+                // Not `Lab`, `Indexed` or `Pattern`, and of the same size.
+                switch (space) {
+                    .lab, .indexed, .pattern => {},
+                    else => if (space.components() == entry[2]) {
+                        @field(out, entry[1]) = space;
+                    },
+                }
+            }
+        }
+        return out;
+    }
+};
+
+/// The CMYK profile of the document's output intents (14.11.5), as a space to
+/// show `DeviceCMYK` with, or null.
+pub fn outputIntent(doc: *Document) Allocator.Error!?Space {
+    if (doc.output_cmyk) |known| return known;
+    const oom_before = doc.oom_events;
+    const found: ?Space = found: {
+        const root = doc.getDict(doc.trailer, "Root") orelse break :found null;
+        const intents = doc.getArray(root, "OutputIntents") orelse break :found null;
+        for (intents[0..@min(intents.len, 16)]) |entry| {
+            const intent = doc.resolve(entry).asDict() orelse continue;
+            const stream = doc.get(intent, "DestOutputProfile") orelse continue;
+            if (stream != .stream) continue;
+            const data = doc.streamData(stream.stream) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => continue,
+            };
+            const profile = icc.parse(data) catch continue;
+            if (profile.data != .cmyk) continue;
+            const a = doc.arena.allocator();
+            const kept = try a.create(icc.Profile);
+            kept.* = profile;
+            const fallback = try a.create(Space);
+            fallback.* = .cmyk;
+            break :found .{ .icc = .{ .profile = kept, .fallback = fallback } };
+        }
+        break :found null;
+    };
+    try doc.checkMemory(oom_before);
+    doc.output_cmyk = found;
+    return found;
+}
+
 /// `parse` for an object that is part of the document (from its resources or
 /// a stream dictionary of its own), so that the result can be kept.
 pub fn parseOwned(doc: *Document, obj: Object, resources: ?Dict, depth: u8) ParseError!Space {

@@ -9,6 +9,9 @@
   Black point compensation is applied, so a printer's black is the screen's black.
 - `color.Space` has a new case, `.icc`: **code that switches over a space must handle it.** An image
   that was `.rgb`, `.cmyk` or `.gray` may now be `.icc`; `components()` says how many samples it has.
+- **Default colour spaces** (`DefaultGray`, `DefaultRGB`, `DefaultCMYK`) take the place of device
+  spaces, and the CMYK profile of a document's **output intent** is used for `DeviceCMYK` otherwise;
+  the new `interp.Options.output_intent` turns that off.
 - `omissions.color_profile` is new.
 
 ## 0.12.0 (2026-12-08)

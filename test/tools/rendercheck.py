@@ -156,7 +156,17 @@ def icc():
     return pdf(content, "/ColorSpace<</R[/ICCBased 5 0 R]/K[/ICCBased 6 0 R]>>", objects)
 
 
+def default_cmyk():
+    """`DeviceCMYK` patches under a `DefaultCMYK`. (Poppler does not use an
+    output intent's profile here, so that has no case.)"""
+    cmyks = [(1, 0, 0, 0), (0, 1, 0, 0), (1, 1, 0, 0), (0, 0, 0, 1)]
+    content = " ".join("%g %g %g %g k %d 0 50 200 re f" % (*c, 50 * i) for i, c in enumerate(cmyks))
+    resources = "/ColorSpace<</DefaultCMYK[/ICCBased 5 0 R]>>"
+    return pdf(content, resources, [stream("/N 4", open(CMYK_PROFILE, "rb").read())])
+
+
 CASES = {"icc": icc,
+         "default-cmyk": default_cmyk,
          "text-clip": lambda: text_clip(7),
          "group-alpha": lambda: group("/ca 0.5"),
          "group-blend": lambda: group("/BM/Multiply"),

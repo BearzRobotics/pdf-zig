@@ -627,3 +627,91 @@ test "every failed allocation while reading colour spaces is reported" {
     }
     return error.TooManyAllocations;
 }
+
+/// The colours of the fills and the pixels of the images of a page, in order.
+fn painted(a: Allocator, bytes: []const u8, options: pdf.interp.Options) ![]const color.Rgb {
+    var doc = try pdf.Document.open(testing.allocator, bytes, .{});
+    defer doc.deinit();
+    const list = try pdf.pages.PageList.build(&doc);
+    var renderer = pdf.Renderer.init(&doc, options);
+    defer renderer.deinit();
+    var dl = try renderer.render(testing.allocator, pdf.pages.page(&doc, list, 0).?);
+    defer dl.deinit();
+    var out: std.ArrayList(color.Rgb) = .empty;
+    for (dl.commands) |c| switch (c) {
+        .fill => |f| try out.append(a, f.paint.color),
+        .image => |image| {
+            const px = (try pdf.image.decode(&doc, a, image)).pixels.rgba;
+            try out.append(a, .{ .r = @as(f32, @floatFromInt(px[0])) / 255, .g = @as(f32, @floatFromInt(px[1])) / 255, .b = @as(f32, @floatFromInt(px[2])) / 255 });
+        },
+        else => {},
+    };
+    return out.items;
+}
+
+fn expectGrays(got: []const color.Rgb, want: []const f32) !void {
+    try testing.expectEqual(want.len, got.len);
+    for (got, want) |c, w| try expectRgb(c, w, w, w, 0.01);
+}
+
+test "default colour spaces take the place of device spaces" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Gamma 2: a half shows as a quarter of the light.
+    const d = encoded(0.25);
+    const image = try stream(a, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", "\x80");
+    // 5: the image; 6: a space over DeviceGray, used by the page and by a
+    // form that has no default.
+    const form_content = "/X cs 1 sc 0 0 1 1 re f 0.5 g 0 0 1 1 re f";
+    const form = try stream(a, "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /ColorSpace << /X 6 0 R >> >>", form_content);
+    const resources = "/XObject << /I 5 0 R /F 7 0 R >> /ColorSpace << /DefaultGray [/CalGray << /Gamma 2 >>] " ++
+        "/X 6 0 R /S [/Separation /Spot /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 >>] >>";
+    const content = "0.5 g 0 0 1 1 re f " ++ // the operator
+        "/DeviceGray cs 0.5 sc 0 0 1 1 re f " ++ // the space by name
+        "/I Do " ++ // an image
+        "/X cs 1 sc 0 0 1 1 re f " ++ // under Indexed
+        "/S cs 0.5 sc 0 0 1 1 re f " ++ // the alternate of a Separation
+        "/F Do " ++ // a form's own resources count there
+        "0.5 g 0 0 1 1 re f"; // and the page's again afterwards
+    const bytes = try it.page(a, content, resources, &.{ image, "[/Indexed /DeviceGray 1 <00 80>]", form }, "");
+    const indexed: f32 = 128.0 / 255.0;
+    try expectGrays(try painted(a, bytes, .{}), &.{ d, d, d, encoded(indexed * indexed), d, indexed, 0.5, d });
+
+    // Not Lab, Indexed or Pattern, and as many components as the device space.
+    for ([_][]const u8{
+        "[/Lab << /WhitePoint [0.95 1 1.09] >>]",
+        "[/Indexed /DeviceGray 1 <00 80>]",
+        "[/Pattern /DeviceGray]",
+        "[/CalRGB << >>]",
+    }) |bad| {
+        const res = try std.fmt.allocPrint(a, "/ColorSpace << /DefaultGray {s} >>", .{bad});
+        try expectGrays(try painted(a, try it.page(a, "0.5 g 0 0 1 1 re f", res, &.{}, ""), .{}), &.{0.5});
+    }
+}
+
+test "DeviceCMYK shows with the output intent's profile" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A profile whose paper is white and whose black ink is a middle gray.
+    var corners: [16][3]u16 = @splat(.{ 255, 128, 128 });
+    corners[1] = .{ 135, 128, 128 };
+    const cmyk = try stream(a, "/N 4", try profile(a, "CMYK", "Lab ", &.{.{ "A2B0", try mft(a, false, 4, &corners) }}));
+    const gray = try stream(a, "/N 1", try profile(a, "GRAY", "XYZ ", &.{.{ "kTRC", try curv(a, &.{}) }}));
+    const intents = " /OutputIntents [<< /S /GTS_PDFX /DestOutputProfile 6 0 R >> << /S /GTS_PDFX /DestOutputProfile 5 0 R >>]";
+    // `k`, and the initial colour of the space by name, which is black.
+    const content = "0 0 0 1 k 0 0 1 1 re f /DeviceCMYK cs 0 0 1 1 re f";
+    const bytes = try it.pageIn(a, intents, content, "", &.{ cmyk, gray }, "");
+    const shown = try painted(a, bytes, .{});
+    const mid = shown[0].r;
+    try testing.expect(mid > 0.4 and mid < 0.55);
+    try expectGrays(shown, &.{ mid, mid });
+    // Turned off: pdf-zig's own conversion.
+    const plain = (color.Space{ .cmyk = {} }).toRgb(&.{ 0, 0, 0, 1 });
+    const off = try painted(a, bytes, .{ .output_intent = false });
+    try expectRgb(off[0], plain.r, plain.g, plain.b, 0.002);
+    // A `DefaultCMYK` comes first.
+    const own = try it.pageIn(a, intents, content, "/ColorSpace << /DefaultCMYK [/DeviceN [/a /b /c /d] /DeviceGray 7 0 R] >>", &.{ cmyk, gray, try stream(a, "/FunctionType 4 /Domain [0 1 0 1 0 1 0 1] /Range [0 1]", "{ pop pop pop pop 0.25 }") }, "");
+    try expectGrays(try painted(a, own, .{}), &.{ 0.25, 0.25 });
+}

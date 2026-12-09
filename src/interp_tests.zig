@@ -10,8 +10,13 @@ const display = pdf.display;
 /// A one-page PDF. Objects: 1 catalog, 2 pages, 3 page, 4 content stream,
 /// 5 and up: `extra` bodies (referenced from `resources`).
 pub fn page(a: Allocator, content: []const u8, resources: []const u8, extra: []const []const u8, page_extra: []const u8) ![]u8 {
+    return pageIn(a, "", content, resources, extra, page_extra);
+}
+
+/// `page` with further entries in the catalog.
+pub fn pageIn(a: Allocator, catalog_extra: []const u8, content: []const u8, resources: []const u8, extra: []const []const u8, page_extra: []const u8) ![]u8 {
     var bodies: std.ArrayList([]const u8) = .empty;
-    try bodies.append(a, "<< /Type /Catalog /Pages 2 0 R >>");
+    try bodies.append(a, try std.fmt.allocPrint(a, "<< /Type /Catalog /Pages 2 0 R{s} >>", .{catalog_extra}));
     try bodies.append(a, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
     try bodies.append(a, try std.fmt.allocPrint(a, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << {s} >> {s} >>", .{ resources, page_extra }));
     try bodies.append(a, try std.fmt.allocPrint(a, "<< /Length {d} >>\nstream\n{s}\nendstream", .{ content.len, content }));

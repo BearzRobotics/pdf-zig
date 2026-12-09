@@ -116,6 +116,8 @@ pub const Document = struct {
     /// Things parsed from the document that are used again and again, kept so
     /// that using them does not grow the arena each time. See `cacheKey`.
     color_spaces: std.AutoHashMapUnmanaged(usize, color.Space) = .empty,
+    /// What `color.outputIntent` found; null if it has not looked.
+    output_cmyk: ??color.Space = null,
     functions: std.AutoHashMapUnmanaged(usize, function.Function) = .empty,
     fonts: std.AutoHashMapUnmanaged(usize, *const font.Font) = .empty,
     /// Decoded `/CIDToGIDMap` streams, by where their raw data is.
@@ -751,6 +753,7 @@ pub const Document = struct {
         self.objstms = .empty;
         self.objstm_objects = .empty;
         self.color_spaces = .empty;
+        self.output_cmyk = null;
         self.functions = .empty;
         self.fonts = .empty;
         if (self.crypt) |c| if (c.encrypt_obj != 0) try self.cache.put(self.a(), c.encrypt_obj, .{ .dict = self.encrypt_dict });
@@ -929,7 +932,7 @@ pub const Document = struct {
     pub fn rebuild(self: *Document) Error!void {
         // If repair fails, the document stays as it was. After a lack of memory
         // it can be tried again; other failures would only repeat.
-        const before = .{ .color_spaces = self.color_spaces, .functions = self.functions, .fonts = self.fonts, .xref = self.xref, .cache = self.cache, .objstms = self.objstms, .objstm_objects = self.objstm_objects, .trailer = self.trailer, .base = self.base, .repaired = self.repaired, .crypt = self.crypt, .encrypt_dict = self.encrypt_dict };
+        const before = .{ .color_spaces = self.color_spaces, .output_cmyk = self.output_cmyk, .functions = self.functions, .fonts = self.fonts, .xref = self.xref, .cache = self.cache, .objstms = self.objstms, .objstm_objects = self.objstm_objects, .trailer = self.trailer, .base = self.base, .repaired = self.repaired, .crypt = self.crypt, .encrypt_dict = self.encrypt_dict };
         const oom_before = self.oom_events;
         const outcome: Error!void = outcome: {
             self.rebuildTables() catch |err| break :outcome err;
@@ -939,6 +942,7 @@ pub const Document = struct {
         outcome catch |err| {
             self.noteError(err);
             self.color_spaces = before.color_spaces;
+            self.output_cmyk = before.output_cmyk;
             self.functions = before.functions;
             self.fonts = before.fonts;
             self.xref = before.xref;

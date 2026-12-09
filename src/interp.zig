@@ -56,6 +56,9 @@ pub const Options = struct {
     /// to get only the text runs, which is several times faster and needs far
     /// less memory (text extraction, search).
     graphics: bool = true,
+    /// Show `DeviceCMYK` with the CMYK profile of the document's output intent
+    /// (14.11.5), where no `DefaultCMYK` says otherwise (decision 0022).
+    output_intent: bool = true,
 };
 
 pub const Error = Allocator.Error || doc_mod.Error || error{LimitExceeded};
@@ -379,6 +382,8 @@ const Run = struct {
     /// CTM at the start of the current content stream: patterns are relative to it.
     base_ctm: Matrix = .identity,
     resources: Dict = .{},
+    /// The default colour spaces of `resources`, once asked for.
+    defaults: ?color.Defaults = null,
     /// `q` levels below this belong to the callers of the current content
     /// stream, which its `Q` operators must not pop.
     floor: usize = 0,
@@ -461,6 +466,8 @@ const Run = struct {
 
     fn interpret(self: *Run, data: []const u8, resources: Dict, base: Matrix) Error!void {
         const saved_res = self.resources;
+        const saved_defaults = self.defaults;
+        self.defaults = null;
         const saved_base = self.base_ctm;
         const saved_depth = self.stack.items.len;
         const saved_floor = self.floor;
@@ -482,6 +489,7 @@ const Run = struct {
         self.base_ctm = base;
         defer {
             self.resources = saved_res;
+            self.defaults = saved_defaults;
             self.base_ctm = saved_base;
         }
         if (data.len > self.r.options.max_content_bytes -| self.content_bytes) return error.LimitExceeded;
@@ -807,8 +815,15 @@ const Run = struct {
 
     // ---- colour ---------------------------------------------------------------------------
 
-    /// A colour space of the file, for the intent in force.
-    fn useSpace(self: *Run, space: color.Space) color.Space {
+    /// A colour space of the file as selected: with the default spaces in the
+    /// place of device ones, and for the intent in force.
+    fn useSpace(self: *Run, named: color.Space) Error!color.Space {
+        if (self.defaults == null) {
+            var found = try color.Defaults.read(self.doc(), self.resources);
+            if (found.cmyk == null and self.r.options.output_intent) found.cmyk = try color.outputIntent(self.doc());
+            self.defaults = found;
+        }
+        const space = try self.defaults.?.apply(self.a, named);
         if (space.lacksProfile()) self.r.omissions.color_profile = true;
         return space.withIntent(self.gs.intent);
     }
@@ -825,20 +840,23 @@ const Run = struct {
 
     fn setDevice(self: *Run, space: color.Space, op: content.Op, is_fill: bool) Error!void {
         const cs: *ColorState = if (is_fill) &self.gs.fill else &self.gs.stroke;
-        cs.space = space;
+        cs.space = try self.useSpace(space);
         const n = space.components();
         cs.comps = @splat(0);
         for (0..n) |i| cs.comps[i] = num(op, i);
-        cs.paint = .{ .color = space.toRgb(cs.comps[0..n]) };
+        cs.paint = .{ .color = cs.space.toRgb(cs.comps[0..n]) };
     }
 
     fn setSpace(self: *Run, op: content.Op, is_fill: bool) Error!void {
         if (op.operands.len == 0) return;
         const cs: *ColorState = if (is_fill) &self.gs.fill else &self.gs.stroke;
-        cs.space = self.useSpace(try color.parse(self.doc(), op.operands[0], self.resources, 0));
+        const named = try color.parse(self.doc(), op.operands[0], self.resources, 0);
+        cs.space = try self.useSpace(named);
         cs.comps = @splat(0);
         const n = cs.space.components();
-        cs.space.initial(cs.comps[0..n]);
+        // The initial colour is that of the space named: a default space gets
+        // its values unchanged.
+        named.initial(cs.comps[0..n]);
         cs.paint = if (cs.space == .pattern or cs.space.isInvisible()) .none else .{ .color = cs.space.toRgb(cs.comps[0..n]) };
     }
 
@@ -984,7 +1002,7 @@ const Run = struct {
         const doc_ = self.doc();
         const bc = doc_.getArray(md, "BC") orelse return .black;
         const group = doc_.getDict(group_form, "Group") orelse return .black;
-        const space = self.useSpace(try color.parseOwned(doc_, group.get("CS") orelse return .black, self.resources, 0));
+        const space = try self.useSpace(try color.parseOwned(doc_, group.get("CS") orelse return .black, self.resources, 0));
         var comps: [function.max_outputs]f64 = @splat(0);
         const n = @min(bc.len, comps.len);
         for (bc[0..n], 0..) |x, i| comps[i] = doc_.resolve(x).asNum() orelse 0;
@@ -1071,7 +1089,7 @@ const Run = struct {
         const sd = obj.asDict() orelse return null;
         const st = doc_.getInt(sd, "ShadingType") orelse return null;
         if (st < 1 or st > 7) return null;
-        const space = self.useSpace(try color.parseOwned(doc_, sd.get("ColorSpace") orelse return null, self.resources, 0));
+        const space = try self.useSpace(try color.parseOwned(doc_, sd.get("ColorSpace") orelse return null, self.resources, 0));
         if (space.isInvisible()) return null;
         // One function with n outputs, or an array of n one-output functions.
         const fobj = doc_.get(sd, "Function");
@@ -1413,7 +1431,7 @@ const Run = struct {
         if (!is_mask and space.isInvisible()) return;
         // An image that sets its own colours has no place in a glyph or cell that takes the current one.
         if (self.colors_locked and !is_mask) return;
-        space = self.useSpace(space);
+        space = try self.useSpace(space);
         // An image may name an intent of its own (table 89).
         if (doc_.getName(st.dict, "Intent")) |name| space = space.withIntent(.fromName(name));
         self.noteImage(st, space);

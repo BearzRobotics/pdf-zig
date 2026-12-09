@@ -96,3 +96,22 @@ two profiles against Poppler (`rendercheck.py`) is alike, with a mean difference
 these spaces is drawn, and each of the 31 safeguards of `test/tools/mutants-icc.py` removed in turn:
 30 are caught (one by a test that no longer ends), and one cannot show on a 64-bit build (the length
 check of a `curv` curve, which guards an overflow of 32 bits).
+
+### Step B: default colour spaces and output intents (2026-12-08)
+
+`color.Defaults`, `color.outputIntent`, `interp.Options.output_intent`. As proposed:
+
+- The default spaces are applied after a space is parsed, when it is selected, so the document's
+  cache of spaces does not depend on which resources are current.
+- The initial colour is that of the device space named (black for `DeviceCMYK`), passed on unchanged.
+- Of the output intents (at most 16 are looked at) the first with a CMYK profile that can be read is
+  used. Intents of single pages (PDF 2.0) are not read.
+- Not covered: the graphics state's initial black, which is never selected from resources, stays
+  `DeviceGray`; a default ICC space with a `Range` other than 0 to 1 reads `Indexed` tables and image
+  samples over that range.
+
+**Against Poppler 26.01:** a page under a `DefaultCMYK` profile is alike. Poppler does not use the
+output intent's profile for the same patches, even with a display profile given; pdf-zig's colours
+there are those both give for the same profile as an `ICCBased` space.
+
+The 11 safeguards of this step in `mutants-icc.py` are each caught when removed.
