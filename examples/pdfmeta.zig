@@ -66,6 +66,17 @@ pub fn main(init: std.process.Init) !u8 {
             for (@field(x, field)) |value| try w.print("xmp-{s}: {s}\n", .{ field, value });
         }
     }
+    {
+        const list = try pdf.pages.PageList.build(&doc);
+        const v = try pdf.viewer.read(arena.allocator(), &doc, list);
+        try w.print("page-layout: {t}\npage-mode: {t}\ndirection: {t}\n", .{ v.page_layout, v.page_mode, v.direction });
+        if (v.open) |o| switch (o) {
+            .page => |d| try w.print("open: page {d}\n", .{d.page + 1}),
+            .uri => try w.print("open: a URI\n", .{}),
+            .named => |n| try w.print("open: named {s}\n", .{n}),
+            .unsupported => |n| try w.print("open: {s}\n", .{n}),
+        };
+    }
     const labels = try pdf.labels.read(arena.allocator(), &doc);
     const own = labels.ranges.len > 1 or !std.meta.eql(labels.ranges[0], pdf.labels.default_range);
     if (own) try w.print("page-labels: {d} ranges\n", .{labels.ranges.len});

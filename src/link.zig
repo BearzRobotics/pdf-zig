@@ -84,6 +84,11 @@ fn targetOf(a: Allocator, doc: *Document, page_list: pages.PageList, d: Dict, wo
     // `/Dest` takes the place of an action (table 173).
     if (d.has("Dest")) return .{ .unsupported = "GoTo" };
     const action = doc.getDict(d, "A") orelse return .{ .unsupported = "" };
+    return actionTarget(a, doc, action, work);
+}
+
+/// Where an action that is not a GoTo to a place in this file leads.
+pub fn actionTarget(a: Allocator, doc: *Document, action: Dict, work: *outline.Work) Allocator.Error!Target {
     const kind = doc.getName(action, "S") orelse return .{ .unsupported = "" };
     if (std.mem.eql(u8, kind, "URI")) {
         const v = doc.get(action, "URI") orelse return .{ .unsupported = "URI" };
@@ -97,6 +102,32 @@ fn targetOf(a: Allocator, doc: *Document, page_list: pages.PageList, d: Dict, wo
         return .{ .named = named };
     }
     return .{ .unsupported = try copy(a, kind, work) orelse "" };
+}
+
+/// What the catalog's `/OpenAction` (or any destination-or-action object)
+/// leads to: a destination is a place, an action as `list` gives it. Nothing
+/// is run.
+pub fn objectTarget(a: Allocator, doc: *Document, page_list: pages.PageList, obj: object.Object, work: *outline.Work) Allocator.Error!Target {
+    const o = doc.resolve(obj);
+    switch (o) {
+        .array, .name, .string => {
+            const dest = outline.resolveDest(doc, page_list, o, 0, work) orelse return .{ .unsupported = "GoTo" };
+            return .{ .page = dest };
+        },
+        .dict => |d| {
+            const kind = doc.getName(d, "S") orelse {
+                // A destination dictionary: `/D` holds the array.
+                if (d.get("D")) |_| if (outline.resolveDest(doc, page_list, o, 0, work)) |dest| return .{ .page = dest };
+                return .{ .unsupported = "" };
+            };
+            if (std.mem.eql(u8, kind, "GoTo")) {
+                const dest = outline.resolveDest(doc, page_list, d.get("D") orelse return .{ .unsupported = "GoTo" }, 0, work) orelse return .{ .unsupported = "GoTo" };
+                return .{ .page = dest };
+            }
+            return actionTarget(a, doc, d, work);
+        },
+        else => return .{ .unsupported = "" },
+    }
 }
 
 fn printable(s: []const u8) bool {

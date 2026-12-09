@@ -7,6 +7,10 @@
 - **XMP metadata is read:** `xmp.read` gives the catalog's packet and its common properties (title,
   description, creators, subjects, languages, creator tool, producer, keywords, dates, the PDF/A
   claim). `pdfmeta` prints them.
+- **Viewer requests are read:** `viewer.read` gives the page layout and mode, the viewer preferences
+  (window flags, reading direction, print scaling, duplex, copies, page ranges) and the opening
+  action as a place or the kind of action. Nothing is run. `link.objectTarget` and
+  `link.actionTarget` are public for it.
 
 ### Replacement text (decision 0023)
 

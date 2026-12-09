@@ -82,3 +82,9 @@ reads them; real files for counts only.
 `src/xmp.zig` and `src/xmp_tests.zig` as designed. Limits: depth 64, 200 000 elements, 64 attributes per element, 256 declarations, 256 list items, 64 KiB per value, 256 KiB of values in all, 1 MiB of packet. A `<!DOCTYPE` ends the reading, so no entity is ever defined by the file. UTF-16 packets give only `raw`.
 
 Checks: 781+ tests (hostile packets, truncation, fuzz, every allocation failing); 34 of the 400 system PDFs carry a packet, and `pdfmeta` agrees with an independent reading (Python's ElementTree over the packet from `pdfinfo -meta`) on all 34. The safeguard check (`test/tools/mutants-xmp.py`, 13 mutants) catches every one that can be seen. Two cannot be seen and are not claimed: the per-value cut in `characters` (`clean` cuts at the same size, so only memory use differs) and the declaration cap (only time differs).
+
+### Step B: viewer requests
+
+`src/viewer.zig` and `src/viewer_tests.zig` as designed, with these differences: `open` is a `link.Target` (a place, a URI, a named action, or the kind of action) rather than a new type, and a destination does not carry its zoom kind (`outline.Destination` has `x` and `y` only). `NumCopies` is kept when 1 to 5; `PrintPageRange` pairs outside the document are dropped, and at most 64 are read. `/FullScreen` and `/UseAttachments` are modes of `/PageMode` only, so `NonFullScreenPageMode` gives `use_none` for them.
+
+The viewer test file covers defaults, every preference, values the standard does not name, each kind of opening action, a loop of destination dictionaries and every allocation failing. 400 system PDFs read without a problem: 398 ask for a single page, 240 for the outline, 233 open at page 1.

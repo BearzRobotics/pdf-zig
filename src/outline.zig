@@ -184,7 +184,7 @@ pub fn destinationWithin(doc: *Document, list: pages.PageList, d: Dict, work: *W
     return resolveDest(doc, list, action.get("D") orelse return null, 0, work);
 }
 
-fn resolveDest(doc: *Document, list: pages.PageList, dest: Object, depth: usize, work: *Work) ?Destination {
+pub fn resolveDest(doc: *Document, list: pages.PageList, dest: Object, depth: usize, work: *Work) ?Destination {
     return fromArray(doc, list, destinationArray(doc, dest, depth, work) orelse return null, work);
 }
 

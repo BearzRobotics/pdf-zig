@@ -33,6 +33,7 @@ pub const write = @import("write.zig");
 pub const annot = @import("annot.zig");
 pub const outline = @import("outline.zig");
 pub const link = @import("link.zig");
+pub const viewer = @import("viewer.zig");
 pub const flatten = @import("flatten.zig");
 pub const appearance = @import("appearance.zig");
 pub const compose = @import("compose.zig");
@@ -83,6 +84,7 @@ test {
     _ = @import("annot.zig");
     _ = @import("outline.zig");
     _ = @import("link.zig");
+    _ = @import("viewer_tests.zig");
     _ = @import("flatten.zig");
     _ = @import("flatten_tests.zig");
     _ = @import("flatten_text_tests.zig");
