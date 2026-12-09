@@ -1,0 +1,102 @@
+# 0025: Editing and security
+
+Status: **accepted** by the maintainer, 2026-12-09 (steps A to E as designed; F left to the viewer; G built in the openssl module only). Section 4 of "Left to do" (`docs/ROADMAP.md`). A release follows this section.
+
+## Problem
+
+Edits stop where the file is encrypted or damaged, and some edits a viewer needs are missing:
+
+- bookmarks can be added at the top level and removed, but not renamed, moved or added under a parent;
+- annotations: text markup, notes, ink and free text can be made; shapes, lines, stamps and links
+  cannot, an existing annotation's colour, place and size cannot be changed, and removing one leaves
+  its replies behind;
+- references are resolved by object number alone; the generation is never compared;
+- an encrypted file cannot be edited (`error.Encrypted`) and no encrypted file can be written;
+  a document cannot be given an owner password; the embedded-file crypt filter (`/EFF`) is read
+  but not written;
+- a password that needs full Unicode normalisation (NFKC) is tried after SASLprep's character
+  mapping only; the public-key security handler is refused.
+
+## Proposal
+
+One commit per step, each with tests and a safeguard check, docs and viewer notes.
+
+### A. Bookmarks (`outline.zig`)
+
+- `outline.rename(upd, num, title)`; `outline.move(upd, num, parent, before)` where `parent` is an
+  item's object number or null for the top level, and `before` the sibling to go in front of
+  (null for the end); `outline.addUnder(upd, parent, page_num, title, top)`. All find items by
+  walking, as `add` does, and keep `/Parent`, `/Prev`, `/Next`, `/First`, `/Last` and `/Count`
+  right. A move into the item's own subtree is refused (`error.WouldLoop`).
+
+### B. Annotations (`annot.zig`)
+
+- New: `addShape` (square, circle: interior and border colour, width), `addLine` (two points, end
+  styles), `addStamp` (a rectangle and a standard name such as `Approved`, `Draft`, drawn as a text
+  appearance), `addLink` (a rectangle and a destination, or a URI). Each has an appearance stream,
+  as the existing ones do.
+- Changing: `setColor`, `setRect` (the appearance is made again for the new size), `setBorder`.
+- `remove` takes the replies with it (`/IRT` chains; a reply's popup too), bounded and loop-safe.
+
+### C. Generation numbers
+
+Resolve a reference only when the generation in it is the one of the entry (a freed or reused
+number gives null, as the standard says). Measure first on the maintainer's collection (counts
+only): how many files have references whose generation differs from the table's. If damaged files
+would then show less than today, treat a mismatch as a match when the file was repaired. Decide
+on the numbers.
+
+### D. Editing encrypted files
+
+`Update.init` accepts an encrypted source whose key was found (the password was right). Objects
+are held in plain form while editing and encrypted as they are written, with the file's own
+method and key (RC4, AES-128 or AES-256), using each object's number and generation (strings
+in objects and in streams' dictionaries, and stream data). The encryption dictionary and `/ID`
+are carried to the new trailer; the update does not change the key. A file whose method cannot be
+written is still refused.
+
+### E. Writing encrypted files
+
+- `write.Encryption { user_password, owner_password, permissions, method }` for a new document
+  (`compose`) and for a whole-file rewrite of an existing one: **AES-256 (V5, R6)** only, as
+  the standard now requires; the file key comes from the system's random source; `/U`, `/UE`,
+  `/O`, `/OE`, `/Perms` and `/EncryptMetadata`. Older methods are not offered for writing.
+- **Owner password** and permissions: an owner password different from the user's, the permission
+  bits, and the `/EFF` crypt filter for embedded files (`/EFF /StdCF` writes attachments with the
+  stream filter of their own).
+- Tests: files written are read back by pdf-zig, qpdf and Poppler (`pdfinfo`, `pdftotext`);
+  `qpdf --check` and `--show-encryption` where it is installed.
+
+### F. Password normalisation (NFKC)
+
+The viewer normalises. Doing it here needs about 77 KB of Unicode tables unpacked, for a case that
+only matters when a password uses characters that decompose (compatibility forms such as the
+ligature "fi" or full-width letters). See the question.
+
+### G. Certificate (public-key) encryption
+
+Read only: a document encrypted with `/Filter /Adobe.PubSec` opens when the caller gives a
+certificate and private key (PEM or PKCS#8 and X.509). Built into `pdf_openssl` only (CMS
+`EnvelopedData` is parsed and decrypted by OpenSSL 3.5); the core library stays free of it.
+`Options.certificate` names them; without the openssl module the error stays
+`UnsupportedEncryption`. Writing public-key files is not proposed.
+
+## Testing
+
+Round trips through pdf-zig and, where installed, qpdf and Poppler; hostile input for every
+walk (loops in `/Next`, `/IRT`, and deep outlines); every allocation failing; safeguards removed in
+turn for each step.
+
+## Alternatives
+
+| Option | For | Against |
+|---|---|---|
+| **AES-256 only for writing** (proposed) | the standard's current method; small | files for readers older than 2011 cannot be made |
+| RC4 and AES-128 as well | works with old readers | weak or superseded methods; more code and more to get wrong |
+| Rewrite encrypted files whole instead of appending | one key choice | loses the undo-by-truncation of every other edit |
+| Normalise (NFKC) in the library | a password with compatibility forms opens | 77 KB of tables for a rare case the viewer can handle |
+
+## Decisions
+
+- F: the viewer normalises passwords (NFKC); the library keeps SASLprep's character mapping. `HANDOFF-viewer.md` says so.
+- G: read-only certificate encryption, in `pdf_openssl` only.
