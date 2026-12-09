@@ -153,9 +153,26 @@ pub const Paint = union(enum) {
 
 pub const Clip = struct { path: Path, rule: FillRule, ctm: Matrix };
 
-pub const Fill = struct { path: Path, rule: FillRule, paint: Paint, alpha: f64, ctm: Matrix, blend: []const u8 };
+/// Painting that asks to leave other inks as they are (8.6.7). The command's
+/// colour does not show this: a viewer that shows overprinting, as a print
+/// preview does, works from `inks`, and any other may ignore it.
+pub const Overprint = struct {
+    /// Overprint mode 1: an ink of 0 in `inks` leaves what is below. Only for a
+    /// `DeviceCMYK` colour.
+    nonzero: bool = false,
+    /// Cyan, magenta, yellow and black of the colour, where the file gives it
+    /// in them (`DeviceCMYK`, or a spot colour with that alternate); else null.
+    inks: ?[4]f32 = null,
+};
 
-pub const Stroke = struct { path: Path, style: StrokeStyle, paint: Paint, alpha: f64, ctm: Matrix, blend: []const u8 };
+/// Transfer functions (10.4) at `i / 255`, for red, green and blue: what a
+/// device would do to the colour, once composited. The command's colour does
+/// not have them applied.
+pub const Transfer = [3][256]f32;
+
+pub const Fill = struct { path: Path, rule: FillRule, paint: Paint, alpha: f64, ctm: Matrix, blend: []const u8, overprint: ?Overprint = null, transfer: ?*const Transfer = null };
+
+pub const Stroke = struct { path: Path, style: StrokeStyle, paint: Paint, alpha: f64, ctm: Matrix, blend: []const u8, overprint: ?Overprint = null, transfer: ?*const Transfer = null };
 
 /// One shown character.
 pub const Glyph = struct {
@@ -208,6 +225,10 @@ pub const Text = struct {
     glyphs: []const Glyph,
     /// The blend mode name (`/BM`), `Normal` unless the page sets another.
     blend: []const u8 = "Normal",
+    /// For the filled and for the stroked part.
+    overprint: ?Overprint = null,
+    stroke_overprint: ?Overprint = null,
+    transfer: ?*const Transfer = null,
 };
 
 /// An image to draw into the unit square of `ctm` (8.9.4).
@@ -227,6 +248,9 @@ pub const Image = struct {
     blend: []const u8,
     /// An image XObject's object number (0 for inline images).
     num: u32,
+    /// `inks` only for a stencil mask, which paints `fill`.
+    overprint: ?Overprint = null,
+    transfer: ?*const Transfer = null,
 };
 
 pub const ShadingFill = struct {
@@ -235,6 +259,8 @@ pub const ShadingFill = struct {
     alpha: f64,
     /// The blend mode name (`/BM`), `Normal` unless the page sets another.
     blend: []const u8 = "Normal",
+    overprint: ?Overprint = null,
+    transfer: ?*const Transfer = null,
 };
 
 /// What a soft mask takes its values from (11.5).
@@ -314,7 +340,8 @@ pub const Omissions = packed struct(u16) {
     /// **No longer set,** and kept so that code naming it still builds:
     /// groups are `begin_group` and `end_group`.
     group: bool = false,
-    /// Overprinting was asked for.
+    /// Overprinting was asked for: the commands say so (`Overprint`), their
+    /// colours do not show it.
     overprint: bool = false,
     /// A colour profile that could not be used: its `Alternate` or the device
     /// space stands in.

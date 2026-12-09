@@ -715,3 +715,101 @@ test "DeviceCMYK shows with the output intent's profile" {
     const own = try it.pageIn(a, intents, content, "/ColorSpace << /DefaultCMYK [/DeviceN [/a /b /c /d] /DeviceGray 7 0 R] >>", &.{ cmyk, gray, try stream(a, "/FunctionType 4 /Domain [0 1 0 1 0 1 0 1] /Range [0 1]", "{ pop pop pop pop 0.25 }") }, "");
     try expectGrays(try painted(a, own, .{}), &.{ 0.25, 0.25 });
 }
+
+test "overprinting is passed on with the inks" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const spot = "[/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0.5 0] /N 1 >>]";
+    const resources = "/ExtGState << /On << /op true /OPM 1 >> /Stroke << /OP true /op false >> /Both << /OP true >> /Off << /OP false >> >> " ++
+        "/ColorSpace << /S " ++ spot ++ " /I [/Indexed /DeviceCMYK 1 <00000000 FF000080>] /J [/Indexed /DeviceGray 1 <00 80>] " ++
+        "/T [/Separation /Other /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 >>] /DefaultCMYK [/DeviceN [/a /b /c /d] /DeviceGray 5 0 R] >>";
+    const function = try stream(a, "/FunctionType 4 /Domain [0 1 0 1 0 1 0 1] /Range [0 1]", "{ pop pop pop pop 0.25 }");
+    const content = "0 0 1 1 re f " ++ // 0: off
+        "/On gs 0.5 0 0 1 k 0 0 1 1 re f " ++ // 1: DeviceCMYK, though a default stands in
+        "/S cs 0.5 scn 0 0 1 1 re f " ++ // 2: a spot colour
+        "/I cs 1 sc 0 0 1 1 re f " ++ // 3: indexed
+        "0.5 g 0 0 1 1 re f " ++ // 4: no inks
+        "0 0 m 1 1 l S " ++ // 5: `op` alone leaves stroking
+        "/Off gs /Stroke gs 0 0 1 0 K 0 0 1 1 re B " ++ // 6, 7
+        "/Off gs /Both gs 0 0 1 1 re B " ++ // 8, 9
+        "/J cs 1 sc 0 0 1 1 re f /T cs 0.5 scn 0 0 1 1 re f " ++ // 10, 11: no inks
+        "2 -1 0 0 k 0 0 1 1 re f"; // 12: kept in 0..1
+    const r = try it.render(try it.page(a, content, resources, &.{function}, ""));
+    defer it.done(r);
+    var got: std.ArrayList(?display.Overprint) = .empty;
+    for (r.list.commands) |c| switch (c) {
+        .fill => |f| try got.append(a, f.overprint),
+        .stroke => |s| try got.append(a, s.overprint),
+        else => {},
+    };
+    try testing.expect(r.list.omissions.overprint);
+    const want = [_]?display.Overprint{
+        null,
+        .{ .nonzero = true, .inks = .{ 0.5, 0, 0, 1 } },
+        .{ .inks = .{ 0, 0.5, 0.25, 0 } },
+        .{ .inks = .{ 1, 0, 0, 128.0 / 255.0 } },
+        .{},
+        null,
+        null,
+        .{ .nonzero = true, .inks = .{ 0, 0, 1, 0 } },
+    };
+    try testing.expectEqual(@as(usize, 13), got.items.len);
+    try testing.expectEqualDeep(@as(?display.Overprint, .{}), got.items[10]);
+    try testing.expectEqualDeep(@as(?display.Overprint, .{}), got.items[11]);
+    try testing.expectEqual([4]f32{ 1, 0, 0, 0 }, got.items[12].?.inks.?);
+    for (want, got.items[0..want.len]) |w, g| try testing.expectEqualDeep(w, g);
+    try testing.expect(got.items[8] != null and got.items[9] != null);
+}
+
+test "images, shadings and text carry overprinting and transfer functions" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const invert = "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>";
+    const resources = "/Font << /F 5 0 R >> /XObject << /I 6 0 R /M 7 0 R >> /Shading << /H << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 1] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >> " ++
+        "/ExtGState << /G << /op true /OP false /OPM 1 /TR " ++ invert ++ " >> /R << /TR " ++ invert ++ " /TR2 [" ++ invert ++ " /Identity /Identity /Identity] >> " ++
+        "/D << /TR2 /Default >> /N << /TR /Identity >> /Short << /TR [" ++ invert ++ " " ++ invert ++ "] >> " ++
+        "/Over << /TR << /FunctionType 2 /Domain [0 1] /C0 [-1] /C1 [3] /N 1 >> >> >>";
+    const image = try stream(a, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", "\x80");
+    const mask = try stream(a, "/Type /XObject /Subtype /Image /Width 8 /Height 1 /ImageMask true", "\x0f");
+    const content = "/G gs 0 0 0 1 k BT /F 10 Tf (a) Tj ET /I Do /M Do /H sh " ++
+        "/R gs 0 0 1 1 re f /D gs 0 0 1 1 re f /G gs /N gs 0 0 1 1 re f /G gs /Short gs 0 0 1 1 re f /Over gs 0 0 1 1 re f";
+    const r = try it.render(try it.page(a, content, resources, &.{ "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>", image, mask }, ""));
+    defer it.done(r);
+    var filled: usize = 0;
+    var images: usize = 0;
+    const black: display.Overprint = .{ .nonzero = true, .inks = .{ 0, 0, 0, 1 } };
+    for (r.list.commands) |c| switch (c) {
+        .text => |t| {
+            try testing.expectEqualDeep(@as(?display.Overprint, black), t.overprint);
+            try testing.expectEqual(null, t.stroke_overprint);
+            try testing.expectEqual(@as(f32, 1), t.transfer.?[2][0]);
+            try testing.expectEqual(@as(f32, 0), t.transfer.?[0][255]);
+        },
+        .image => |i| {
+            // The samples are not the current colour; a stencil paints it.
+            try testing.expectEqualDeep(@as(?display.Overprint, if (i.is_mask) black else .{}), i.overprint);
+            try testing.expect(i.transfer != null);
+            images += 1;
+        },
+        .shading => |s| {
+            try testing.expectEqualDeep(@as(?display.Overprint, .{}), s.overprint);
+            try testing.expect(s.transfer != null);
+        },
+        .fill => |f| {
+            defer filled += 1;
+            if (filled == 0) {
+                // `TR2` before `TR`: red turned over, the others unchanged.
+                try testing.expectEqual(@as(f32, 1), f.transfer.?[0][0]);
+                try testing.expectEqual(@as(f32, 0), f.transfer.?[1][0]);
+            } else if (filled == 4) {
+                try testing.expectEqual(@as(f32, 0), f.transfer.?[0][0]);
+                try testing.expectEqual(@as(f32, 1), f.transfer.?[0][255]);
+            } else try testing.expectEqual(null, f.transfer);
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 5), filled);
+    try testing.expectEqual(@as(usize, 2), images);
+}

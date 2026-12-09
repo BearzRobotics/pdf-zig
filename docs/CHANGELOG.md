@@ -12,6 +12,8 @@
 - **Default colour spaces** (`DefaultGray`, `DefaultRGB`, `DefaultCMYK`) take the place of device
   spaces, and the CMYK profile of a document's **output intent** is used for `DeviceCMYK` otherwise;
   the new `interp.Options.output_intent` turns that off.
+- **Overprinting and transfer functions are passed on:** painting commands have new fields
+  `overprint` (and `Text.stroke_overprint`) and `transfer`. Colours are not changed by them.
 - `omissions.color_profile` is new.
 
 ## 0.12.0 (2026-12-08)

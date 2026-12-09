@@ -11,14 +11,10 @@ In this order, the maintainer's standing order. **Design first** where an item c
 list or is large. Sizes are relative and are guesses until a design is written: **S** like link
 targets, **M** like forms and bookmarks in new documents, **L** like all of page operations.
 
-### 1. Colour (the rest of "Pages look right", put off by 0021)
+### 1. Colour: done, not yet released
 
-| Item | Size | Viewer work |
-|---|---|---|
-| Hand ICC profiles to the viewer; read default colour spaces and output intents | M | **yes** to use a profile |
-| Overprint and transfer settings: pass them on | S | optional |
-
-Design: `docs/decisions/0022-colour.md` (accepted): pdf-zig converts profiles to sRGB itself.
+Decision 0022: calibrated and ICC colour converted to sRGB with black point compensation, default
+colour spaces, output intents, and overprint and transfer settings passed on.
 
 ### 2. Other text
 
@@ -66,7 +62,7 @@ The question for each is whether pdf-zig does it, or reads and hands it to the v
 | Playing media: sound, movies, screen, 3D and rich media | pdf-zig lists them and hands out the embedded stream and its type and options; the viewer plays them (the maintainer: ffmpeg and the like) |
 | XFA forms | A separate form technology, large; deprecated in PDF 2.0 (not checked) |
 | Decoding JPEG and JPX | Today the viewer's codec does it. JPEG is the smaller task; JPX is large, like JBIG2 was. "Can we roll it ourselves?" first |
-| A colour management engine | A large task; the viewer can use a library for the profiles it is handed meanwhile |
+| Colour management beyond the screen | Conversion to sRGB is done (0022). What is left: other output profiles, such as the screen's own or a printer's, and showing overprint |
 | Redaction | Needs its own proposal: removing content safely means rewriting content streams and pruning resources, and a half-done version is worse than none |
 | Document structure extras | Page transitions, thumbnails, article threads, portfolios, document parts, associated files |
 | Print production | Trapping, OPI, printer's marks, PDF/X |

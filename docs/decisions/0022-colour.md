@@ -115,3 +115,21 @@ output intent's profile for the same patches, even with a display profile given;
 there are those both give for the same profile as an `ICCBased` space.
 
 The 11 safeguards of this step in `mutants-icc.py` are each caught when removed.
+
+### Step C: overprint and transfer functions, passed on (2026-12-08)
+
+`display.Overprint`, `display.Transfer`, new defaulted fields on the painting commands. As proposed:
+
+- `inks` are given for `DeviceCMYK` and for `Indexed`, `Separation` and `DeviceN` spaces over it
+  (through their tint function), also where a default space shows the colour. Mode 1 is reported
+  only for `DeviceCMYK`; images and shadings carry neither inks nor mode (8.6.7).
+- `TR2` comes before `TR`; of an array of four the first three are used. `Identity`, `Default` and
+  a function that cannot be read give none. At most 256 graphics state dictionaries of a page have
+  theirs read.
+- Black generation, undercolour removal and halftones are not read: they matter only to a printer.
+- `omissions.overprint` is still set, since the colours do not show it.
+
+The 10 safeguards of this step in `mutants-icc.py` are each caught when removed.
+
+**The whole of 0022:** 400 PDFs of the development machine render with no crash or failed page (ReleaseSafe).
+Not done: a run over the maintainer's collection, other build modes, musl (these come with the release).

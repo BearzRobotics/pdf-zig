@@ -47,4 +47,15 @@ M = [
  ("intent option", P, [("if (found.cmyk == null and self.r.options.output_intent)", "if (found.cmyk == null)")]),
  ("default before intent", P, [("if (found.cmyk == null and self.r.options.output_intent)", "if (self.r.options.output_intent)")]),
  ("intent is cmyk", C, [("if (profile.data != .cmyk) continue;", "")]),
+ # Step C: overprinting and transfer functions.
+ ("overprint only when on", P, [("if (!cs.overprint) return null;", "")]),
+ ("nonzero only cmyk", P, [(".nonzero = self.gs.nonzero_overprint and cs.named == .cmyk,", ".nonzero = self.gs.nonzero_overprint,")]),
+ ("image has no inks", P, [("else if (x.is_mask) self.overprintOf(gs.fill) else .{};", "else self.overprintOf(gs.fill);")]),
+ ("inks of cmyk alternate", P, [("if (t.alt.* != .cmyk) return null;", "")]),
+ ("inks of cmyk base", P, [("if (x.base.* != .cmyk) return null;", "")]),
+ ("inks clamped", P, [("o.* = if (v > 0) @floatCast(@min(v, 1)) else 0;\n    return inks;", "o.* = @floatCast(v);\n    return inks;")]),
+ ("TR2 first", P, [("d.get(\"TR2\") orelse d.get(\"TR\")", "d.get(\"TR\") orelse d.get(\"TR2\")")]),
+ ("identity is no transfer", P, [("if (changes) {", "if (changes or table[0][0] == 0) {")]),
+ ("short transfer array", P, [("if (arr.len < 3) return null;\n            parts", "if (arr.len < 2) return null;\n            parts")]),
+ ("transfer clamped", P, [("v.* = if (out[0] > 0) @floatCast(@min(out[0], 1)) else 0;", "v.* = @floatCast(out[0]);")]),
 ]

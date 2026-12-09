@@ -79,6 +79,9 @@ pub const Renderer = struct {
 
     /// What the current page's display list and pattern cells hold so far.
     produced: struct { commands: usize = 0, glyphs: usize = 0, segments: usize = 0 } = .{},
+    /// Transfer functions of the current page by the dictionary that sets
+    /// them, so that a repeated `gs` does not sample them again.
+    transfers: std.AutoHashMapUnmanaged(usize, ?*const display.Transfer) = .empty,
     /// Soft masks of the current page, so that a `gs` that is repeated does
     /// not run the mask's group again.
     masks: std.ArrayList(CachedMask) = .empty,
@@ -93,6 +96,9 @@ pub const Renderer = struct {
     /// may take from where it is set, and the matrix there.
     const CachedMask = struct { dict: usize, resources: usize, matrix: Matrix, mask: *const display.SoftMask };
     const max_cached_masks = 256;
+    /// Most graphics state dictionaries of a page whose transfer functions are
+    /// read.
+    const max_transfers = 256;
 
     pub fn init(doc: *Document, options: Options) Renderer {
         return .{ .doc = doc, .options = options };
@@ -117,11 +123,13 @@ pub const Renderer = struct {
         if (self.scratch == null) self.scratch = std.heap.ArenaAllocator.init(self.doc.arena.child_allocator);
         self.decoded = .empty;
         self.masks = .empty;
+        self.transfers = .empty;
         self.produced = .{};
         self.omissions = .{};
         self.mesh_budget = .{ .triangles = self.options.max_triangles, .work = self.options.max_triangles *| 5 };
         defer {
             self.decoded = .empty;
+            self.transfers = .empty;
             self.masks = .empty;
             _ = self.scratch.?.reset(.{ .retain_with_limit = 4 << 20 });
         }
@@ -256,8 +264,36 @@ pub fn baseMatrix(p: pages.Page) Matrix {
 
 const Paint = display.Paint;
 
+/// The four inks a colour names, if it is given in them.
+fn inksOf(space: color.Space, comps: []const f64) ?[4]f32 {
+    var out: [4]f64 = @splat(0);
+    switch (space) {
+        .cmyk => for (&out, 0..) |*x, i| {
+            x.* = if (i < comps.len) comps[i] else 0;
+        },
+        .tint => |t| {
+            if (t.alt.* != .cmyk) return null;
+            const f = t.func orelse return null;
+            f.eval(comps, &out);
+        },
+        .indexed => |x| {
+            if (x.base.* != .cmyk) return null;
+            const v = if (comps.len > 0 and comps[0] > 0) comps[0] else 0;
+            const at = 4 * @as(usize, @intFromFloat(@min(v, @as(f64, @floatFromInt(x.hival)))));
+            for (&out, 0..) |*o, k| o.* = if (at + k < x.lookup.len) @as(f64, @floatFromInt(x.lookup[at + k])) / 255 else 0;
+        },
+        else => return null,
+    }
+    var inks: [4]f32 = undefined;
+    for (&inks, out) |*o, v| o.* = if (v > 0) @floatCast(@min(v, 1)) else 0;
+    return inks;
+}
+
 const ColorState = struct {
     space: color.Space = .gray,
+    /// The space as the file names it, before default spaces take its place.
+    named: color.Space = .gray,
+    overprint: bool = false,
     comps: [function.max_outputs]f64 = @splat(0),
     paint: Paint = .{ .color = color.Rgb.black },
 };
@@ -274,6 +310,9 @@ const GState = struct {
     intent: icc.Intent = .relative,
     /// The soft mask in force, which each object painted gets (11.6.4.3).
     soft_mask: ?*const display.SoftMask = null,
+    /// `OPM` 1 (8.6.7); whether to overprint is in `fill` and `stroke`.
+    nonzero_overprint: bool = false,
+    transfer: ?*const display.Transfer = null,
     // Text state (9.3).
     font: ?*const font_mod.Font = null,
     size: f64 = 0,
@@ -422,10 +461,12 @@ const Run = struct {
             .save, .restore, .clip, .clip_text => {},
             else => return,
         };
+        var marked = c;
+        self.markDevice(&marked);
         if (self.gs.soft_mask) |mask| {
             // The mask applies to each object on its own: a group of one,
             // which takes the object's blend mode.
-            var inner = c;
+            var inner = marked;
             const blend: ?[]const u8 = switch (inner) {
                 .fill => |*x| take(&x.blend),
                 .stroke => |*x| take(&x.blend),
@@ -441,7 +482,47 @@ const Run = struct {
                 return self.append(.end_group);
             }
         }
-        try self.append(c);
+        try self.append(marked);
+    }
+
+    /// Overprinting and transfer functions, on what is painted.
+    fn markDevice(self: *Run, c: *display.Command) void {
+        const gs = &self.gs;
+        switch (c.*) {
+            .fill => |*x| {
+                x.overprint = self.overprintOf(gs.fill);
+                x.transfer = gs.transfer;
+            },
+            .stroke => |*x| {
+                x.overprint = self.overprintOf(gs.stroke);
+                x.transfer = gs.transfer;
+            },
+            .text => |*x| {
+                x.overprint = self.overprintOf(gs.fill);
+                x.stroke_overprint = self.overprintOf(gs.stroke);
+                x.transfer = gs.transfer;
+            },
+            .image => |*x| {
+                // An image's samples are not "the current colour": no inks, and
+                // the mode does not apply.
+                x.overprint = if (!gs.fill.overprint) null else if (x.is_mask) self.overprintOf(gs.fill) else .{};
+                x.transfer = gs.transfer;
+            },
+            .shading => |*x| {
+                x.overprint = if (gs.fill.overprint) .{} else null;
+                x.transfer = gs.transfer;
+            },
+            else => {},
+        }
+    }
+
+    fn overprintOf(self: *Run, cs: ColorState) ?display.Overprint {
+        if (!cs.overprint) return null;
+        if (cs.space == .pattern) return .{};
+        return .{
+            .nonzero = self.gs.nonzero_overprint and cs.named == .cmyk,
+            .inks = inksOf(cs.named, cs.comps[0..cs.named.components()]),
+        };
     }
 
     fn take(blend: *[]const u8) []const u8 {
@@ -783,11 +864,19 @@ const Run = struct {
                 if (self.gs.soft_mask == null) self.r.omissions.soft_mask = true;
             }
         }
-        for ([_][]const u8{ "OP", "op" }) |key| {
-            if (doc_.get(d, key)) |v| if (v == .boolean and v.boolean) {
-                self.r.omissions.overprint = true;
-            };
-        }
+        // `OP` sets both; an `op` beside it then has the last word on filling
+        // (table 58).
+        if (doc_.get(d, "OP")) |v| if (v == .boolean) {
+            self.gs.stroke.overprint = v.boolean;
+            self.gs.fill.overprint = v.boolean;
+        };
+        if (doc_.get(d, "op")) |v| if (v == .boolean) {
+            self.gs.fill.overprint = v.boolean;
+        };
+        if (self.gs.fill.overprint or self.gs.stroke.overprint) self.r.omissions.overprint = true;
+        if (doc_.getInt(d, "OPM")) |v| self.gs.nonzero_overprint = v == 1;
+        // `TR2` comes before `TR`.
+        if (d.get("TR2") orelse d.get("TR")) |tr| self.gs.transfer = try self.transferOf(d, tr);
         if (doc_.get(d, "BM")) |bm| switch (bm) {
             .name => |n| self.gs.blend = try self.a.dupe(u8, n),
             .array => |arr| if (arr.len > 0) {
@@ -838,8 +927,49 @@ const Run = struct {
         }
     }
 
+    /// The transfer functions `tr` of the graphics state dictionary `d`: one
+    /// for all, or an array of four for red, green, blue and gray. Null for
+    /// `Identity`, `Default` or one that cannot be read.
+    fn transferOf(self: *Run, d: Dict, tr: object.Object) Error!?*const display.Transfer {
+        const key = @intFromPtr(d.entries.ptr);
+        if (self.r.transfers.get(key)) |known| return known;
+        if (self.r.transfers.count() >= Renderer.max_transfers) return null;
+        const doc_ = self.doc();
+        var parts: [3]object.Object = @splat(tr);
+        if (doc_.resolve(tr).asArray()) |arr| {
+            if (arr.len < 3) return null;
+            parts = arr[0..3].*;
+        }
+        var table: display.Transfer = undefined;
+        var changes = false;
+        for (&table, parts) |*channel, part| {
+            for (channel, 0..) |*v, i| v.* = @as(f32, @floatFromInt(i)) / 255;
+            if (doc_.resolve(part) == .name) continue;
+            const f = function.loadKept(doc_, part, true) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.BadFunction => continue,
+            };
+            if (f.nInputs() != 1 or f.nOutputs() != 1) continue;
+            for (channel) |*v| {
+                var out: [1]f64 = .{0};
+                f.eval(&.{v.*}, &out);
+                v.* = if (out[0] > 0) @floatCast(@min(out[0], 1)) else 0;
+                changes = true;
+            }
+        }
+        var made: ?*const display.Transfer = null;
+        if (changes) {
+            const kept = try self.a.create(display.Transfer);
+            kept.* = table;
+            made = kept;
+        }
+        try self.r.transfers.put(self.scratch, key, made);
+        return made;
+    }
+
     fn setDevice(self: *Run, space: color.Space, op: content.Op, is_fill: bool) Error!void {
         const cs: *ColorState = if (is_fill) &self.gs.fill else &self.gs.stroke;
+        cs.named = space;
         cs.space = try self.useSpace(space);
         const n = space.components();
         cs.comps = @splat(0);
@@ -851,6 +981,7 @@ const Run = struct {
         if (op.operands.len == 0) return;
         const cs: *ColorState = if (is_fill) &self.gs.fill else &self.gs.stroke;
         const named = try color.parse(self.doc(), op.operands[0], self.resources, 0);
+        cs.named = named;
         cs.space = try self.useSpace(named);
         cs.comps = @splat(0);
         const n = cs.space.components();

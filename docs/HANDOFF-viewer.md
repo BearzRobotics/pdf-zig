@@ -282,6 +282,7 @@ catch-all at `161b555`, so a new command should stop the build. Keep it that way
 | 0.12.0 | **Text clipping:** new command `clip_text` (`runs`, each a `display.Text`), where a text object that used modes 4 to 7 ends. `omissions.text_clip` is no longer set | Intersect the clip with the union (nonzero) of the outlines of every glyph of every run, placed as for `text`, until `restore`. If no glyph has an outline, do not clip. The runs were also given as `text` commands, which paint them for modes 4 to 6: do not paint from `clip_text`. A Type 3 font never clips, and is now painted in mode 7 |
 | next | **ICC and calibrated colour** is converted by pdf-zig: `color.Space` has a new case `.icc`, and `omissions.color_profile` is new | Nothing for paths, text, shadings or `image.decode`: their RGB is now right. Code that looks at `Image.space` (to pick how a JPEG is decoded, say) must use `components()` and handle `.icc`; always convert decoded samples with `image.fromSamples` |
 | next | **Default colour spaces and output intents** are applied; `interp.Options.output_intent` (on) says whether `DeviceCMYK` is shown with the file's printing profile | Nothing is needed. A setting to turn it off is optional |
+| next | **Overprinting and transfer functions**: `overprint: ?display.Overprint` (`nonzero`, `inks`) and `transfer: ?*const display.Transfer` on fill, stroke, text, image and shading commands; text also has `stroke_overprint` | Nothing is needed: both may be ignored, as on screen so far. A print preview would blend with `inks`, and apply `transfer` to the composited colour |
 | 0.12.0 | **Licence:** `LGPL-2.1-or-later WITH Simple-Library-Usage-exception` | To use the exception when linking statically: give prominent notice with each copy that pdf-zig is used, and show its copyright ("Copyright (c) 2026 Dakota James Owen Keeler") if the viewer shows copyright notices |
 
 **Drawing groups (0.12.0).** At `begin_group` start a new layer the size of the clip, draw what
@@ -300,12 +301,6 @@ follows into it, and at the matching `end_group` paint the layer once onto what 
   zoom. Mask lists can hold groups with masks of their own (at most 12 deep).
 - Objects under a soft mask each come in a group of one, so there can be many small groups: size
   each layer to what it holds.
-
-**Planned, not built** (`docs/ROADMAP.md`; shapes will change):
-
-| Planned change | Viewer work |
-|---|---|
-| ICC profiles passed through | Optional: use a colour library |
 
 ## 5. Features to add as pdf-zig gains them
 

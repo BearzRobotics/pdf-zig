@@ -24,6 +24,9 @@ release of 0.11.0; the State section was brought up to date 2026-12-08. For the 
   CMaps in 100,000 all agree with Poppler up to normalisation (see 0010, "As built", step C).
 - **Next, in this order** (the maintainer's standing order): "Left to do" in `ROADMAP.md`
   (colour first, then other text, around the page, editing and security, then stage 7).
+  **Colour is done** (0022, 2026-12-08; on master, not released). The maintainer, 2026-12-08: work
+  through the list, commit and push, **release when 1 to 4 are done and again when 5 is done**; that
+  approval covers those two releases only.
   The two open points at the end of decision 0017 (VRI key input, extension declaration for `/DSS`)
   are still open.
 - **Standing rules from the maintainer:** one commit per step; design first; the clean-room rule for
