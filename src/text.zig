@@ -30,6 +30,9 @@ const Item = struct {
     box: Rect,
     /// Set by `assignLines`: lines are numbered from the top.
     line: u32 = 0,
+    /// Holds a replacement text, so the other glyphs it stands for add their
+    /// boxes to it.
+    grows: bool = false,
 };
 
 /// A rectangle on the displayed page: points, origin top left, y down.
@@ -158,9 +161,14 @@ fn collect(a: Allocator, items: *std.ArrayList(Item), t: display.Text, base: dis
     // Type 3 font, whose font matrix and bounding box say how large it is.
     const em = t.size * emScale(t.font);
     for (t.glyphs) |g| {
-        if (g.text.len == 0) continue;
+        if (g.meaning().len == 0 and g.replacement != .rest) {
+            // An empty replacement: nothing for its other glyphs to add to.
+            if (g.replacement == .first and items.items.len > 0) items.items[items.items.len - 1].grows = false;
+            continue;
+        }
         if (t.vertical) {
             try collectVertical(a, items, t, g, to_page, em);
+            settle(items, g);
             continue;
         }
         const p0 = to_page.apply(g.x, t.rise);
@@ -191,9 +199,28 @@ fn collect(a: Allocator, items: *std.ArrayList(Item), t: display.Text, base: dis
             .x1 = p1.x * along.x + p1.y * along.y,
             .y = p0.x * across.x + p0.y * across.y,
             .size = @abs(em * vscale),
-            .text = g.text,
+            .text = g.meaning(),
             .box = box,
         });
+        settle(items, g);
+    }
+}
+
+/// Deals with the item just appended for `g`: one that holds a replacement is
+/// marked, and one of a replaced glyph goes into it, if on the same line.
+fn settle(items: *std.ArrayList(Item), g: display.Glyph) void {
+    switch (g.replacement) {
+        .none => {},
+        .first => items.items[items.items.len - 1].grows = true,
+        .rest => {
+            const this = items.pop().?;
+            if (items.items.len == 0) return;
+            const into = &items.items[items.items.len - 1];
+            if (!into.grows or into.angle != this.angle or @abs(into.y - this.y) > into.size / 2) return;
+            into.x0 = @min(into.x0, this.x0);
+            into.x1 = @max(into.x1, this.x1);
+            into.box = .{ .x0 = @min(into.box.x0, this.box.x0), .y0 = @min(into.box.y0, this.box.y0), .x1 = @max(into.box.x1, this.box.x1), .y1 = @max(into.box.y1, this.box.y1) };
+        },
     }
 }
 
@@ -227,7 +254,7 @@ fn collectVertical(a: Allocator, items: *std.ArrayList(Item), t: display.Text, g
         .x1 = p1.x * along.x + p1.y * along.y,
         .y = p0.x * across.x + p0.y * across.y,
         .size = @abs(em * vscale),
-        .text = g.text,
+        .text = g.meaning(),
         .box = box,
     });
 }

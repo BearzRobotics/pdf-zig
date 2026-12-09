@@ -72,6 +72,7 @@ test {
     _ = @import("group_tests.zig");
     _ = @import("textclip_tests.zig");
     _ = @import("icc_tests.zig");
+    _ = @import("actualtext_tests.zig");
     _ = @import("color.zig");
     _ = @import("display.zig");
     _ = @import("interp.zig");

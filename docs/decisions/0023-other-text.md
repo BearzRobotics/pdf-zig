@@ -46,3 +46,23 @@ unbalanced); safeguards removed in turn; the words of `pdftotext` against `pdfte
 | **Replace the glyphs' text** (proposed) | no viewer change; copy, search and selection all follow | the replaced text sits in the first glyph's place in reading order |
 | New commands around the sequence | the viewer sees the structure | every viewer's switch over commands must change |
 | Replace only in `text.extract` | the display list stays as drawn | a viewer that reads `Glyph.text` itself keeps the wrong text |
+
+## As built
+
+### A: `ActualText` (2026-12-08)
+
+`interp.zig`, `display.Glyph`, `text.zig`, `src/actualtext_tests.zig`.
+
+- **Changed from the proposal:** `Glyph.text` is left as drawn, and the replacement is in a new
+  `Glyph.actual`. Replacing `text` would have changed what viewers draw, since they pick substitute
+  glyphs by it for fonts that are not embedded (`pdfsvg` does too).
+- Bounds: one over 64 KiB is ignored, and at most 4 MiB are used on a page, so that a form drawn
+  again and again cannot multiply a long one into the text.
+- A replaced glyph on another line than the first does not stretch its box there.
+- No word break between consecutive sequences is not forced: the usual spacing rule applies.
+
+**Checked:** the 11 safeguards of `test/tools/mutants-actualtext.py` are each caught when removed. A
+file made from the cases above gives the same text as Poppler's, except for sequences inside
+sequences, where Poppler gives the drawn text and pdf-zig the outer replacement. Of 400 PDFs of the
+development machine, 4 change (all one LaTeX package's listings, which mark visible-space dots as
+spaces in `ActualText`): pdf-zig now gives the spaces the file says, Poppler the dots.

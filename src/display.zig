@@ -202,6 +202,16 @@ pub const Glyph = struct {
     origin_y: f64 = 0,
     /// Unicode text, UTF-8, possibly empty.
     text: []const u8,
+    /// Under an `ActualText` (14.9.4), the `first` glyph has the whole
+    /// replacement in `actual` and the `rest` have none. `text` stays what the
+    /// glyph itself is, for drawing it.
+    replacement: enum { none, first, rest } = .none,
+    actual: []const u8 = "",
+
+    /// What the glyph contributes to the page's text.
+    pub fn meaning(self: Glyph) []const u8 {
+        return if (self.replacement == .none) self.text else self.actual;
+    }
 };
 
 /// A run of text shown by one `Tj`, `TJ`, `'` or `"`.

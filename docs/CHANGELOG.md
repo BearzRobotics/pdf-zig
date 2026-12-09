@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Replacement text (decision 0023)
+
+- **`ActualText` of marked content is used:** text, search and selection give what the file says
+  the glyphs stand for. `display.Glyph` has new fields `replacement` and `actual`, and `meaning()`;
+  `Glyph.text` and drawing are unchanged.
+
 ### Colour (decision 0022)
 
 - **`CalGray`, `CalRGB` and ICC profiles are converted to sRGB as they say** (`src/icc.zig`), instead

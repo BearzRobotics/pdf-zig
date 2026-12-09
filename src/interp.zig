@@ -19,6 +19,7 @@ const doc_mod = @import("document.zig");
 const content = @import("content.zig");
 const display = @import("display.zig");
 const color = @import("color.zig");
+const write = @import("write.zig");
 const icc = @import("icc.zig");
 const function = @import("function.zig");
 const mesh = @import("mesh.zig");
@@ -78,7 +79,7 @@ pub const Renderer = struct {
     decoded: std.AutoHashMapUnmanaged(StreamKey, []const u8) = .empty,
 
     /// What the current page's display list and pattern cells hold so far.
-    produced: struct { commands: usize = 0, glyphs: usize = 0, segments: usize = 0 } = .{},
+    produced: struct { commands: usize = 0, glyphs: usize = 0, segments: usize = 0, actual: usize = 0 } = .{},
     /// Transfer functions of the current page by the dictionary that sets
     /// them, so that a repeated `gs` does not sample them again.
     transfers: std.AutoHashMapUnmanaged(usize, ?*const display.Transfer) = .empty,
@@ -398,6 +399,11 @@ const Opn = enum {
     EX,
 };
 
+/// The longest `ActualText` used, and the most of it for one page: a form
+/// drawn again and again would otherwise multiply it into the page's text.
+const max_actual_text = 64 << 10;
+const max_actual_bytes = 4 << 20;
+
 /// Deepest graphics state stack: `q` nesting, with forms and Type 3 glyphs.
 const max_gs_depth = 4096;
 
@@ -440,6 +446,9 @@ const Run = struct {
     /// Marked-content nesting: how many open sections hide their content.
     hidden_depth: u32 = 0,
     mc_stack: std.ArrayList(bool) = .empty,
+    /// The `ActualText` in force (14.9.4): what it says, the marked-content
+    /// section it belongs to, and whether a glyph has taken it.
+    actual: ?struct { text: []const u8, level: usize, placed: bool = false } = null,
     active_forms: std.AutoHashMapUnmanaged(u32, void) = .empty,
     tiling_cache: std.AutoHashMapUnmanaged(u64, *display.DisplayList) = .empty,
     /// The runs of the open text object that are to clip, at its `ET`.
@@ -606,9 +615,43 @@ const Run = struct {
         return @intFromFloat(std.math.clamp(@trunc(v), @as(f64, @floatFromInt(lo)), @as(f64, @floatFromInt(hi))));
     }
 
+    /// Takes up the `ActualText` of the property list `props`, for the section
+    /// about to open. The standard names the tag `Span`; any is accepted.
+    fn replacementText(self: *Run, props: Object) Error!void {
+        const doc_ = self.doc();
+        const dict = doc_.resolve(props).asDict() orelse return;
+        const value = doc_.get(dict, "ActualText") orelse return;
+        if (value != .string or value.string.len > max_actual_text) return;
+        const text = try write.textToUtf8(self.a, value.string);
+        self.actual = .{ .text = text, .level = self.mc_stack.items.len };
+    }
+
+    /// Gives the glyphs of a run the replacement text in force: all of it to the
+    /// first one shown in the section, none to the others.
+    fn replace(self: *Run, glyphs: []display.Glyph) void {
+        const actual = if (self.actual) |*x| x else return;
+        // Hidden glyphs are not shown, so the text waits for one that is.
+        if (self.hidden_depth > 0) return;
+        for (glyphs) |*g| {
+            // Past the page's allowance the glyphs keep their own text.
+            if (!actual.placed and actual.text.len > max_actual_bytes -| self.r.produced.actual) return;
+            if (actual.placed) {
+                g.replacement = .rest;
+            } else {
+                g.actual = actual.text;
+                g.replacement = .first;
+                actual.placed = true;
+                self.r.produced.actual += actual.text.len;
+            }
+        }
+    }
+
     /// Ends the innermost marked-content section.
     fn endMarked(self: *Run) void {
         const hide = self.mc_stack.pop() orelse return;
+        if (self.actual) |x| if (x.level == self.mc_stack.items.len) {
+            self.actual = null;
+        };
         if (hide and self.hidden_depth > 0) self.hidden_depth -= 1;
     }
 
@@ -788,15 +831,17 @@ const Run = struct {
                 var hide = false;
                 if (op.operands.len >= 2) {
                     const tag = op.operands[0].asName() orelse "";
-                    if (std.mem.eql(u8, tag, "OC")) {
-                        const props: ?Object = switch (op.operands[1]) {
-                            .name => |n| blk: {
-                                const pd = self.doc().getDict(self.resources, "Properties") orelse break :blk null;
-                                break :blk pd.get(n);
-                            },
-                            else => op.operands[1],
-                        };
-                        if (props) |pr| hide = self.r.hidden(pr);
+                    const props: ?Object = switch (op.operands[1]) {
+                        .name => |n| blk: {
+                            const pd = self.doc().getDict(self.resources, "Properties") orelse break :blk null;
+                            break :blk pd.get(n);
+                        },
+                        else => op.operands[1],
+                    };
+                    if (props) |pr| {
+                        if (std.mem.eql(u8, tag, "OC")) hide = self.r.hidden(pr);
+                        // The outermost one wins.
+                        if (self.actual == null) try self.replacementText(pr);
                     }
                 }
                 try self.mc_stack.append(self.a, hide);
@@ -1437,7 +1482,8 @@ const Run = struct {
             self.tm = Matrix.translate(x, y).mul(self.tm);
             return;
         }
-        for (glyphs.items) |g| if (g.text.len == 0) {
+        self.replace(glyphs.items);
+        for (glyphs.items) |g| if (g.text.len == 0 and g.replacement == .none) {
             self.r.omissions.no_unicode = true;
         };
         if (f.cmap_missing) self.r.omissions.cmap = true;
