@@ -11,6 +11,11 @@
   (window flags, reading direction, print scaling, duplex, copies, page ranges) and the opening
   action as a place or the kind of action. Nothing is run. `link.objectTarget` and
   `link.actionTarget` are public for it.
+- **Layers:** `layers.list` gives the optional content groups (name, intent, state, lock, usage),
+  the order and the radio-button groups. `Renderer.setLayer` and `layerOn` toggle for the session
+  (radio groups and locks respected; the file is not changed). Visibility expressions (`/VE`) are
+  evaluated, and `Options.layer_event` applies the automatic usage rules (`/AS`) for viewing,
+  printing or exporting. Pages that name a usage state in an `/AS` rule now draw as that rule says.
 
 ### Replacement text (decision 0023)
 

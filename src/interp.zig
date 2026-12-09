@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const appearance = @import("appearance.zig");
+const layers = @import("layers.zig");
 const Allocator = std.mem.Allocator;
 const object = @import("object.zig");
 const doc_mod = @import("document.zig");
@@ -60,6 +61,9 @@ pub const Options = struct {
     /// Show `DeviceCMYK` with the CMYK profile of the document's output intent
     /// (14.11.5), where no `DefaultCMYK` says otherwise (decision 0022).
     output_intent: bool = true,
+    /// What the optional content groups' usage says is applied for this
+    /// purpose (8.11.4.4): showing on screen, printing or exporting.
+    layer_event: layers.Event = .view,
 };
 
 pub const Error = Allocator.Error || doc_mod.Error || error{LimitExceeded};
@@ -149,68 +153,64 @@ pub const Renderer = struct {
         return list;
     }
 
-    /// Fills `ocg_off` from the document's default configuration (8.11.4.3).
+    /// Fills `ocg_off` from the document's default configuration (8.11.4.3)
+    /// and the automatic usage rules for `options.layer_event`.
     pub fn loadOcgs(self: *Renderer) void {
         if (self.ocg_loaded) return;
         self.ocg_loaded = true;
         const doc = self.doc;
-        const a = doc.arena.allocator();
         const oom_before = doc.oom_events;
         // Read again next time if it could not be read completely now.
         defer if (doc.oom_events != oom_before) {
             self.ocg_loaded = false;
         };
-        const cat = doc.catalog() orelse return;
-        const props = doc.getDict(cat, "OCProperties") orelse return;
-        const d = doc.getDict(props, "D") orelse return;
-        const base_off = if (doc.getName(d, "BaseState")) |b| std.mem.eql(u8, b, "OFF") else false;
-        if (base_off) {
-            if (doc.getArray(props, "OCGs")) |all| for (all) |g| if (g == .ref) {
-                self.ocg_off.put(a, g.ref.num, {}) catch |err| doc.noteError(err);
-            };
-            if (doc.getArray(d, "ON")) |on| for (on) |g| if (g == .ref) {
-                _ = self.ocg_off.remove(g.ref.num);
-            };
-        } else if (doc.getArray(d, "OFF")) |off| for (off) |g| if (g == .ref) {
-            self.ocg_off.put(a, g.ref.num, {}) catch |err| doc.noteError(err);
-        };
+        layers.offGroups(doc.arena.allocator(), doc, self.options.layer_event, &self.ocg_off) catch |err| doc.noteError(err);
     }
 
     /// True if the optional-content entry `oc` (an OCG or OCMD) hides content.
     fn hidden(self: *Renderer, oc: Object) bool {
         self.loadOcgs();
+        return layers.hides(self.doc, oc, &self.ocg_off);
+    }
+
+    /// Whether the optional content group `num` is shown now.
+    pub fn layerOn(self: *Renderer, num: u32) bool {
+        self.loadOcgs();
+        return !self.ocg_off.contains(num);
+    }
+
+    /// Turn the group `num` on or off for this renderer (the file is not
+    /// changed), over what the file's configuration and usage rules say.
+    /// Turning one on turns off the others of its radio-button group. A group
+    /// the file locks is refused: false. Pages already drawn are not redrawn.
+    pub fn setLayer(self: *Renderer, num: u32, on: bool) Allocator.Error!bool {
+        self.loadOcgs();
         const doc = self.doc;
-        if (oc == .ref) if (self.ocg_off.contains(oc.ref.num)) return true;
-        const d = doc.resolve(oc).asDict() orelse return false;
-        const ty = doc.getName(d, "Type") orelse return false;
-        if (!std.mem.eql(u8, ty, "OCMD")) return false;
-        var groups = d.get("OCGs") orelse return false;
-        // `/OCGs` is one group or an array of them, either of which may be
-        // given by reference.
-        if (doc.resolve(groups) == .array) groups = doc.resolve(groups);
-        var any_on = false;
-        var any_off = false;
-        var all_on = true;
-        var count: usize = 0;
-        const check = struct {
-            fn one(rr: *Renderer, g: Object, on: *bool, off: *bool, all: *bool, n: *usize) void {
-                n.* += 1;
-                const is_off = g == .ref and rr.ocg_off.contains(g.ref.num);
-                if (is_off) {
-                    off.* = true;
-                    all.* = false;
-                } else on.* = true;
+        const a = doc.arena.allocator();
+        var scratch = std.heap.ArenaAllocator.init(doc.arena.child_allocator);
+        defer scratch.deinit();
+        const info = try layers.list(scratch.allocator(), doc);
+        var known = false;
+        for (info.layers) |l| if (l.num == num) {
+            if (l.locked) return false;
+            known = true;
+        };
+        if (!known) return false;
+        if (on) {
+            for (info.radio_groups) |group| {
+                if (std.mem.indexOfScalar(u32, group, num) == null) continue;
+                for (group) |other| {
+                    if (other == num) continue;
+                    var locked = false;
+                    for (info.layers) |l| if (l.num == other and l.locked) {
+                        locked = true;
+                    };
+                    if (!locked) try self.ocg_off.put(a, other, {});
+                }
             }
-        }.one;
-        switch (groups) {
-            .ref => check(self, groups, &any_on, &any_off, &all_on, &count),
-            .array => |arr| for (arr) |g| check(self, g, &any_on, &any_off, &all_on, &count),
-            else => {},
-        }
-        if (count == 0) return false;
-        const policy = doc.getName(d, "P") orelse "AnyOn";
-        const visible = if (std.mem.eql(u8, policy, "AllOn")) all_on else if (std.mem.eql(u8, policy, "AnyOff")) any_off else if (std.mem.eql(u8, policy, "AllOff")) !any_on else any_on;
-        return !visible;
+            _ = self.ocg_off.remove(num);
+        } else try self.ocg_off.put(a, num, {});
+        return true;
     }
 
     /// `dict_obj` must be part of the document (from a resource dictionary).

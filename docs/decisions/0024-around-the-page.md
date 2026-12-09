@@ -88,3 +88,9 @@ Checks: 781+ tests (hostile packets, truncation, fuzz, every allocation failing)
 `src/viewer.zig` and `src/viewer_tests.zig` as designed, with these differences: `open` is a `link.Target` (a place, a URI, a named action, or the kind of action) rather than a new type, and a destination does not carry its zoom kind (`outline.Destination` has `x` and `y` only). `NumCopies` is kept when 1 to 5; `PrintPageRange` pairs outside the document are dropped, and at most 64 are read. `/FullScreen` and `/UseAttachments` are modes of `/PageMode` only, so `NonFullScreenPageMode` gives `use_none` for them.
 
 The viewer test file covers defaults, every preference, values the standard does not name, each kind of opening action, a loop of destination dictionaries and every allocation failing. 400 system PDFs read without a problem: 398 ask for a single page, 240 for the outline, 233 open at page 1.
+
+### Step C: layers
+
+`src/layers.zig` and `src/layers_tests.zig`. `layers.list(a, doc)` returns `Layers { layers, order, radio_groups }`; `layers.offGroups` and `layers.hides` are the rules the renderer uses (`Renderer.loadOcgs` and `hidden` now call them, with the same results as before for the policies). Differences from the plan above: `setLayer` returns `Allocator.Error!bool`, false for a locked group or one that is not in `/OCGs`; a locked member of a radio set is left as it is when another is turned on. A visibility expression that cannot be read, or is deeper than 16 or larger than 1024 nodes, counts as visible. In an automatic rule one purpose saying off is enough to turn the group off. Groups are those listed in `/OCProperties /OCGs` as indirect objects; only the default configuration `/D` is read, not `/Configs`.
+
+Not done: saving a configuration, `/Configs`, and checking a group's `/Intent` against the configuration's.

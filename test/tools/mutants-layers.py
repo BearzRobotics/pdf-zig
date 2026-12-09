@@ -1,0 +1,35 @@
+# Rules and safeguards of decision 0024, step C (layers).
+# Run: python3 test/tools/mutate.py test/tools/mutants-layers.py
+L = "src/layers.zig"
+I = "src/interp.zig"
+M = [
+ ("ve and", L, [("for (rest) |x| if (!evaluate(doc, x, off, depth + 1, budget)) return false;\n        return true;", "for (rest) |x| if (evaluate(doc, x, off, depth + 1, budget)) return true;\n        return false;")]),
+ ("ve or", L, [("for (rest) |x| if (evaluate(doc, x, off, depth + 1, budget)) return true;\n        return false;", "for (rest) |x| if (!evaluate(doc, x, off, depth + 1, budget)) return false;\n        return true;")]),
+ ("ve not", L, [("return !evaluate(doc, rest[0], off, depth + 1, budget);", "return evaluate(doc, rest[0], off, depth + 1, budget);")]),
+ ("ve empty or", L, [("if (rest.len == 0) return true;\n        for (rest) |x| if (evaluate", "for (rest) |x| if (evaluate")]),
+ ("ve depth", L, [("if (budget.* == 0 or depth >= max_depth) return true;", "if (budget.* == 0) return true;")]),
+ ("ve budget", L, [("if (budget.* == 0 or depth >= max_depth) return true;\n    budget.* -= 1;", "if (depth >= max_depth) return true;")]),
+ ("ve replaces policy", L, [("if (d.get(\"VE\")) |ve| if (doc.resolve(ve) == .array) {", "if (d.get(\"VE\")) |ve| if (false) {")]),
+ ("operand is a group", L, [("if (o == .ref and r == .dict) return !off.contains(o.ref.num);", "if (o == .ref and r == .dict) return true;")]),
+ ("policy all on", L, [("if (std.mem.eql(u8, policy, \"AllOn\")) !any_off", "if (std.mem.eql(u8, policy, \"AllOn\")) any_on")]),
+ ("policy all off", L, [("else if (std.mem.eql(u8, policy, \"AllOff\")) !any_on", "else if (std.mem.eql(u8, policy, \"AllOff\")) !any_off")]),
+ ("base state", L, [("std.mem.eql(u8, b, \"OFF\") else false;", "std.mem.eql(u8, b, \"OFFX\") else false;")]),
+ ("base state on list", L, [("_ = out.remove(g.ref.num);\n        };\n    } else", "_ = out.count();\n        };\n    } else")]),
+ ("rule event", L, [("if (!std.mem.eql(u8, name, wanted)) continue;", "if (name.len > 100 and wanted.len == 0) continue;")]),
+ ("rule off wins", L, [("if (any_off) {\n                try out.put(a, g.ref.num, {});\n            } else if (any_on) _ = out.remove(g.ref.num);", "if (any_on) {\n                _ = out.remove(g.ref.num);\n            } else if (any_off) try out.put(a, g.ref.num, {});")]),
+ ("rule on removes", L, [("} else if (any_on) _ = out.remove(g.ref.num);", "}")]),
+ ("rule category key", L, [("else if (std.mem.eql(u8, cn.name, \"Print\")) \"PrintState\"", "else if (std.mem.eql(u8, cn.name, \"Print\")) \"ViewState\"")]),
+ ("no event no rule", L, [("const ev = event orelse return;", "const ev = event orelse .view;")]),
+ ("order nesting", L, [("out.items[out.items.len - 1].children = try orderOf(a, doc, inner, depth + 1, budget, text_left);", "_ = try orderOf(a, doc, inner, depth + 1, budget, text_left);")]),
+ ("order label", L, [("doc.resolve(inner[0]) == .string) {", "false) {")]),
+ ("order depth", L, [("if (depth >= max_depth) return &.{};", "")]),
+ ("intent both", L, [("if (design and view) return .all;", "")]),
+ ("locked", L, [("if (doc.getArray(d, \"Locked\")) |arr|", "if (doc.getArray(d, \"Lockedx\")) |arr|")]),
+ ("radio groups kept", L, [("try groups.append(a, try nums.toOwnedSlice(a));", "nums.deinit(a);")]),
+ ("set locked refused", I, [("if (l.locked) return false;", "")]),
+ ("set unknown refused", I, [("if (!known) return false;", "")]),
+ ("set radio", I, [("if (!locked) try self.ocg_off.put(a, other, {});", "")]),
+ ("set radio locked other", I, [("if (!locked) try self.ocg_off.put", "try self.ocg_off.put")]),
+ ("set on", I, [("_ = self.ocg_off.remove(num);\n        } else", "} else")]),
+ ("event passed", I, [("layers.offGroups(doc.arena.allocator(), doc, self.options.layer_event, &self.ocg_off)", "layers.offGroups(doc.arena.allocator(), doc, null, &self.ocg_off)")]),
+]
