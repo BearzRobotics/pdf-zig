@@ -77,18 +77,22 @@ may ignore both.
 - `Matte` is reported as approximate (`omissions.matte`) for calibrated and ICC images too, since it
   is taken out after conversion.
 
-**Checked:** against Little CMS 2.17 on 152 profiles installed on the development machine, to sRGB,
-media-relative: 148 differ by at most 5 of 255 in any channel. Three CMYK profiles with very coarse
-tables differ by up to 21 between table points and agree at them (the two interpolate differently).
-One HDR profile differs wholly: its curves pass 1, which ICC.1 10.18 says to clip and Little CMS
-does not.
+**Black point compensation** (asked of the maintainer and added, 2026-12-08). The first build
+converted media-relative only, and Poppler's CMYK patches were up to 17 darker: it asks Little CMS to
+map the darkest ink to the screen's black. pdf-zig now does the same for every intent but absolute,
+linearly in XYZ. The black is the lightness of the darkest device colour; for a CMYK printer's
+profile, of the inks its `B2A0` table gives for black (as ISO 18619 describes); for a perceptual or
+saturation table of version 4, the fixed black of ICC.1. One lighter than L* 50 is ignored.
+
+**Checked:** against Little CMS 2.17 with compensation on 152 profiles installed on the development
+machine, to sRGB, media-relative: 145 differ by at most 6 of 255 in any channel. Of the other seven,
+four CMYK profiles with very coarse tables differ by up to 22 (the two interpolate differently, and
+compensation widens it near black); two RGB profiles with only a perceptual table differ by 11,
+because Little CMS does not compensate for an intent that has no table of its own; one HDR profile
+differs wholly: its curves pass 1, which ICC.1 10.18 says to clip and Little CMS does not. A page of
+two profiles against Poppler (`rendercheck.py`) is alike, with a mean difference under 2.
 
 **Also:** damaged and truncated profiles by the thousand, every allocation failing while a page with
-these spaces is drawn, and each of the 25 safeguards of `test/tools/mutants-icc.py` removed in turn:
-24 are caught (one by a test that no longer ends), and one cannot show on a 64-bit build (the length
+these spaces is drawn, and each of the 31 safeguards of `test/tools/mutants-icc.py` removed in turn:
+30 are caught (one by a test that no longer ends), and one cannot show on a 64-bit build (the length
 check of a `curv` curve, which guards an overflow of 32 bits).
-
-**Against Poppler** (`rendercheck.py`, a page of two installed profiles): the RGB patches agree within
-1; the CMYK ones are up to 17 lighter here. Poppler asks Little CMS for **black point compensation**,
-which maps the darkest ink to the screen's black; pdf-zig does not do it (Little CMS without it gives
-pdf-zig's values). ISO 32000-1 does not ask for it.

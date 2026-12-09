@@ -130,7 +130,8 @@ test "curves of every kind" {
     }) |case| {
         const p = try icc.parse(try profile(a, "GRAY", "XYZ ", &.{.{ "kTRC", case[0] }}));
         const want = encoded(case[2]);
-        try expectRgb(p.toRgb(.relative, &.{case[1]}), want, want, want, 0.002);
+        // The absolute intent: the curve alone, without moving the black.
+        try expectRgb(p.toRgb(.absolute, &.{case[1]}), want, want, want, 0.002);
     }
     // With a Lab connection space the curve gives L*.
     const lab = try icc.parse(try profile(a, "GRAY", "Lab ", &.{.{ "kTRC", try curv(a, &.{}) }}));
@@ -263,6 +264,90 @@ test "an mAB table runs its parts in order" {
     try expectRgb(p.toRgb(.relative, &.{ 0.5, 0, 0 }), encoded(0.25), encoded(0.25), encoded(0.25), 0.003);
 }
 
+/// A table from the connection space to four inks, giving `inks` everywhere:
+/// `mft2`, or `mBA ` with `v4`.
+fn toInks(a: Allocator, v4: bool, inks: [4]u16) ![]u8 {
+    var l: List = .empty;
+    if (!v4) {
+        try l.appendSlice(a, "mft2\x00\x00\x00\x00\x03\x04\x02\x00");
+        for (0..9) |i| try fixed(&l, a, if (i % 4 == 0) 1 else 0);
+        try put(&l, a, u16, 2);
+        try put(&l, a, u16, 2);
+        for (0..3) |_| {
+            try put(&l, a, u16, 0);
+            try put(&l, a, u16, 65535);
+        }
+        for (0..8) |_| for (inks) |v| try put(&l, a, u16, v);
+        for (0..4) |_| {
+            try put(&l, a, u16, 0);
+            try put(&l, a, u16, 65535);
+        }
+        return l.items;
+    }
+    // B curves at 32, the grid at 68; no matrix, M or A curves.
+    try l.appendSlice(a, "mBA \x00\x00\x00\x00\x03\x04\x00\x00");
+    for ([_]u32{ 32, 0, 0, 68, 0 }) |o| try put(&l, a, u32, o);
+    for (0..3) |_| try l.appendSlice(a, try curv(a, &.{}));
+    try l.appendSlice(a, &.{ 2, 2, 2 });
+    try l.appendNTimes(a, 0, 13);
+    try l.appendSlice(a, &.{ 2, 0, 0, 0 });
+    for (0..8) |_| for (inks) |v| try put(&l, a, u16, v);
+    return l.items;
+}
+
+test "black point compensation" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A curve that starts at an eighth: that becomes the screen's black.
+    const raised = try icc.parse(try profile(a, "GRAY", "XYZ ", &.{.{ "kTRC", try curv(a, &.{ 0x2000, 0xFFFF }) }}));
+    try expectRgb(raised.toRgb(.relative, &.{0}), 0, 0, 0, 0.002);
+    const half = encoded(0.5);
+    try expectRgb(raised.toRgb(.relative, &.{0.5}), half, half, half, 0.002);
+    // Not for the absolute intent.
+    const kept = encoded(0.5625);
+    try expectRgb(raised.toRgb(.absolute, &.{0.5}), kept, kept, kept, 0.002);
+    // Nor where the darkest colour is lighter than L* 50.
+    const pale = try icc.parse(try profile(a, "GRAY", "XYZ ", &.{.{ "kTRC", try curv(a, &.{ 0x8000, 0xFFFF }) }}));
+    const middle = encoded(32768.0 / 65535.0);
+    try expectRgb(pale.toRgb(.relative, &.{0}), middle, middle, middle, 0.002);
+
+    // A printer's profile: black ink alone is L* 20, all four inks L* 0.
+    var corners: [16][3]u16 = @splat(.{ 0xFF00, 0x8000, 0x8000 });
+    corners[1] = .{ 0x3300, 0x8000, 0x8000 };
+    corners[15] = .{ 0, 0x8000, 0x8000 };
+    const to_pcs = try mft(a, true, 4, &corners);
+    const k = [4]f64{ 0, 0, 0, 1 };
+    const without = try icc.parse(try profile(a, "CMYK", "Lab ", &.{.{ "A2B0", to_pcs }}));
+    try testing.expect(without.toRgb(.relative, &k).r > 0.15);
+    for ([_]bool{ false, true }) |v4| {
+        // It prints black with black ink alone, so that is its black.
+        const tags: []const Tag = &.{ .{ "A2B1", to_pcs }, .{ "B2A0", try toInks(a, v4, .{ 0, 0, 0, 0xFFFF }) } };
+        const bytes = try profile(a, "CMYK", "Lab ", tags);
+        // Only for a printer.
+        try testing.expect((try icc.parse(bytes)).toRgb(.relative, &k).r > 0.15);
+        @memcpy(bytes[12..16], "prtr");
+        const printer = try icc.parse(bytes);
+        try expectRgb(printer.toRgb(.relative, &k), 0, 0, 0, 0.003);
+        try testing.expect(printer.toRgb(.relative, &.{ 0, 0, 0, 0 }).r > 0.99);
+        // A reverse table that does not give four inks is not asked.
+        const three = try toInks(a, v4, .{ 0, 0, 0, 0xFFFF });
+        three[9] = 3;
+        const odd = try profile(a, "CMYK", "Lab ", &.{ .{ "A2B1", to_pcs }, .{ "B2A0", three } });
+        @memcpy(odd[12..16], "prtr");
+        try testing.expect((try icc.parse(odd)).toRgb(.relative, &k).r > 0.15);
+    }
+
+    // Version 4 fixes the black of a perceptual table at L* 3.1373.
+    var dim: [8][3]u16 = @splat(.{ 8, 128, 128 });
+    dim[0] = .{ 0, 128, 128 };
+    const table = try profile(a, "RGB ", "Lab ", &.{.{ "A2B0", try mft(a, false, 3, &dim) }});
+    const one = [3]f64{ 1, 1, 1 };
+    try testing.expect((try icc.parse(table)).toRgb(.perceptual, &one).r > 0.03);
+    table[8] = 4;
+    try testing.expect((try icc.parse(table)).toRgb(.perceptual, &one).r < 0.01);
+}
+
 test "what a profile may not say" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -322,16 +407,22 @@ test "damaged profiles are refused or read, never overrun" {
     const a = arena.allocator();
     var corners: [16][3]u16 = @splat(.{ 100, 128, 128 });
     const matrix: [12]f64 = @splat(0.2);
-    const good = [_][]const u8{
+    var good: std.ArrayList([]const u8) = .empty;
+    try good.appendSlice(a, &.{
         try srgb(a),
         try profile(a, "CMYK", "Lab ", &.{.{ "A2B0", try mft(a, false, 4, &corners) }}),
         try profile(a, "RGB ", "XYZ ", &.{.{ "A2B0", try mft(a, true, 3, corners[0..8]) }}),
         try profile(a, "RGB ", "XYZ ", &.{.{ "A2B1", try mab(a, try curv(a, &.{ 0, 65535 }), true, matrix, try para(a, 4, &.{ 1, 1, 0, 1, 0, 0, 0 })) }}),
-    };
+    });
+    for ([_]bool{ false, true }) |v4| {
+        const printer = try profile(a, "CMYK", "Lab ", &.{ .{ "A2B0", try mft(a, false, 4, &corners) }, .{ "B2A0", try toInks(a, v4, .{ 1, 2, 3, 4 }) } });
+        @memcpy(printer[12..16], "prtr");
+        try good.append(a, printer);
+    }
     var prng = std.Random.DefaultPrng.init(22);
     const random = prng.random();
     const in = [4]f64{ 0.1, 0.9, 0.5, 1 };
-    for (good) |bytes| {
+    for (good.items) |bytes| {
         _ = try icc.parse(bytes);
         // Cut anywhere. Each copy is exactly as long, so an overrun is seen.
         var len: usize = 0;

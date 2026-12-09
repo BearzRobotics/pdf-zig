@@ -6,7 +6,9 @@
 //! Read are gray and three-component curve-and-matrix profiles and the table
 //! types `mft1`, `mft2` and `mAB`, with a connection space of XYZ or Lab. The
 //! conversion is media-relative: the white of the source becomes the white of
-//! the screen. Absolute colorimetry is treated as relative.
+//! the screen. With **black point compensation** the darkest colour of the
+//! source becomes the screen's black too, except for the absolute intent, which
+//! is otherwise treated as relative.
 //!
 //! **The bytes are untrusted.** Every offset and size is checked against the
 //! data here, in all build modes. A `Profile` holds slices of the data it was
@@ -125,6 +127,8 @@ const Clut = struct {
     grid: [4]u8,
     data: []const u8,
     wide: bool,
+    /// Values at each point: 3, or 4 for a table that leads to inks.
+    outputs: u8 = 3,
 };
 
 /// A table transform: input curves, grid, `M` curves, matrix, output curves.
@@ -133,29 +137,27 @@ const Table = struct {
     clut: ?Clut = null,
     mid: [3]Curve = @splat(.identity),
     matrix: ?[12]f64 = null,
-    out: [3]Curve = @splat(.identity),
+    out: [4]Curve = @splat(.identity),
     encoding: Encoding,
 
-    fn eval(self: *const Table, input: []const f64, n: usize) [3]f64 {
+    /// The first `clut.outputs` of the result count, three without a grid.
+    fn eval(self: *const Table, input: []const f64, n: usize) [4]f64 {
         var in: [4]f64 = @splat(0);
         for (0..n) |i| in[i] = self.in[i].eval(if (i < input.len) input[i] else 0);
-        var v: [3]f64 = .{ in[0], in[1], in[2] };
+        var v = in;
         if (self.clut) |c| v = interpolate(c, in[0..n]);
-        for (&v, 0..) |*x, i| x.* = self.mid[i].eval(x.*);
-        if (self.matrix) |m| {
-            const was = v;
-            for (&v, 0..) |*x, i| x.* = unit(m[3 * i] * was[0] + m[3 * i + 1] * was[1] + m[3 * i + 2] * was[2] + m[9 + i]);
-        }
+        for (v[0..3], self.mid) |*x, c| x.* = c.eval(x.*);
+        if (self.matrix) |m| apply(m, v[0..3]);
         for (&v, 0..) |*x, i| x.* = self.out[i].eval(x.*);
         return v;
     }
 
     /// Multilinear, the first input varying least rapidly (10.10).
-    fn interpolate(c: Clut, in: []const f64) [3]f64 {
+    fn interpolate(c: Clut, in: []const f64) [4]f64 {
         var base: [4]usize = @splat(0);
         var part: [4]f64 = @splat(0);
         var stride: [4]usize = @splat(0);
-        var step: usize = 3;
+        var step: usize = c.outputs;
         var d = in.len;
         while (d > 0) {
             d -= 1;
@@ -166,7 +168,7 @@ const Table = struct {
             stride[d] = step;
             step *= points;
         }
-        var out: [3]f64 = @splat(0);
+        var out: [4]f64 = @splat(0);
         for (0..@as(usize, 1) << @intCast(in.len)) |corner| {
             var weight: f64 = 1;
             var index: usize = 0;
@@ -176,11 +178,17 @@ const Table = struct {
                 index += (base[k] + @intFromBool(high)) * stride[k];
             }
             if (weight == 0) continue;
-            for (&out, 0..) |*o, j| o.* += weight * number(c.data, index + j, c.wide);
+            for (out[0..c.outputs], 0..) |*o, j| o.* += weight * number(c.data, index + j, c.wide);
         }
         return out;
     }
 };
+
+/// A matrix of three by three, by rows, and then three offsets.
+fn apply(m: [12]f64, v: *[3]f64) void {
+    const was = v.*;
+    for (v, 0..) |*x, i| x.* = unit(m[3 * i] * was[0] + m[3 * i + 1] * was[1] + m[3 * i + 2] * was[2] + m[9 + i]);
+}
 
 pub const Pipeline = union(enum) {
     /// One curve to the luminance, or to L* when `lab`.
@@ -195,32 +203,69 @@ pub const Profile = struct {
     /// For the perceptual, media-relative and saturation intents. At least one
     /// is there.
     intents: [3]?Pipeline = @splat(null),
+    /// The luminance of the darkest colour for each of `intents`.
+    black: [3]f64 = @splat(0),
 
     /// `input` is in 0..1 for each component; for Lab data, as PCSLAB encodes it.
     pub fn toRgb(self: *const Profile, intent: Intent, input: []const f64) color.Rgb {
         // The table of the intent, else the first of the profile (9.2).
-        const at = intent.table();
-        const p: *const Pipeline = if (self.intents[at]) |*p| p else if (self.intents[0]) |*p| p else if (self.intents[1]) |*p| p else if (self.intents[2]) |*p| p else return .black;
+        var at = intent.table();
+        if (self.intents[at] == null) at = if (self.intents[0] != null) 0 else if (self.intents[1] != null) 1 else 2;
+        const p: *const Pipeline = if (self.intents[at]) |*p| p else return .black;
+        var xyz = self.connection(p, input);
+        const black = self.black[at];
+        if (black > 0 and intent != .absolute) {
+            for (&xyz, d50) |*v, white| v.* = (v.* - white * black) / (1 - black);
+        }
+        return fromXyz(xyz);
+    }
+
+    /// Finds the black point of each of `intents`. `inks` is what a printer's
+    /// profile prints for black, if it says.
+    fn findBlack(self: *Profile, version4: bool, inks: ?[4]f64) void {
+        const darkest: []const f64 = if (inks) |*i| i else switch (self.data) {
+            .gray => &.{0},
+            .rgb => &.{ 0, 0, 0 },
+            .cmyk => &.{ 1, 1, 1, 1 },
+            .lab => &.{ 0, 128.0 / 255.0, 128.0 / 255.0 },
+        };
+        for (&self.intents, &self.black, 0..) |*p, *black, i| {
+            if (p.*) |*pipeline| {
+                // Version 4 fixes the black of its perceptual and saturation
+                // tables (ICC.1 6.3.4.3).
+                if (version4 and i != 1 and pipeline.* == .table) {
+                    black.* = 0.0034731;
+                    continue;
+                }
+                // A black lighter than L* 50 is no black: such a profile is odd.
+                const y = self.connection(pipeline, darkest)[1];
+                black.* = if (y > 0 and y < labToXyz(50, 0, 0)[1]) y else 0;
+            }
+        }
+    }
+
+    /// The colour in the connection space, XYZ relative to D50.
+    fn connection(self: *const Profile, p: *const Pipeline, input: []const f64) [3]f64 {
         switch (p.*) {
             .gray => |g| {
                 const y = g.curve.eval(if (input.len > 0) input[0] else 0);
                 const lum = if (g.lab) labToXyz(y * 100, 0, 0)[1] else y;
-                return fromXyz(.{ d50[0] * lum, lum, d50[2] * lum });
+                return .{ d50[0] * lum, lum, d50[2] * lum };
             },
             .matrix => |m| {
                 var v: [3]f64 = undefined;
                 for (&v, 0..) |*x, i| x.* = m.curves[i].eval(if (i < input.len) input[i] else 0);
                 var xyz: [3]f64 = undefined;
                 for (&xyz, 0..) |*x, i| x.* = m.m[3 * i] * v[0] + m.m[3 * i + 1] * v[1] + m.m[3 * i + 2] * v[2];
-                return fromXyz(xyz);
+                return xyz;
             },
             .table => |*t| {
                 const v = t.eval(input, self.data.channels());
-                return fromXyz(switch (t.encoding) {
+                return switch (t.encoding) {
                     .xyz => .{ v[0] * 65535 / 32768, v[1] * 65535 / 32768, v[2] * 65535 / 32768 },
                     .lab => labToXyz(v[0] * 100, v[1] * 255 - 128, v[2] * 255 - 128),
                     .lab_legacy => labToXyz(v[0] * 65535 * 100 / 65280, v[1] * 65535 / 256 - 128, v[2] * 65535 / 256 - 128),
-                });
+                };
             },
         }
     }
@@ -326,20 +371,19 @@ fn curves(b: Bytes, offset: usize, out: []Curve) Error!void {
     }
 }
 
-fn gridSize(grid: []const u8) Error!usize {
+fn gridSize(grid: []const u8, outputs: u8) Error!usize {
     var points: usize = 1;
     for (grid) |g| {
         if (g < 2) return error.BadProfile;
         points = std.math.mul(usize, points, g) catch return error.BadProfile;
     }
-    return std.math.mul(usize, points, 3) catch error.BadProfile;
+    return std.math.mul(usize, points, outputs) catch error.BadProfile;
 }
 
 /// `lut8Type` and `lut16Type` (10.10, 10.11).
-fn multiFunction(b: Bytes, data: Data, lab: bool) Error!Table {
+fn multiFunction(b: Bytes, n: u8, outputs: u8, lab: bool) Error!Table {
     const wide = b.is(0, "mft2");
-    const n: usize = data.channels();
-    if (try b.int(u8, 8) != n or try b.int(u8, 9) != 3) return error.BadProfile;
+    if (try b.int(u8, 8) != n or try b.int(u8, 9) != outputs) return error.BadProfile;
     // An 8-bit XYZ has no definition (10.11).
     if (!wide and !lab) return error.BadProfile;
     var grid: [4]u8 = @splat(0);
@@ -355,10 +399,10 @@ fn multiFunction(b: Bytes, data: Data, lab: bool) Error!Table {
         t.in[i] = if (wide) .{ .wide = d } else .{ .narrow = d };
         at += d.len;
     }
-    const clut = try b.slice(at, std.math.mul(usize, try gridSize(grid[0..n]), size) catch return error.BadProfile);
-    t.clut = .{ .grid = grid, .data = clut, .wide = wide };
+    const clut = try b.slice(at, std.math.mul(usize, try gridSize(grid[0..n], outputs), size) catch return error.BadProfile);
+    t.clut = .{ .grid = grid, .data = clut, .wide = wide, .outputs = outputs };
     at += clut.len;
-    for (0..3) |i| {
+    for (0..outputs) |i| {
         const d = try b.slice(at, out_entries * size);
         t.out[i] = if (wide) .{ .wide = d } else .{ .narrow = d };
         at += d.len;
@@ -377,26 +421,65 @@ fn aToB(b: Bytes, data: Data, lab: bool) Error!Table {
     const in_at = try b.int(u32, 28);
     var t: Table = .{ .encoding = if (lab) .lab else .xyz };
     // Required; an offset of 0 finds no curve there.
-    try curves(b, out_at, &t.out);
+    try curves(b, out_at, t.out[0..3]);
     if (mid_at != 0) try curves(b, mid_at, &t.mid);
-    if (matrix_at != 0) {
-        var m: [12]f64 = undefined;
-        for (&m, 0..) |*x, i| x.* = try b.fixed(@as(usize, matrix_at) + 4 * i);
-        t.matrix = m;
-    }
+    if (matrix_at != 0) t.matrix = try readMatrix(b, matrix_at);
     if (clut_at != 0) {
         if (in_at != 0) try curves(b, in_at, t.in[0..n]);
-        var grid: [4]u8 = @splat(0);
-        @memcpy(grid[0..n], try b.slice(clut_at, n));
-        const precision = try b.int(u8, @as(usize, clut_at) + 16);
-        if (precision != 1 and precision != 2) return error.BadProfile;
-        const len = std.math.mul(usize, try gridSize(grid[0..n]), precision) catch return error.BadProfile;
-        t.clut = .{ .grid = grid, .data = try b.slice(@as(usize, clut_at) + 20, len), .wide = precision == 2 };
+        t.clut = try readClut(b, clut_at, n, 3);
     } else if (n != 3) {
         // Fewer or more inputs than outputs need the grid (10.12.3).
         return error.BadProfile;
     }
     return t;
+}
+
+fn readMatrix(b: Bytes, offset: usize) Error![12]f64 {
+    var m: [12]f64 = undefined;
+    for (&m, 0..) |*x, i| x.* = try b.fixed(offset + 4 * i);
+    return m;
+}
+
+/// The grid of an `mAB ` or `mBA ` tag (10.12.3).
+fn readClut(b: Bytes, offset: usize, n: usize, outputs: u8) Error!Clut {
+    var grid: [4]u8 = @splat(0);
+    @memcpy(grid[0..n], try b.slice(offset, n));
+    const precision = try b.int(u8, offset + 16);
+    if (precision != 1 and precision != 2) return error.BadProfile;
+    const len = std.math.mul(usize, try gridSize(grid[0..n], outputs), precision) catch return error.BadProfile;
+    return .{ .grid = grid, .data = try b.slice(offset + 20, len), .wide = precision == 2, .outputs = outputs };
+}
+
+/// The inks a printer's profile gives for black, from its perceptual table
+/// from the connection space (`B2A0`), as black point compensation asks
+/// (ISO 18619).
+fn blackInks(b: Bytes, lab: bool) Error!?[4]f64 {
+    const t = try tag(b, "B2A0") orelse return null;
+    // L* 0, a* 0, b* 0, or X, Y and Z of 0, as the table encodes them.
+    const neutral: f64 = if (!lab) 0 else if (t.is(0, "mft2")) 32768.0 / 65535.0 else 128.0 / 255.0;
+    var v: [3]f64 = .{ 0, neutral, neutral };
+    if (t.is(0, "mft1") or t.is(0, "mft2")) return (try multiFunction(t, 3, 4, lab)).eval(&v, 3);
+    // `lutBToAType`: B curves, matrix, M curves, grid, A curves (10.13).
+    if (!t.is(0, "mBA ") or try t.int(u8, 8) != 3 or try t.int(u8, 9) != 4) return error.BadProfile;
+    var first: [3]Curve = undefined;
+    try curves(t, try t.int(u32, 12), &first);
+    for (&v, first) |*x, c| x.* = c.eval(x.*);
+    const matrix_at = try t.int(u32, 16);
+    if (matrix_at != 0) apply(try readMatrix(t, matrix_at), &v);
+    const mid_at = try t.int(u32, 20);
+    if (mid_at != 0) {
+        var mid: [3]Curve = undefined;
+        try curves(t, mid_at, &mid);
+        for (&v, mid) |*x, c| x.* = c.eval(x.*);
+    }
+    var out = Table.interpolate(try readClut(t, try t.int(u32, 24), 3, 4), &v);
+    const out_at = try t.int(u32, 28);
+    if (out_at != 0) {
+        var last: [4]Curve = undefined;
+        try curves(t, out_at, &last);
+        for (&out, last) |*x, c| x.* = c.eval(x.*);
+    }
+    return out;
 }
 
 fn xyzTag(b: Bytes, signature: *const [4]u8) Error!?[3]f64 {
@@ -416,15 +499,21 @@ pub fn parse(bytes: []const u8) Error!Profile {
     for ([_]*const [4]u8{ "A2B0", "A2B1", "A2B2" }, 0..) |signature, i| {
         const t = try tag(b, signature) orelse continue;
         p.intents[i] = .{ .table = if (t.is(0, "mft1") or t.is(0, "mft2"))
-            try multiFunction(t, data, lab)
+            try multiFunction(t, data.channels(), 3, lab)
         else if (t.is(0, "mAB "))
             try aToB(t, data, lab)
         else
             return error.BadProfile };
         any = true;
     }
+    const version4 = bytes.len > 8 and bytes[8] >= 4;
     // Tables come before the curve-and-matrix form (9.2).
-    if (any) return p;
+    if (any) {
+        // A table that cannot be read leaves the darkest inks for the black.
+        const inks = if (data == .cmyk and b.is(12, "prtr")) blackInks(b, lab) catch null else null;
+        p.findBlack(version4, inks);
+        return p;
+    }
     switch (data) {
         .gray => {
             const t = try tag(b, "kTRC") orelse return error.BadProfile;
@@ -444,6 +533,7 @@ pub fn parse(bytes: []const u8) Error!Profile {
         },
         .cmyk, .lab => return error.BadProfile,
     }
+    p.findBlack(version4, null);
     return p;
 }
 

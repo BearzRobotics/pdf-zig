@@ -29,4 +29,10 @@ M = [
  ("ri recolours", P, [("if (cs.paint == .color) cs.paint = .{ .color = cs.space.toRgb(cs.comps[0..cs.space.components()]) };", "")]),
  ("image intent", P, [("if (doc_.getName(st.dict, \"Intent\")) |name| space = space.withIntent(.fromName(name));", "")]),
  ("cache key", "src/image.zig", [("if (slot != null and slot.?.* != null and slot.?.*.?.key == key) {", "if (slot != null and slot.?.* != null) {")]),
+ ("not absolute", I, [("if (black > 0 and intent != .absolute) {", "if (black > 0) {")]),
+ ("pale black", I, [("black.* = if (y > 0 and y < labToXyz(50, 0, 0)[1]) y else 0;", "black.* = if (y > 0) y else 0;")]),
+ ("compensation", I, [("if (black > 0 and intent != .absolute) {", "if (black > 2 and intent != .absolute) {")]),
+ ("printers only", I, [("if (data == .cmyk and b.is(12, \"prtr\"))", "if (data == .cmyk)")]),
+ ("version 4 black", I, [("if (version4 and i != 1 and pipeline.* == .table) {", "if (version4 and i == 9) {")]),
+ ("reverse channels", I, [("if (!t.is(0, \"mBA \") or try t.int(u8, 8) != 3 or try t.int(u8, 9) != 4) return error.BadProfile;", "")]),
 ]

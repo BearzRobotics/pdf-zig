@@ -6,6 +6,7 @@
 
 - **`CalGray`, `CalRGB` and ICC profiles are converted to sRGB as they say** (`src/icc.zig`), instead
   of being taken as device colours. Rendering intents (`ri`, `RI`, an image's `Intent`) are honoured.
+  Black point compensation is applied, so a printer's black is the screen's black.
 - `color.Space` has a new case, `.icc`: **code that switches over a space must handle it.** An image
   that was `.rgb`, `.cmyk` or `.gray` may now be `.icc`; `components()` says how many samples it has.
 - `omissions.color_profile` is new.

@@ -3,7 +3,8 @@
 # For each ICC profile found, makes a page that fills squares in an ICCBased
 # space with it, and compares the colours pdf-zig gives (through `pdfsvg`) with
 # those of Little CMS (through Pillow), both to sRGB with the media-relative
-# intent. Profiles are used where they are and are not copied.
+# intent and black point compensation.
+# Profiles are used where they are and are not copied.
 # Exit status: 0 every compared profile is within LIMIT, 1 otherwise.
 import collections, glob, io, itertools, os, re, struct, subprocess, sys, zlib
 from PIL import Image, ImageCms
@@ -14,7 +15,9 @@ from common import binary
 LIMIT = 6
 # Profiles that differ by more, and why.
 COARSE = "few table points: the interpolations differ between them, and agree at them"
-KNOWN = {"CGATS001Compat-v2-micro.icc": COARSE, "ps_cmyk.icc": COARSE, "gray_to_k.icc": COARSE,
+ONE_TABLE = "only a perceptual table: Little CMS compensates only for an intent with a table of its own"
+KNOWN = {"ISO22028-2_ROMM-RGB.icc": ONE_TABLE, "PRMG_RGB-sRGB_based.icc": ONE_TABLE,
+         "Probev1_ICCv2.icc": COARSE, "Probev1_ICCv4.icc": COARSE, "CGATS001Compat-v2-micro.icc": COARSE, "ps_cmyk.icc": COARSE, "gray_to_k.icc": COARSE,
          "ITUR_2100_PQ_FULL.ICC": "HDR curves above 1: clipped here as ICC.1 10.18 says, not by Little CMS"}
 SPACES = {b"GRAY": (1, "L", 33), b"RGB ": (3, "RGB", 6), b"CMYK": (4, "CMYK", 4)}
 
@@ -57,7 +60,7 @@ def main():
         colours = list(itertools.product([round(i * 255 / (steps - 1)) for i in range(steps)], repeat=n))[:400]
         try:
             transform = ImageCms.buildTransform(ImageCms.ImageCmsProfile(io.BytesIO(profile)), srgb, mode, "RGB",
-                                                renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC, flags=ImageCms.Flags.NOOPTIMIZE)
+                                                renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC, flags=ImageCms.Flags.NOOPTIMIZE | ImageCms.Flags.BLACKPOINTCOMPENSATION)
         except ImageCms.PyCMSError:
             counts["Little CMS cannot"] += 1
             continue
