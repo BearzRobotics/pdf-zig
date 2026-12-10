@@ -5,8 +5,11 @@
 pub const engine = @import("engine.zig");
 pub const Engine = engine.Engine;
 pub const sandbox = @import("sandbox.zig");
+pub const session = @import("session.zig");
+pub const Session = session.Session;
 
 test {
     _ = @import("engine_tests.zig");
     _ = @import("sandbox_tests.zig");
+    _ = @import("session_tests.zig");
 }

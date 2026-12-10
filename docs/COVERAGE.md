@@ -50,7 +50,7 @@ plain objects being reachable through the library.
 |---|---|---|
 | Viewer preferences, outlines, page labels, destinations | Yes | |
 | Annotations (12.5) | Partly | listing, editing and appearances for the common types; the rest need their own appearance |
-| Actions (12.6) | Partly | read and reported wherever they sit, none performed; scripts are not yet run; the target dictionary of `GoToE` is not read |
+| Actions (12.6) | Partly | read and reported wherever they sit, none performed; form scripts run in `pdf_js`; the target dictionary of `GoToE` is not read |
 | Forms (12.7) | Partly | no FDF or XFA |
 | Signatures (12.8) | Partly | not PAdES validation; nothing is fetched |
 | Page transitions (12.4.4) | No | |

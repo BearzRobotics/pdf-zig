@@ -150,3 +150,18 @@ through the memory limit alone, which does not show that none can.
 Until this is settled, **the memory limit is not a safe limit,** and a program that runs scripts
 of untrusted files in its own process can be crashed by one.
 
+### Step D: the session
+
+`session.Session` (`create`, `open`, `dispatch`, `destroy`). `create` reads fields, scripts and
+document information and does not keep the document. Widgets are named by object number.
+
+- **Events:** keystroke, commit, a field's click, focus, blur and mouse, page open and close,
+  save, print, close, a reset the caller made, a timer.
+- **A change** gives a widget, its siblings, and what was set: value, formatted text, selection,
+  focus, hidden, read only, required, display; and the whole message as JSON.
+- **Requests:** alert, print, page, zoom, layout, console line, script error, timer.
+- **What pdf.js limits:** one dialog, print, page jump or zoom for each thing the user does.
+  Its scripting layer opens no URL and submits no form, so no request for either exists.
+- **Not given to scripts:** the file's name, path or size, and the user's name.
+- A reader of the data stops at 32 MiB (`TooLarge`), and one call gives at most 4 MiB of
+  changes and requests (`truncated`).
