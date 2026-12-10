@@ -31,6 +31,7 @@
 | `page_edit.zig` | Adding drawing to a page being edited, shared by flattening and stamps |
 | `flatten.zig` | Form widgets made part of their page's content |
 | `link.zig` | The links of a page: destinations, URIs and named actions. It follows none of them |
+| `action.zig` | The actions of the catalog, pages, annotations, fields and outline items, and document scripts, read and reported (decision 0026). Nothing is run |
 | `write.zig`, `annot.zig`, `outline.zig`, `form.zig` | Changes to a file, appended to it |
 | `compose.zig`, `compose_form.zig`, `compose_outline.zig`, `compose_pack.zig` | A new document from blank pages and pages of other documents: forms, bookmarks, and the compact output |
 | `image.zig` | Image samples to RGBA; masks; hand-off to a JPEG/JPX codec |

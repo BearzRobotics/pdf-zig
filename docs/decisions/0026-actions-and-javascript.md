@@ -96,3 +96,22 @@ caller passes. None of this has had an outside review.
   many forms and no others, and the engine was chosen.
 - **Fetching pdf.js** as a dependency, or its `pdfjs-dist` package, whose scripting is only
   there minified.
+
+## As built
+
+### Step A: actions
+
+`action.Reader`: `catalogActions`, `documentScripts`, `pageActions`, `actionsOf` (a dictionary)
+and `actionsOfObject`, with `chain` underneath. `link.list` is unchanged.
+
+- A chain is at most 256 actions, each before what its `Next` leads to; an action that leads
+  back to one above it ends there, and one shared by two branches is given in both. A reader
+  gives at most 100,000 actions and decodes 16 MiB of script; a stream shared by many fields is
+  decoded once.
+- `AA` is inherited through `Parent`, the nearest dictionary giving each trigger. `A` is not.
+- `GoToE`'s target dictionary, `Launch`'s platform dictionaries and a `Movie` action's other
+  entries are not read. `GoToDp` and `RichMediaExecute` give their name only.
+- `pdfinfo FILE -a` prints what a file holds.
+- **Checked against Poppler's `pdfinfo -js`** on the 1,139 test files of pdf.js 6.5.438 and its
+  XFA links: Poppler 26.01 finds scripts in 115, and `pdfinfo -a` here has every one of them in
+  114. The other, a fuzzed file, pdf-zig refuses for its encryption. No file crashed it.

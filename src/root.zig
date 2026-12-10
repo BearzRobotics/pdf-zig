@@ -33,6 +33,7 @@ pub const write = @import("write.zig");
 pub const annot = @import("annot.zig");
 pub const outline = @import("outline.zig");
 pub const link = @import("link.zig");
+pub const action = @import("action.zig");
 pub const viewer = @import("viewer.zig");
 pub const layers = @import("layers.zig");
 pub const flatten = @import("flatten.zig");
@@ -85,6 +86,7 @@ test {
     _ = @import("annot.zig");
     _ = @import("outline.zig");
     _ = @import("link.zig");
+    _ = @import("action_tests.zig");
     _ = @import("viewer_tests.zig");
     _ = @import("layers_tests.zig");
     _ = @import("outline_edit_tests.zig");

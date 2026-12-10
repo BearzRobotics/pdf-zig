@@ -130,7 +130,7 @@ pub fn objectTarget(a: Allocator, doc: *Document, page_list: pages.PageList, obj
     }
 }
 
-fn printable(s: []const u8) bool {
+pub fn printable(s: []const u8) bool {
     if (s.len == 0 or !std.unicode.utf8ValidateSlice(s)) return false;
     for (s) |c| if (c < 0x20 or c == 0x7f) return false;
     return true;
