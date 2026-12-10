@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 (2026-12-10)
+
+Colour management, replacement text, metadata, viewer preferences and layers, more editing, and
+encryption: sections 1 to 4 of the roadmap. **A viewer built with 0.12.0 needs changes before it
+compiles:** `color.Space` has the new case `.icc`, and `outline.EditError` has `WouldLoop`. Nothing
+here has been vetted or reviewed for security.
 
 ### Editing and security (decision 0025)
 
