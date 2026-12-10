@@ -20,7 +20,7 @@ colour spaces, output intents, and overprint and transfer settings passed on.
 
 | Item | Size | Notes |
 |---|---|---|
-| `ActualText` (14.9.4) | S to M | |
+| `ActualText` (14.9.4) | S to M | done, released in 0.13.0 |
 | Right-to-left text: first test real files, then decide | S, then unknown | measured (0023): 0.13% of 3000 files, no reversed order seen; nothing to do now |
 | Reading order from the tagged structure (14.8) | L | later, only if wanted |
 
@@ -64,9 +64,12 @@ The question for each is whether pdf-zig does it, or reads and hands it to the v
 | Print production | Trapping, OPI, printer's marks, PDF/X |
 | Standards profiles | Checking, and then creating, PDF/A and PDF/UA files |
 
-Before the designs, a chapter-by-chapter table of the standard against pdf-zig (supported,
-partly, planned, not yet considered) would replace the lists in this file and in
-`docs/architecture.md`.
+**Scope of the next release** (the maintainer, 2026-12-10): a core set, which is actions,
+JavaScript, listing media with its data, and the cheap read-and-report items (transitions,
+thumbnails, article threads, portfolios). The rest of the table comes later. JavaScript is
+designed first, with the reading of actions as its first step.
+
+`docs/COVERAGE.md` sets the standard against pdf-zig chapter by chapter.
 
 ### Open from finished work
 
