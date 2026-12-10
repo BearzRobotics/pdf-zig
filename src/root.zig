@@ -89,6 +89,7 @@ test {
     _ = @import("layers_tests.zig");
     _ = @import("outline_edit_tests.zig");
     _ = @import("annot_edit_tests.zig");
+    _ = @import("crypt_write_tests.zig");
     _ = @import("flatten.zig");
     _ = @import("flatten_tests.zig");
     _ = @import("flatten_text_tests.zig");

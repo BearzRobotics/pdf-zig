@@ -266,7 +266,54 @@ pub const Crypt = struct {
             },
         }
     }
+
+    /// The bytes of `data` as the file holds them for object `num gen`: for AES
+    /// an initialization vector and the CBC cipher text with its padding. The
+    /// vector is made from the key, the object and the data, so that nothing random
+    /// is needed; equal data in the same object encrypts alike, which shows only
+    /// that it was not changed.
+    pub fn encrypt(self: Crypt, a: Allocator, method: Method, num: u32, gen: u16, data: []const u8) Allocator.Error![]const u8 {
+        if (method == .none or method == .unsupported) return data;
+        var key: [32]u8 = undefined;
+        const klen = self.objectKey(num, gen, method, &key);
+        if (method == .rc4) {
+            const out = try a.dupe(u8, data);
+            rc4(key[0..klen], out);
+            return out;
+        }
+        const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
+        var mac = Hmac.init(self.key[0..self.key_len]);
+        var number: [8]u8 = undefined;
+        std.mem.writeInt(u32, number[0..4], num, .little);
+        std.mem.writeInt(u32, number[4..], gen, .little);
+        mac.update(&number);
+        mac.update(data);
+        var digest: [Hmac.mac_length]u8 = undefined;
+        mac.final(&digest);
+        // Padding fills the last block, a whole one when the data ends on one.
+        const pad: u8 = @intCast(16 - data.len % 16);
+        const out = try a.alloc(u8, 16 + data.len + pad);
+        out[0..16].* = digest[0..16].*;
+        const body = out[16..];
+        @memcpy(body[0..data.len], data);
+        @memset(body[data.len..], pad);
+        if (method == .aes128) {
+            cbcEncrypt(Aes128.initEnc(key[0..16].*), out[0..16].*, body);
+        } else cbcEncrypt(Aes256.initEnc(key[0..32].*), out[0..16].*, body);
+        return out;
+    }
 };
+
+fn cbcEncrypt(ctx: anytype, iv: [16]u8, data: []u8) void {
+    var prev = iv;
+    var i: usize = 0;
+    while (i < data.len) : (i += 16) {
+        var block: [16]u8 = data[i..][0..16].*;
+        for (&block, prev) |*x, p| x.* ^= p;
+        ctx.encrypt(data[i..][0..16], &block);
+        prev = data[i..][0..16].*;
+    }
+}
 
 fn cbcDecrypt(comptime Aes: type, ctx: anytype, iv: *[16]u8, src: []const u8, dst: []u8) void {
     _ = Aes;

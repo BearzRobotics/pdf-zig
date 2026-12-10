@@ -68,7 +68,7 @@ try upd.write(gpa, &writer.interface);                    // original file + the
 | `text.layout` | reading-order text with a box for every glyph; hit testing, search ranges and per-line rectangles |
 | `outline` | reads the bookmark tree (named destinations too); adds and removes bookmarks |
 | `link` | reads a page's links. It follows none: a URI is untrusted text, so check its scheme before opening it |
-| `write` | serializes objects; appends an incremental update with a classic table or a cross-reference stream. Refuses encrypted files and files that had to be repaired on open |
+| `write` | serializes objects; appends an incremental update with a classic table or a cross-reference stream. Encrypts what it adds to an encrypted file. Refuses files that had to be repaired on open |
 | `annot` | reads annotations; adds highlights, underlines (straight or squiggly), strike-outs, notes, ink and text boxes with appearance streams; edits and removes them |
 | `form` | finds AcroForm fields (groups, check boxes, radio groups, choices); fills text, check box, radio, combo and list fields |
 

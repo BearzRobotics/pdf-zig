@@ -244,6 +244,8 @@ pub fn documentTimeStamp(gpa: Allocator, doc: *Document, options: StampOptions, 
 
 fn writeSignature(gpa: Allocator, doc: *Document, options: Options, signer: Signer, w: *Io.Writer) Error!void {
     const stamp = options.format == .rfc3161;
+    // The signature's own string is not encrypted, which is not written yet.
+    if (doc.crypt != null) return error.Encrypted;
     // Everything before the signer's own work.
     var upd = try Update.init(gpa, doc);
     defer upd.deinit();

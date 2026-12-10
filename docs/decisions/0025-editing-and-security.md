@@ -114,3 +114,9 @@ turn for each step.
 ### Step C: generation numbers
 
 Measured first on a random sample of 3000 PDFs of the maintainer's collection (read only; counts only): 2998 opened, 4 of them repaired; of 2 829 346 references, **1** had a generation other than the object's, in one file that was not repaired. A mismatch is therefore the null object (`Document.resolve`), as the standard says and Poppler does; a repaired file is not checked, as its generations cannot be trusted. Looking up a page for a destination still goes by number alone.
+
+### Step D: editing encrypted files
+
+`Update.init` accepts an encrypted source; `Update.write` encrypts each written object's strings and stream data (`crypt.Crypt.encrypt`), carries `/Encrypt` to the new trailer and leaves `/ID`'s first string. A stream taken from the file is decrypted under its own number first; streams with their own `/Crypt` filter and metadata under `/EncryptMetadata false` are written as the file's rules say. The AES initialization vector is HMAC-SHA256 of the object number, generation and data under the file key, so writing needs no random source and the same edit gives the same bytes; equal data in the same object encrypts alike. Signing an encrypted file stays refused, as the signature's `/Contents` must not be encrypted and that is not written.
+
+Checked with `src/crypt_write_tests.zig` on the ten encrypted fixtures (RC4 40 and 128, AES-128, AES-256 R5 and R6, object streams, clear metadata); MuPDF decrypts the added stream and note on all ten and Poppler opens all ten.

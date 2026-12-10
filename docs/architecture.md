@@ -491,9 +491,11 @@ the reader. Reading stays in the document arena; everything an edit creates live
 - **Incremental update.** `write.Update.write` emits the original bytes unchanged, the new and
   changed objects (keeping their generations), a cross-reference section (a table, or a
   stream when the file's last section is one) with `/Prev`, and a trailer with a new second
-  `/ID` string. An empty update writes the file unchanged. Encrypted files and files whose
-  cross-reference data had to be rebuilt, at open or during editing, are refused
-  (`error.Encrypted`, `error.Repaired`) instead of written wrongly.
+  `/ID` string. An empty update writes the file unchanged. An encrypted file is edited with its own method and key (the
+  encryption dictionary is carried to the new trailer; the AES initialization vectors are derived
+  from the key, object and data, so nothing random is needed). Files whose cross-reference data had
+  to be rebuilt, at open or during editing, or with a method that cannot be written, are refused
+  (`error.Repaired`, `error.Encrypted`), as is signing an encrypted file.
 - **Undo.** An edit only appends, so cutting the bytes back to their earlier length undoes it.
 - **What is touched.** Only objects the edit needs: an annotated page gets an `/Annots` array
   of its own (an array object may be shared), outline edits find items by walking the tree,
