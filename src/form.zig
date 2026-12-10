@@ -359,41 +359,53 @@ pub const embedded_name = "PzE";
 /// Sets the text of a text field or an editable combo box. The value of a
 /// password field is not stored: it is only shown, masked, in the appearance.
 pub fn setText(upd: *Update, field: Field, value: []const u8) Error!void {
-    return fillText(upd, field, value, null);
+    return fillText(upd, field, value, null, null);
 }
 
 /// `setText`, drawn with an embedded font.
 pub fn setTextWith(upd: *Update, field: Field, value: []const u8, typeface: Typeface) Error!void {
-    return fillText(upd, field, value, typeface);
+    return fillText(upd, field, value, null, typeface);
 }
 
-fn fillText(upd: *Update, field: Field, value: []const u8, typeface: ?Typeface) Error!void {
+/// `setText` for a value shown in another form, as a format script gives it
+/// (12.6.3): `/V` gets `value` and the appearance shows `shown`. A password
+/// field shows its value, masked.
+pub fn setTextShown(upd: *Update, field: Field, value: []const u8, shown: []const u8, typeface: ?Typeface) Error!void {
+    return fillText(upd, field, value, shown, typeface);
+}
+
+fn fillText(upd: *Update, field: Field, value: []const u8, shown: ?[]const u8, typeface: ?Typeface) Error!void {
     if (field.read_only) return error.ReadOnly;
     if (field.kind != .text and field.kind != .combo) return error.WrongKind;
     if (field.num == 0) return error.DirectObject;
     try requireIndirectWidgets(field);
     const a = upd.allocator();
     if (field.kind == .combo) {
-        if (optionIndex(field, value)) |i| return storeText(upd, field, field.exports[i], field.options[i], typeface);
+        if (optionIndex(field, value)) |i| return storeText(upd, field, field.exports[i], shown orelse field.options[i], typeface);
         // A combo box without choices cannot restrict anything.
         if (!field.editable and field.options.len > 0) return error.NotAnOption;
     }
 
-    // A single-line field has no line breaks; control characters are dropped.
+    const text = try cleanText(a, value, field.multiline);
+    if (field.max_len) |m| {
+        const count = std.unicode.utf8CountCodepoints(text) catch text.len;
+        if (count > m) return error.TooLong;
+    }
+    const drawn = if (shown) |s| if (field.password) text else try cleanText(a, s, field.multiline) else text;
+    return storeText(upd, field, text, drawn, typeface);
+}
+
+/// A single-line field has no line breaks; control characters are dropped.
+fn cleanText(a: Allocator, value: []const u8, multiline: bool) Allocator.Error![]const u8 {
     var clean: std.ArrayList(u8) = .empty;
     for (value, 0..) |c, i| {
         // CR LF is one break; the LF stands for both.
         if (c == '\r' and i + 1 < value.len and value[i + 1] == '\n') continue;
         if (c == '\n' or c == '\r') {
-            try clean.append(a, if (field.multiline) '\n' else ' ');
+            try clean.append(a, if (multiline) '\n' else ' ');
         } else if (c >= 0x20 or c == '\t') try clean.append(a, c);
     }
-    const text = clean.items;
-    if (field.max_len) |m| {
-        const count = std.unicode.utf8CountCodepoints(text) catch text.len;
-        if (count > m) return error.TooLong;
-    }
-    return storeText(upd, field, text, text, typeface);
+    return clean.items;
 }
 
 /// The choice that `choice` names, by its export value or its display text.

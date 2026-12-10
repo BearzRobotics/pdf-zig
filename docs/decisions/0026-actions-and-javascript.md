@@ -165,3 +165,10 @@ document information and does not keep the document. Widgets are named by object
 - **Not given to scripts:** the file's name, path or size, and the user's name.
 - A reader of the data stops at 32 MiB (`TooLarge`), and one call gives at most 4 MiB of
   changes and requests (`truncated`).
+
+### Step E: writing the results
+
+`pdf_js.apply` rather than a function of `form.zig`, since the changes are the module's; the core
+gained `form.setTextShown`, which stores one text and draws another. `apply` writes fields marked
+read only, writes value, display, hidden, read only and required, and **not** colours or list
+items a script changed. It counts the values it could not write.
