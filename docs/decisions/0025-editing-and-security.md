@@ -120,3 +120,17 @@ Measured first on a random sample of 3000 PDFs of the maintainer's collection (r
 `Update.init` accepts an encrypted source; `Update.write` encrypts each written object's strings and stream data (`crypt.Crypt.encrypt`), carries `/Encrypt` to the new trailer and leaves `/ID`'s first string. A stream taken from the file is decrypted under its own number first; streams with their own `/Crypt` filter and metadata under `/EncryptMetadata false` are written as the file's rules say. The AES initialization vector is HMAC-SHA256 of the object number, generation and data under the file key, so writing needs no random source and the same edit gives the same bytes; equal data in the same object encrypts alike. Signing an encrypted file stays refused, as the signature's `/Contents` must not be encrypted and that is not written.
 
 Checked with `src/crypt_write_tests.zig` on the ten encrypted fixtures (RC4 40 and 128, AES-128, AES-256 R5 and R6, object streams, clear metadata); MuPDF decrypts the added stream and note on all ten and Poppler opens all ten.
+
+### Step E: writing encrypted files
+
+`write.Encryption` (`crypt.Setup`) is an option of `compose.Builder`: an `std.Io` for the random key and salts, the two passwords, `Permissions` and `attachments_only`. There is no `method` field, as only AES-256 R6 is written. There is no separate whole-file rewrite function: an existing document is rewritten by importing its pages, which carries what `importPages` carries and no more. `/EncryptMetadata` is always true. The file is headed `%PDF-2.0`.
+
+Two things the design did not foresee, both because the library could not read what it was to write: **the owner password now opens files** (algorithm 7 up to R4, algorithm 2.A for R5 and R6), and **`/EFF` is now read**.
+
+**`/EFF` is poorly supported by readers.** With attachments only, MuPDF and Poppler ignore `/EFF`. Each embedded file stream therefore also names its filter itself (`/Filter [/Crypt ...]`), which MuPDF follows; Poppler 26.01 still cannot save such an attachment. `/CheckSum` is left out in this mode, as it would stand unencrypted. The files' names and descriptions are in the clear, and this library, like MuPDF, asks for the password to open the document although the standard would allow reading it without.
+
+Checked with `src/encrypt_new_tests.zig`; the owner password on eleven fixtures made by qpdf. By hand: Poppler (`pdftotext`, `pdfinfo`, `pdfdetach`) and MuPDF (`mutool draw`, `show`) open the new files with either password and refuse wrong ones. **qpdf was not run** (it cannot open files on the development machine).
+
+### Step F: password normalisation
+
+Nothing built; `HANDOFF-viewer.md` says that the viewer normalises.

@@ -263,8 +263,8 @@ Import all the pages you want from a document in one call: shared fonts and imag
 then copied once, and links between those pages keep working. Pages keep their content,
 annotations, links, hidden layers, fillable form fields and the bookmarks that lead to them.
 Fields or form fonts that would share a name with an earlier import are renamed (`name_2`).
-Document information, page labels, accessibility tags, scripts and signatures are not carried. An encrypted source is refused unless `allow_decrypted_output` is set, because the
-new file is not encrypted. Leaving a page out is **not redaction**: pages often share
+Document information, page labels, accessibility tags, scripts and signatures are not carried. An encrypted source is refused unless `allow_decrypted_output` is set or the new
+document is encrypted (`Options.encryption`: AES-256, passwords and permissions). Leaving a page out is **not redaction**: pages often share
 resources, which are copied whole. Details in `docs/architecture.md`, "New documents".
 Drawing content on new pages is not supported yet.
 
@@ -272,7 +272,7 @@ Drawing content on new pages is not supported yet.
 
 | Area | State |
 |---|---|
-| Encryption | the standard security handler: RC4 40-128 bit, AES-128, AES-256 (R5, R6), user password (`Options.password`, empty by default); other handlers give `error.UnsupportedEncryption`, a wrong password `error.PasswordRequired` |
+| Encryption | the standard security handler: RC4 40-128 bit, AES-128, AES-256 (R5, R6), user or owner password (`Options.password`, empty by default); new documents can be written with AES-256 (R6); other handlers give `error.UnsupportedEncryption`, a wrong password `error.PasswordRequired` |
 | File structure | header, cross-reference tables and streams, `/Prev` chains, hybrid files, object streams, incremental updates; **repair** by scanning when the table is damaged |
 | Filters | Flate, LZW, ASCII85, ASCIIHex, RunLength, PNG and TIFF predictors. DCT, JPX, JBIG2 and CCITT are passed on by `Document.decodeStream`, which reports the first one in `rest` (`image.decode` decodes CCITT and most JBIG2) |
 | Page tree | inherited `Resources`, `MediaBox`, `CropBox`, `Rotate`; `UserUnit`; wrong `/Count` and cycles tolerated |

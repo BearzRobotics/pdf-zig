@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const flate = std.compress.flate;
 const object = @import("object.zig");
 const serial = @import("write.zig");
+const crypt = @import("crypt.zig");
 
 const Object = object.Object;
 
@@ -72,15 +73,19 @@ pub const Pack = struct {
 
     /// Writes the pack to `w` as object stream `stream_num`, records in `table`
     /// where its objects now are, and empties the pack.
-    pub fn close(self: *Pack, gpa: Allocator, w: *Io.Writer, stream_num: u32, table: Table) Allocator.Error!void {
+    /// With `seal` the stream is encrypted.
+    pub fn close(self: *Pack, gpa: Allocator, w: *Io.Writer, stream_num: u32, table: Table, seal: ?crypt.Crypt) Allocator.Error!void {
         // The stream begins with each object's number and offset.
         var plain: std.ArrayList(u8) = .empty;
         defer plain.deinit(gpa);
         for (self.nums.items, self.starts.items) |num, start| try plain.print(gpa, "{d} {d} ", .{ num, start });
         const first = plain.items.len;
         try plain.appendSlice(gpa, self.data.items);
-        const squeezed = try compress(gpa, plain.items);
-        defer gpa.free(squeezed);
+        const compressed = try compress(gpa, plain.items);
+        defer gpa.free(compressed);
+        var sealed: std.heap.ArenaAllocator = .init(gpa);
+        defer sealed.deinit();
+        const squeezed = if (seal) |c| try c.encrypt(sealed.allocator(), c.stream_method, stream_num, 0, compressed) else compressed;
 
         w.print("{d} 0 obj\n<< /Type /ObjStm /N {d} /First {d} /Filter /FlateDecode /Length {d} >>\nstream\n", .{ stream_num, self.nums.items.len, first, squeezed.len }) catch return error.OutOfMemory;
         w.writeAll(squeezed) catch return error.OutOfMemory;
@@ -107,7 +112,7 @@ pub fn compress(gpa: Allocator, data: []const u8) Allocator.Error![]u8 {
 }
 
 /// The objects the trailer names.
-pub const Trailer = struct { root: u32, info: ?u32 = null };
+pub const Trailer = struct { root: u32, info: ?u32 = null, encrypt: ?u32 = null };
 
 /// Writes the cross-reference stream, itself object `own` at offset `own_at`,
 /// and the end of the file. `locations` has every other object; entry 0 and any
@@ -164,6 +169,7 @@ pub fn writeXref(gpa: Allocator, w: *Io.Writer, locations: []const Location, own
         .{ "Filter", .{ .name = "FlateDecode" } },
     });
     if (trailer.info) |num| dict = try serial.dictWith(a, dict, "Info", .{ .ref = .{ .num = num } });
+    if (trailer.encrypt) |num| dict = try serial.dictWith(a, dict, "Encrypt", .{ .ref = .{ .num = num } });
     w.print("{d} 0 obj\n", .{own}) catch return error.OutOfMemory;
     serial.writeObject(w, .{ .stream = .{ .dict = dict, .data = squeezed } }) catch return error.OutOfMemory;
     w.print("\nendobj\nstartxref\n{d}\n%%EOF\n", .{own_at}) catch return error.OutOfMemory;

@@ -27,6 +27,7 @@ const labels = @import("labels.zig");
 const attachments = @import("attachments.zig");
 const interp = @import("interp.zig");
 const serial = @import("write.zig");
+const crypt = @import("crypt.zig");
 const compose_form = @import("compose_form.zig");
 const compose_outline = @import("compose_outline.zig");
 const pack = @import("compose_pack.zig");
@@ -46,6 +47,10 @@ pub const Options = struct {
     max_bytes: usize = 1 << 30,
     /// Most objects in the file.
     max_objects: u32 = 8_000_000,
+    /// Encrypt the new document (AES-256) with these passwords and permissions
+    /// (`write.Encryption`). Importing from an encrypted file then needs no
+    /// `ImportOptions.allow_decrypted_output`.
+    encryption: ?serial.Encryption = null,
 };
 
 pub const ImportOptions = struct {
@@ -151,9 +156,29 @@ pub const Builder = struct {
     bookmarks: std.ArrayList(compose_outline.Item) = .empty,
     /// What names and bookmarks take of `Options.max_bytes`.
     extra_bytes: usize = 0,
+    /// The key and encryption dictionary, when the document is encrypted.
+    sealed: ?crypt.Created = null,
 
     pub fn init(gpa: Allocator, options: Options) Builder {
-        return .{ .gpa = gpa, .options = options, .arena = std.heap.ArenaAllocator.init(gpa) };
+        return .{
+            .gpa = gpa,
+            .options = options,
+            .arena = std.heap.ArenaAllocator.init(gpa),
+            .sealed = if (options.encryption) |setup| crypt.create(setup) else null,
+        };
+    }
+
+    fn sealing(self: *const Builder) ?crypt.Crypt {
+        return if (self.sealed) |s| s.crypt else null;
+    }
+
+    /// `o` as it is written: encrypted, from `a`, when the document is.
+    fn sealedObject(self: *const Builder, a: Allocator, num: u32, o: Object) Error!Object {
+        const c = self.sealing() orelse return o;
+        return c.encryptObject(a, o, num, 0, 0) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooDeep => error.TooLarge,
+        };
     }
 
     const Embedded = struct {
@@ -344,7 +369,9 @@ pub const Builder = struct {
         try params.append(a, .{ .key = "Size", .value = .{ .integer = @intCast(data.len) } });
         if (options.modified.len > 0) try params.append(a, .{ .key = "ModDate", .value = .{ .string = try a.dupe(u8, options.modified) } });
         const digest = std.crypto.hash.Md5.hashResult(data);
-        try params.append(a, .{ .key = "CheckSum", .value = .{ .string = try a.dupe(u8, &digest) } });
+        // With only the attachments encrypted it would stand in the clear.
+        const exposed = if (self.options.encryption) |e| e.attachments_only else false;
+        if (!exposed) try params.append(a, .{ .key = "CheckSum", .value = .{ .string = try a.dupe(u8, &digest) } });
         var entries: std.ArrayList(Entry) = .empty;
         try entries.append(a, .{ .key = "Type", .value = .{ .name = "EmbeddedFile" } });
         if (options.mime.len > 0) try entries.append(a, .{ .key = "Subtype", .value = .{ .name = options.mime } });
@@ -500,7 +527,7 @@ pub const Builder = struct {
     /// for one, are then copied once, and links between them keep working.
     /// `doc` can be closed afterwards. A call that fails adds nothing.
     pub fn importPages(self: *Builder, doc: *Document, indices: []const usize, options: ImportOptions) Error!void {
-        if (doc.crypt != null and !options.allow_decrypted_output) return error.Encrypted;
+        if (doc.crypt != null and !options.allow_decrypted_output and self.sealed == null) return error.Encrypted;
         while (true) {
             const mark = self.snapshot();
             errdefer self.restore(mark);
@@ -679,11 +706,14 @@ pub const Builder = struct {
                 return;
             }
         }
+        var seal: std.heap.ArenaAllocator = .init(self.gpa);
+        defer seal.deinit();
+        const written = try self.sealedObject(seal.allocator(), num, o);
         const at = self.body.items.len;
         {
             var out: Io.Writer.Allocating = .fromArrayList(self.gpa, &self.body);
             defer self.body = out.toArrayList();
-            try putObject(&out.writer, num, o);
+            try putObject(&out.writer, num, written);
         }
         if (self.size() > self.options.max_bytes) return error.TooLarge;
         self.offsets.items[num - first_free_num] = .{ .at = at };
@@ -699,7 +729,7 @@ pub const Builder = struct {
             defer self.body = out.toArrayList();
             // `close` records locations by object number; this list starts at
             // the first free one.
-            try self.pending.close(self.gpa, &out.writer, num, .{ .items = self.offsets.items, .first = first_free_num });
+            try self.pending.close(self.gpa, &out.writer, num, .{ .items = self.offsets.items, .first = first_free_num }, self.sealing());
         }
         if (self.size() > self.options.max_bytes) return error.TooLarge;
         self.offsets.items[num - first_free_num] = .{ .at = at };
@@ -727,7 +757,8 @@ pub const Builder = struct {
     pub fn write(self: *const Builder, w: *Io.Writer) Error!void {
         if (self.page_list.items.len == 0) return error.NoPages;
         // The comment's high bytes say that the file is binary (7.5.2).
-        const header = if (self.version2) "%PDF-2.0\n%\xe2\xe3\xcf\xd3\n" else "%PDF-1.7\n%\xe2\xe3\xcf\xd3\n";
+        // Revision 6 encryption is PDF 2.0's.
+        const header = if (self.version2 or self.sealed != null) "%PDF-2.0\n%\xe2\xe3\xcf\xd3\n" else "%PDF-1.7\n%\xe2\xe3\xcf\xd3\n";
 
         // What follows the body: the pages, their tree, the outline and the
         // catalog in object streams, then the cross-reference stream.
@@ -960,8 +991,11 @@ pub const Tail = struct {
 
     /// Adds stream `o` as object `num`, as it is.
     pub fn addStream(self: *Tail, num: u32, o: Object) Error!void {
+        var seal: std.heap.ArenaAllocator = .init(self.builder.gpa);
+        defer seal.deinit();
+        const written = try self.builder.sealedObject(seal.allocator(), num, o);
         self.locations.items[num] = .{ .at = self.base + self.out.written().len };
-        try putObject(&self.out.writer, num, o);
+        try putObject(&self.out.writer, num, written);
     }
 
     fn addValue(self: *Tail, num: u32, value: []const u8) Error!void {
@@ -973,11 +1007,21 @@ pub const Tail = struct {
         if (self.pending.nums.items.len == 0) return;
         const num = try self.newNumber();
         self.locations.items[num] = .{ .at = self.base + self.out.written().len };
-        try self.pending.close(self.builder.gpa, &self.out.writer, num, .{ .items = self.locations.items });
+        try self.pending.close(self.builder.gpa, &self.out.writer, num, .{ .items = self.locations.items }, self.builder.sealing());
     }
 
     fn finish(self: *Tail, info: ?u32) Error!void {
         try self.flush();
+        // The encryption dictionary stands alone and in the clear.
+        var encrypt_num: ?u32 = null;
+        if (self.builder.sealed) |*sealed| {
+            var scratch: std.heap.ArenaAllocator = .init(self.builder.gpa);
+            defer scratch.deinit();
+            const num = try self.newNumber();
+            encrypt_num = num;
+            self.locations.items[num] = .{ .at = self.base + self.out.written().len };
+            try putObject(&self.out.writer, num, .{ .dict = try sealed.dictionary(scratch.allocator()) });
+        }
         const own = try self.newNumber();
         const own_at = self.base + self.out.written().len;
         // Both file identifiers are a digest of the content (14.4).
@@ -986,7 +1030,7 @@ pub const Tail = struct {
         hash.update(self.out.written());
         var digest: [16]u8 = undefined;
         hash.final(&digest);
-        try pack.writeXref(self.builder.gpa, &self.out.writer, self.locations.items, own, own_at, .{ .root = catalog_num, .info = info }, digest);
+        try pack.writeXref(self.builder.gpa, &self.out.writer, self.locations.items, own, own_at, .{ .root = catalog_num, .info = info, .encrypt = encrypt_num }, digest);
     }
 };
 
@@ -1115,13 +1159,6 @@ pub const Copy = struct {
 
     fn stream(self: *Copy, a: Allocator, st: object.Stream) Error!object.Stream {
         const doc = self.doc;
-        // A crypt filter of their own for attachments (`/EFF`) is not read, so
-        // their data cannot be decrypted correctly.
-        if (st.encrypted and std.mem.eql(u8, doc.getName(st.dict, "Type") orelse "", "EmbeddedFile")) {
-            if (doc.getName(doc.encrypt_dict, "EFF")) |eff| {
-                if (!std.mem.eql(u8, eff, doc.getName(doc.encrypt_dict, "StmF") orelse "Identity")) return error.UnsupportedFilter;
-            }
-        }
         // `/Filter /Crypt` says how the source was encrypted, which the copy is not.
         const data = doc.storedStreamData(a, st) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,

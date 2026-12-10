@@ -795,6 +795,11 @@ pub const Document = struct {
                 var encrypted = !std.mem.eql(u8, ty, "XRef");
                 if (std.mem.eql(u8, ty, "Metadata") and !c.encrypt_metadata) encrypted = false;
                 var own_method: ?crypt.Method = null;
+                // Attached files may have a method of their own (`/EFF`).
+                if (std.mem.eql(u8, ty, "EmbeddedFile") and c.file_method != c.stream_method) {
+                    own_method = c.file_method;
+                    encrypted = c.file_method != .none;
+                }
                 if (self.ownCryptFilter(st.dict)) |name| {
                     own_method = self.cryptMethod(self.encrypt_dict, name);
                     encrypted = own_method.? != .none;

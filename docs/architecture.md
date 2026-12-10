@@ -143,8 +143,8 @@ way to change a PDF: it appends to the file and keeps everything in it.
   attachments, structure and output intents. **It is not redaction:** a resource dictionary
   that pages share is copied whole, and a field with widgets on several pages keeps its
   value when only one of those pages is imported.
-- **Encrypted sources** need `ImportOptions.allow_decrypted_output`, as the output is not
-  encrypted. Repaired sources are fine.
+- **Encrypted sources** need `ImportOptions.allow_decrypted_output`, unless the new document
+  is encrypted (`Options.encryption`). Repaired sources are fine.
 
 ## Signatures
 
@@ -437,21 +437,19 @@ smaller raised or lowered pieces join the nearest one within half a font size.
   **not PAdES validation** (ETSI EN 319 102-1, not read), and CAdES is not checked for
   conformance to its profiles. Nothing is fetched, so revocation rests on data at hand.
   Whether changes after signing are permitted is not judged.
-- In new documents: encryption.
+- Writing encrypted files by any method but AES-256 (revision 6), and certificate encryption.
 - Embedding fonts with CFF outlines (`.otf`) or from collections (`.ttc`), and text
   shaping.
 - Public-key security handlers: `error.UnsupportedEncryption`. (The standard handler is read: see `crypt.zig`.)
 - SASLprep's normalization (NFKC) is not applied to R5 and R6 passwords. A password
   typed in composed form, as keyboards usually give it, is unaffected; one with
   decomposed accents, or compatibility characters that the writer normalized, will not
-  open the file. The owner password is not used. A separate crypt filter for embedded
-  files (`/EFF`) is not read.
+  open the file. Permission bits (`/P`) are recorded, not enforced.
 - Shadings of type 1 and 4 to 7 are turned into triangles (`mesh.zig`, decision 0021), so very
   large zoom can show facets. Types 2 and 3 are colour stops.
 - Transparency (decision 0021): groups are `begin_group` and `end_group`, soft masks of the graphics
   state are lists of their own. Blending is left to the renderer, in RGB: a group's colour space is
   not honoured. `AIS` is not read. (Soft masks of images are applied to their pixels.)
-- Visibility expressions (`/VE`) of optional content are not evaluated.
 - Predefined CMaps other than Identity need the data of the optional `pdf_cjk` module
   (decision 0010). Without it they are treated as the identity (CIDs equal codes), so CJK text
   without `/ToUnicode` may have no Unicode.
@@ -476,8 +474,17 @@ with the object number and generation), so decrypted content can live in a scrat
 Objects inside object streams are not decrypted separately; the object stream is. Cross-reference
 streams, the encryption dictionary itself, a stream with an identity `/Crypt` filter and, with
 `/EncryptMetadata false`, the metadata stream are left alone. A stream naming another filter
-with `/Crypt` is decrypted with that filter's method. A method that is not recognised is an
-error, never treated as unencrypted.
+with `/Crypt` is decrypted with that filter's method, and embedded files with that of `/EFF`
+when it differs. A method that is not recognised is an error, never treated as unencrypted.
+
+A password that is not the user's is tried as the owner's (up to R4 by recovering the user
+password from `/O`; for R5 and R6 against `/O` with `/U`).
+
+**Writing a new document** (`compose.Options.encryption`): `crypt.create` makes a random file key
+and the dictionary's entries (AES-256, R6). Streams and object streams are encrypted as they are
+serialized; the encryption dictionary and the cross-reference stream are not. With
+`attachments_only` the strings and other streams stay clear and each embedded file also names
+`StdCF` in its own `/Filter`, for readers that skip `/EFF`.
 
 ## Text layout, outlines, writing, annotations and forms
 

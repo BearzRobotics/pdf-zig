@@ -24,8 +24,10 @@ const object = @import("object.zig");
 const document = @import("document.zig");
 const Object = object.Object;
 const crypt = @import("crypt.zig");
+/// How `compose` encrypts a new document.
+pub const Encryption = crypt.Setup;
+pub const Permissions = crypt.Permissions;
 const Dict = object.Dict;
-const max_encrypt_depth = 256;
 const Entry = object.Entry;
 const Ref = object.Ref;
 const Document = document.Document;
@@ -328,7 +330,7 @@ pub const Update = struct {
     pub fn init(gpa: Allocator, doc: *Document) Error!Update {
         // Objects are held in plain form and encrypted as they are written, with
         // the file's own method and key (0025, D).
-        if (doc.crypt) |c| if (c.stream_method == .unsupported or c.string_method == .unsupported) return error.Encrypted;
+        if (doc.crypt) |c| if (c.stream_method == .unsupported or c.string_method == .unsupported or c.file_method == .unsupported) return error.Encrypted;
         if (doc.repaired) return error.Repaired;
         var top: u32 = 0;
         // `/Size` may be above the highest number in use. It is not followed to
@@ -425,7 +427,10 @@ pub const Update = struct {
             var object_arena = std.heap.ArenaAllocator.init(gpa);
             defer object_arena.deinit();
             var o = self.changed.get(num).?;
-            if (doc.crypt) |c| o = try self.encrypted(object_arena.allocator(), c, o, num, self.generation(num), 0);
+            if (doc.crypt) |c| o = c.encryptObject(object_arena.allocator(), o, num, self.generation(num), 0) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooDeep => return error.InvalidObject,
+            };
             writeObject(sw, o) catch return error.OutOfMemory;
             sw.writeAll("\nendobj\n") catch return error.OutOfMemory;
         }
@@ -444,43 +449,6 @@ pub const Update = struct {
 
         w.writeAll(doc.data) catch return error.WriteFailed;
         w.writeAll(sec.written()) catch return error.WriteFailed;
-    }
-
-    /// `o`, a value of object `num gen`, with its strings and stream data
-    /// encrypted. Allocated from `a`.
-    fn encrypted(self: *Update, a: Allocator, c: crypt.Crypt, o: Object, num: u32, gen: u16, depth: usize) Error!Object {
-        // The encryption dictionary is never encrypted.
-        if (num == c.encrypt_obj) return o;
-        if (depth > max_encrypt_depth) return error.InvalidObject;
-        switch (o) {
-            .string => |s| return .{ .string = try c.encrypt(a, c.string_method, num, gen, s) },
-            .array => |arr| {
-                const out = try a.alloc(Object, arr.len);
-                for (arr, out) |item, *slot| slot.* = try self.encrypted(a, c, item, num, gen, depth + 1);
-                return .{ .array = out };
-            },
-            .dict => |d| return .{ .dict = try self.encryptedDict(a, c, d, num, gen, depth) },
-            .stream => |st| {
-                // Data taken from the file is still as the file holds it, under
-                // its own object's key.
-                var data = st.data;
-                if (st.encrypted) data = try c.decrypt(a, st.crypt_method orelse c.stream_method, st.num, st.gen, data);
-                const kind = if (st.dict.get("Type")) |t| (t.asName() orelse "") else "";
-                const exempt = std.mem.eql(u8, kind, "XRef") or (std.mem.eql(u8, kind, "Metadata") and !c.encrypt_metadata);
-                const method: crypt.Method = st.crypt_method orelse if (exempt) .none else c.stream_method;
-                return .{ .stream = .{
-                    .dict = try self.encryptedDict(a, c, st.dict, num, gen, depth),
-                    .data = try c.encrypt(a, method, num, gen, data),
-                } };
-            },
-            else => return o,
-        }
-    }
-
-    fn encryptedDict(self: *Update, a: Allocator, c: crypt.Crypt, d: Dict, num: u32, gen: u16, depth: usize) Error!Dict {
-        const out = try a.alloc(Entry, d.entries.len);
-        for (d.entries, out) |e, *slot| slot.* = .{ .key = e.key, .value = try self.encrypted(a, c, e.value, num, gen, depth + 1) };
-        return .{ .entries = out };
     }
 
     /// The entries every trailer carries: Root, Info and ID of the previous one.

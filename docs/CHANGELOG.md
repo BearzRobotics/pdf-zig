@@ -15,6 +15,11 @@
 - **Encrypted files can be edited.** `write.Update` no longer refuses them: what it adds is
   encrypted with the file's method and key (RC4, AES-128, AES-256). Signing an encrypted file is
   still refused (`error.Encrypted`).
+- **New documents can be encrypted:** `compose.Options.encryption` (`write.Encryption`) writes
+  AES-256 (revision 6) with a user and an owner password and permission bits, or encrypts only
+  the attached files. Importing from an encrypted file then needs no `allow_decrypted_output`.
+- **The owner password opens a file** (all revisions); `Document.crypt.?.owner` says it was used.
+- **`/EFF` is read:** attachments with a crypt filter of their own decrypt, and can be copied.
 - **A reference with the wrong generation is null** (7.3.10), unless the file was repaired. In a
   sample of 3000 files, 1 reference in 2.8 million in one file differed.
 

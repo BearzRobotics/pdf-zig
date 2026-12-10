@@ -461,29 +461,6 @@ test "every link by name is kept, however badly the name tree is built" {
     try expectNamedLinks(a, try namedLinks(a, 3000, &.{tree}), 3000);
 }
 
-test "an attachment encrypted in a way that is not read is not copied as noise" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    for ([_]bool{ false, true }) |own_filter| {
-        var doc = try pdf.Document.open(a, @embedFile("enc_aes_128.pdf"), .{});
-        defer doc.deinit();
-        const kept = doc.arena.allocator();
-        // No fixture has an attachment, so the page's contents are made to
-        // call themselves one.
-        const list = try pdf.pages.PageList.build(&doc);
-        const num = pdf.pages.page(&doc, list, 0).?.dict.get("Contents").?.ref.num;
-        var contents = doc.getObject(num).stream;
-        contents.dict = try pdf.write.dictWith(kept, contents.dict, "Type", .{ .name = "EmbeddedFile" });
-        try doc.cache.put(kept, num, .{ .stream = contents });
-        if (own_filter) doc.encrypt_dict = try pdf.write.dictWith(kept, doc.encrypt_dict, "EFF", .{ .name = "Identity" });
-        var b = Builder.init(testing.allocator, .{});
-        defer b.deinit();
-        const result = b.importPages(&doc, &.{0}, .{ .allow_decrypted_output = true });
-        if (own_filter) try testing.expectError(error.UnsupportedFilter, result) else try result;
-    }
-}
-
 /// Two pages with a form and bookmarks. Fields: a group `who` holding `name`
 /// (a widget on each page), a check box on page 2, and a signature on page 1.
 /// The font `F1` of the form has its default appearance in an object.

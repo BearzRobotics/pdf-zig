@@ -83,6 +83,143 @@ fn mapped(out: *[max_password]u8, password: []const u8) ?[]const u8 {
     return out[0..n];
 }
 
+const max_object_depth = 256;
+
+/// What a document that may open an encrypted file may do (table 22). All is
+/// allowed unless turned off. Readers are asked to honour these; the library
+/// does not enforce them.
+pub const Permissions = struct {
+    print: bool = true,
+    modify: bool = true,
+    copy: bool = true,
+    annotate: bool = true,
+    fill_forms: bool = true,
+    accessibility: bool = true,
+    assemble: bool = true,
+    print_high: bool = true,
+
+    /// The `/P` entry: the reserved bits set as the standard requires.
+    pub fn value(self: Permissions) i32 {
+        var p: u32 = 0xFFFFF0C0;
+        for ([_]struct { bool, u5 }{
+            .{ self.print, 2 },      .{ self.modify, 3 },        .{ self.copy, 4 },      .{ self.annotate, 5 },
+            .{ self.fill_forms, 8 }, .{ self.accessibility, 9 }, .{ self.assemble, 10 }, .{ self.print_high, 11 },
+        }) |bit| if (bit[0]) {
+            p |= @as(u32, 1) << bit[1];
+        };
+        return @bitCast(p);
+    }
+};
+
+/// How to encrypt a new document: AES-256 (`/V 5 /R 6`), the one method the
+/// standard now asks for.
+pub const Setup = struct {
+    /// Where the file key and the salts come from.
+    io: std.Io,
+    /// Needed to open the file; empty lets anyone open it.
+    user_password: []const u8 = "",
+    /// Gives full access; the user password when empty.
+    owner_password: []const u8 = "",
+    permissions: Permissions = .{},
+    /// Encrypt only the attached files (`/EFF`). The rest of the document,
+    /// the files' names and descriptions included, is in the clear, though some
+    /// readers (this library among them) still ask for the password to open it.
+    attachments_only: bool = false,
+};
+
+/// A key and its encryption dictionary, made by `create`.
+pub const Created = struct {
+    crypt: Crypt,
+    o: [48]u8,
+    u: [48]u8,
+    oe: [32]u8,
+    ue: [32]u8,
+    perms: [16]u8,
+    p: i32,
+    attachments_only: bool,
+
+    /// The `/Encrypt` dictionary. Its strings point into `self`.
+    pub fn dictionary(self: *const Created, a: Allocator) Allocator.Error!Dict {
+        const filter = try write.makeDict(a, &.{
+            .{ "CFM", .{ .name = "AESV3" } },
+            .{ "AuthEvent", .{ .name = if (self.attachments_only) "EFOpen" else "DocOpen" } },
+            .{ "Length", .{ .integer = 32 } },
+        });
+        const general: []const u8 = if (self.attachments_only) "Identity" else "StdCF";
+        var d = try write.makeDict(a, &.{
+            .{ "Filter", .{ .name = "Standard" } },
+            .{ "V", .{ .integer = 5 } },
+            .{ "R", .{ .integer = 6 } },
+            .{ "Length", .{ .integer = 256 } },
+            .{ "CF", .{ .dict = try write.makeDict(a, &.{.{ "StdCF", .{ .dict = filter } }}) } },
+            .{ "StmF", .{ .name = general } },
+            .{ "StrF", .{ .name = general } },
+            .{ "O", .{ .string = &self.o } },
+            .{ "U", .{ .string = &self.u } },
+            .{ "OE", .{ .string = &self.oe } },
+            .{ "UE", .{ .string = &self.ue } },
+            .{ "P", .{ .integer = self.p } },
+            .{ "Perms", .{ .string = &self.perms } },
+        });
+        if (self.attachments_only) d = try write.dictWith(a, d, "EFF", .{ .name = "StdCF" });
+        return d;
+    }
+};
+
+/// A new file key and what the file records of the passwords (algorithms 8, 9
+/// and 10). Passwords are prepared as for opening (SASLprep's mapping) and cut
+/// at 127 bytes.
+pub fn create(setup: Setup) Created {
+    var random: [32 + 32 + 4]u8 = undefined;
+    setup.io.random(&random);
+    var out: Created = undefined;
+    var c: Crypt = .{ .key_len = 32, .stream_method = .aes256, .string_method = .aes256, .file_method = .aes256 };
+    c.key = random[0..32].*;
+    if (setup.attachments_only) {
+        c.stream_method = .none;
+        c.string_method = .none;
+    }
+    out.crypt = c;
+    out.attachments_only = setup.attachments_only;
+    out.p = setup.permissions.value();
+
+    var user_buf: [max_password]u8 = undefined;
+    var owner_buf: [max_password]u8 = undefined;
+    const user = prepared(&user_buf, setup.user_password);
+    const owner = if (setup.owner_password.len == 0) user else prepared(&owner_buf, setup.owner_password);
+    const salts = random[32..64];
+    out.u[32..48].* = salts[0..16].*;
+    out.o[32..48].* = salts[16..32].*;
+    var k: [32]u8 = undefined;
+    hashV5(out.u[0..32], 6, user, out.u[32..40], "");
+    hashV5(&k, 6, user, out.u[40..48], "");
+    wrapKey(k, &c.key, &out.ue);
+    hashV5(out.o[0..32], 6, owner, out.o[32..40], &out.u);
+    hashV5(&k, 6, owner, out.o[40..48], &out.u);
+    wrapKey(k, &c.key, &out.oe);
+
+    var plain: [16]u8 = undefined;
+    std.mem.writeInt(i32, plain[0..4], out.p, .little);
+    plain[4..8].* = @splat(0xFF);
+    plain[8] = 'T'; // metadata is encrypted
+    plain[9..12].* = "adb".*;
+    plain[12..16].* = random[64..68].*;
+    Aes256.initEnc(c.key).encrypt(&out.perms, &plain);
+    return out;
+}
+
+/// `password` as `Crypt.init` would try it for revision 6.
+fn prepared(buf: *[max_password]u8, password: []const u8) []const u8 {
+    if (mapped(buf, password)) |m| return m;
+    return password[0..@min(password.len, max_password)];
+}
+
+/// AES-256-CBC with a zero vector and no padding.
+fn wrapKey(with: [32]u8, key: *const [32]u8, out: *[32]u8) void {
+    out.* = key.*;
+    cbcEncrypt(Aes256.initEnc(with), @splat(0), out);
+}
+
 pub const Crypt = struct {
     /// The file encryption key (5 to 16 bytes, or 32 for AES-256).
     key: [32]u8 = @splat(0),
@@ -92,6 +229,11 @@ pub const Crypt = struct {
     encrypt_metadata: bool = true,
     /// The object that holds the encryption dictionary: never decrypted.
     encrypt_obj: u32 = 0,
+    /// The method for embedded file streams (`/EFF`); the stream method when
+    /// the file names none.
+    file_method: Method = .rc4,
+    /// The password given was the owner password.
+    owner: bool = false,
 
     /// Reads the encryption dictionary `d` (values already resolved by the
     /// caller where they are references) and derives the file key. `id0` is
@@ -105,12 +247,51 @@ pub const Crypt = struct {
     pub fn init(d: Dict, resolve_ctx: anytype, id0: []const u8, password: []const u8) Error!Crypt {
         return derive(d, resolve_ctx, id0, password) catch |err| {
             if (err != error.PasswordRequired) return err;
+            if (asOwner(d, resolve_ctx, id0, password)) |c| return c;
             var buf: [max_password]u8 = undefined;
             const unicode = (resolve_ctx.int(d, "V") orelse 0) == 5;
             const other = (if (unicode) mapped(&buf, password) else pdfDocBytes(&buf, password)) orelse return err;
             if (std.mem.eql(u8, other, password)) return err;
-            return derive(d, resolve_ctx, id0, other);
+            return derive(d, resolve_ctx, id0, other) catch |again| (asOwner(d, resolve_ctx, id0, other) orelse again);
         };
+    }
+
+    /// Up to revision 4 the owner password opens a file by giving back the
+    /// user password from `/O` (algorithm 7); null if `password` is not it.
+    fn asOwner(d: Dict, resolve_ctx: anytype, id0: []const u8, password: []const u8) ?Crypt {
+        const v = resolve_ctx.int(d, "V") orelse 0;
+        const r = resolve_ctx.int(d, "R") orelse return null;
+        if (v == 5 or r < 2 or r > 4) return null; // revisions 5 and 6: see `derive`
+        const o = resolve_ctx.string(d, "O") orelse return null;
+        if (o.len < 32) return null;
+        var key_len: usize = 5;
+        if (v == 2 or v == 4) key_len = @intCast(std.math.clamp(@divTrunc(resolve_ctx.int(d, "Length") orelse @as(i64, if (v == 4) 128 else 40), 8), 5, 16));
+        var padded: [32]u8 = padding;
+        const n = @min(password.len, 32);
+        @memcpy(padded[0..n], password[0..n]);
+        @memcpy(padded[n..], padding[0 .. 32 - n]);
+        var digest: [16]u8 = undefined;
+        Md5.hash(&padded, &digest, .{});
+        if (r >= 3) for (0..50) |_| {
+            var next: [16]u8 = undefined;
+            Md5.hash(digest[0..key_len], &next, .{});
+            digest = next;
+        };
+        var user: [32]u8 = o[0..32].*;
+        if (r == 2) {
+            rc4(digest[0..key_len], &user);
+        } else {
+            var i: usize = 20;
+            while (i > 0) {
+                i -= 1;
+                var key: [16]u8 = undefined;
+                for (0..key_len) |j| key[j] = digest[j] ^ @as(u8, @intCast(i));
+                rc4(key[0..key_len], &user);
+            }
+        }
+        var c = derive(d, resolve_ctx, id0, &user) catch return null;
+        c.owner = true;
+        return c;
     }
 
     fn derive(d: Dict, resolve_ctx: anytype, id0: []const u8, password: []const u8) Error!Crypt {
@@ -131,23 +312,37 @@ pub const Crypt = struct {
             const ksalt = u[40..48];
             var check: [32]u8 = undefined;
             hashV5(&check, r, pw, vsalt, "");
-            if (!std.mem.eql(u8, &check, u[0..32])) return error.PasswordRequired;
+            var key_entry = ue;
             var inter: [32]u8 = undefined;
-            hashV5(&inter, r, pw, ksalt, "");
+            if (std.mem.eql(u8, &check, u[0..32])) {
+                hashV5(&inter, r, pw, ksalt, "");
+            } else {
+                // The owner password: the same with `/O`, salted with `/U` as well (algorithm 2.A).
+                const o = resolve_ctx.string(d, "O") orelse return error.PasswordRequired;
+                const oe = resolve_ctx.string(d, "OE") orelse return error.PasswordRequired;
+                if (o.len < 48 or oe.len < 32) return error.PasswordRequired;
+                hashV5(&check, r, pw, o[32..40], u[0..48]);
+                if (!std.mem.eql(u8, &check, o[0..32])) return error.PasswordRequired;
+                hashV5(&inter, r, pw, o[40..48], u[0..48]);
+                key_entry = oe;
+                c.owner = true;
+            }
             // The file key: UE decrypted with the intermediate key, AES-256-CBC, zero IV, no padding.
             const dec = Aes256.initDec(inter);
             var prev: [16]u8 = @splat(0);
             for (0..2) |i| {
                 var block: [16]u8 = undefined;
-                dec.decrypt(&block, ue[i * 16 ..][0..16]);
+                dec.decrypt(&block, key_entry[i * 16 ..][0..16]);
                 for (0..16) |k| block[k] ^= prev[k];
                 @memcpy(c.key[i * 16 ..][0..16], &block);
-                @memcpy(&prev, ue[i * 16 ..][0..16]);
+                @memcpy(&prev, key_entry[i * 16 ..][0..16]);
             }
             c.key_len = 32;
             // The crypt filters say what is encrypted with this key (7.6.5).
             c.stream_method = resolve_ctx.cryptFilter(d, "StmF");
             c.string_method = resolve_ctx.cryptFilter(d, "StrF");
+            c.file_method = if (d.has("EFF")) resolve_ctx.cryptFilter(d, "EFF") else c.stream_method;
+            if (c.file_method != .none and c.file_method != .aes256) return error.UnsupportedEncryption;
             for ([_]Method{ c.stream_method, c.string_method }) |m| {
                 if (m != .none and m != .aes256) return error.UnsupportedEncryption;
             }
@@ -168,10 +363,12 @@ pub const Crypt = struct {
             key_len = 16;
             c.stream_method = resolve_ctx.cryptFilter(d, "StmF");
             c.string_method = resolve_ctx.cryptFilter(d, "StrF");
-            for ([_]Method{ c.stream_method, c.string_method }) |m| {
+            c.file_method = if (d.has("EFF")) resolve_ctx.cryptFilter(d, "EFF") else c.stream_method;
+            for ([_]Method{ c.stream_method, c.string_method, c.file_method }) |m| {
                 if (m != .none and m != .rc4 and m != .aes128) return error.UnsupportedEncryption;
             }
         } else if (v == 1) key_len = 5;
+        if (v != 4) c.file_method = c.stream_method;
 
         // Algorithm 2: the file key from the password.
         var pw_padded: [32]u8 = undefined;
@@ -265,6 +462,76 @@ pub const Crypt = struct {
                 return out;
             },
         }
+    }
+
+    /// `o`, a value of object `num gen`, with its strings and stream data
+    /// encrypted. Allocated from `a`. A stream whose data is still as a file
+    /// holds it (`encrypted`) is decrypted under its own number first.
+    pub fn encryptObject(self: Crypt, a: Allocator, o: Object, num: u32, gen: u16, depth: usize) (Allocator.Error || error{TooDeep})!Object {
+        // The encryption dictionary is never encrypted.
+        if (num == self.encrypt_obj) return o;
+        if (depth > max_object_depth) return error.TooDeep;
+        switch (o) {
+            .string => |s| return .{ .string = try self.encrypt(a, self.string_method, num, gen, s) },
+            .array => |arr| {
+                const out = try a.alloc(Object, arr.len);
+                for (arr, out) |item, *slot| slot.* = try self.encryptObject(a, item, num, gen, depth + 1);
+                return .{ .array = out };
+            },
+            .dict => |d| return .{ .dict = try self.encryptDict(a, d, num, gen, depth) },
+            .stream => |st| {
+                var data = st.data;
+                if (st.encrypted) data = try self.decrypt(a, st.crypt_method orelse self.stream_method, st.num, st.gen, data);
+                const kind = if (st.dict.get("Type")) |t| (t.asName() orelse "") else "";
+                const method: Method = st.crypt_method orelse
+                    if (std.mem.eql(u8, kind, "XRef") or (std.mem.eql(u8, kind, "Metadata") and !self.encrypt_metadata))
+                        .none
+                    else if (std.mem.eql(u8, kind, "EmbeddedFile"))
+                        self.file_method
+                    else
+                        self.stream_method;
+                var dict = try self.encryptDict(a, st.dict, num, gen, depth);
+                // Where only attached files are encrypted, each also names its
+                // filter itself: readers that skip `/EFF` follow that.
+                if (self.stream_method == .none and method != .none and std.mem.eql(u8, kind, "EmbeddedFile")) dict = try namingFilter(a, dict);
+                return .{ .stream = .{
+                    .dict = dict,
+                    .data = try self.encrypt(a, method, num, gen, data),
+                } };
+            },
+            else => return o,
+        }
+    }
+
+    /// `dict` with `/Crypt` naming `StdCF` as its first filter, unless it has one.
+    fn namingFilter(a: Allocator, dict: Dict) Allocator.Error!Dict {
+        var filters: std.ArrayList(Object) = .empty;
+        var parms: std.ArrayList(Object) = .empty;
+        try filters.append(a, .{ .name = "Crypt" });
+        try parms.append(a, .{ .dict = try write.makeDict(a, &.{.{ "Name", .{ .name = "StdCF" } }}) });
+        const old = dict.get("Filter") orelse Object.null;
+        const old_parms = dict.get("DecodeParms") orelse Object.null;
+        const list: []const Object = switch (old) {
+            .array => |x| x,
+            .name => &.{old},
+            else => &.{},
+        };
+        for (list, 0..) |f, i| {
+            if (std.mem.eql(u8, f.asName() orelse "", "Crypt")) return dict;
+            try filters.append(a, f);
+            try parms.append(a, switch (old_parms) {
+                .array => |x| if (i < x.len) x[i] else .null,
+                else => if (i == 0) old_parms else .null,
+            });
+        }
+        const out = try write.dictWith(a, dict, "Filter", .{ .array = filters.items });
+        return write.dictWith(a, out, "DecodeParms", .{ .array = parms.items });
+    }
+
+    fn encryptDict(self: Crypt, a: Allocator, d: Dict, num: u32, gen: u16, depth: usize) (Allocator.Error || error{TooDeep})!Dict {
+        const out = try a.alloc(object.Entry, d.entries.len);
+        for (d.entries, out) |e, *slot| slot.* = .{ .key = e.key, .value = try self.encryptObject(a, e.value, num, gen, depth + 1) };
+        return .{ .entries = out };
     }
 
     /// The bytes of `data` as the file holds them for object `num gen`: for AES
