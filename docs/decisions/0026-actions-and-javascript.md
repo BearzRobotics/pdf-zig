@@ -129,3 +129,10 @@ is given to the C files so that every build mode behaves alike. It links libc.
   script can hang the call. Closing this would take a patched engine or running scripts where
   they can be abandoned; for now the caller must do the second if it cannot afford a hang.
 
+### Step C: pdf.js's scripting
+
+`src/js/pdfjs/` holds the 15 files of `scripting_api/`, two of `shared/` and the licence, of
+pdf.js 6.5.438, checked by `test/tools/pdfjs-check.py`. `sandbox.load` gives an engine these as
+modules and the document's data. **The data is passed through `JSON.parse`,** since a field may
+be named `__proto__`, which an object literal would not keep. The scripting layer takes
+`callExternalFunction` for itself, so a document's script cannot call the host directly.

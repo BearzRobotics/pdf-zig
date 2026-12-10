@@ -353,3 +353,9 @@ Material from others keeps its own terms: the Adobe Glyph List in `src/agl.zig`
 (its notice is in the file) and the fax code tables in `src/ccitt_tables.zig`
 (from zigimg, MIT License). The font widths in `src/std14.zig` were measured
 from Ghostscript's fonts (`scripts/gen-std14.py`).
+
+The optional module `pdf_js` (`-Djs=true`) runs a document's form scripts. It
+contains pdf.js's scripting files (`src/js/pdfjs/`, Mozilla and others, Apache
+License 2.0) and builds QuickJS-ng (MIT), fetched when the option is set. A
+program that includes it distributes the whole under version 3 of the LGPL, as
+with `pdf_openssl`.

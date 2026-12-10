@@ -14,3 +14,5 @@ M = [
  ("host gives nothing", E, [("const call = self.host.call orelse return 1;", "const call = self.host.call orelse return 0;")]),
  ("the interrupt", E, [("return @intFromBool(from(ptr).expired());", "return @intFromBool(from(ptr).expired() and from(ptr).options.stack_limit == 1);")]),
 ]
+# Step C.
+M.append(("data parsed as data", "src/js/sandbox.zig", [("data: JSON.parse({s}) }})\", .{quoted});", "data: {s} }})\", .{data});")]))
