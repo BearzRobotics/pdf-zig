@@ -47,6 +47,25 @@ test "a simple file" {
     try testing.expect(doc.getObject(0) == .null);
 }
 
+test "a reference with the wrong generation is null, unless the file was repaired" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bytes = try build(a, &simple);
+    var doc = try pdf.Document.open(testing.allocator, bytes, .{});
+    defer doc.deinit();
+    try testing.expect(doc.resolve(.{ .ref = .{ .num = 3 } }) == .dict);
+    try testing.expect(doc.resolve(.{ .ref = .{ .num = 3, .gen = 1 } }) == .null);
+    // The same through a dictionary.
+    try testing.expect(doc.get(.{ .entries = &.{.{ .key = "K", .value = .{ .ref = .{ .num = 3, .gen = 2 } } }} }, "K") == null);
+    // Without its cross-reference data the file is repaired, and any generation is taken.
+    const broken = try std.mem.replaceOwned(u8, a, bytes, "startxref", "startxxxx");
+    var again = try pdf.Document.open(testing.allocator, broken, .{});
+    defer again.deinit();
+    try testing.expect(again.repaired);
+    try testing.expect(again.resolve(.{ .ref = .{ .num = 3, .gen = 1 } }) == .dict);
+}
+
 test "streams: direct length, wrong length, indirect length" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -157,6 +176,9 @@ test "cross-reference stream and object stream" {
     const page = doc.getObject(3).asDict().?;
     try testing.expectEqualStrings("Page", doc.getName(page, "Type").?);
     try testing.expect(doc.xref.get(3).? == .compressed);
+    // An object in a stream has generation 0.
+    try testing.expect(doc.resolve(.{ .ref = .{ .num = 3 } }) == .dict);
+    try testing.expect(doc.resolve(.{ .ref = .{ .num = 3, .gen = 1 } }) == .null);
 }
 
 test "repair: wrong startxref, garbage offsets, truncated tail" {

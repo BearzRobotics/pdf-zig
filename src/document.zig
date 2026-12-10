@@ -651,8 +651,24 @@ pub const Document = struct {
     pub fn resolve(self: *Document, o: Object) Object {
         var cur = o;
         var hops: usize = 0;
-        while (cur == .ref and hops < 32) : (hops += 1) cur = self.getObject(cur.ref.num);
+        while (cur == .ref and hops < 32) : (hops += 1) {
+            if (!self.generationMatches(cur.ref)) return .null;
+            cur = self.getObject(cur.ref.num);
+        }
         return if (cur == .ref) .null else cur;
+    }
+
+    /// False for a reference whose generation is not the object's: it means
+    /// the null object (7.3.10), as the number was freed and used again. In a
+    /// file whose cross-reference data had to be rebuilt the generations are
+    /// not to be trusted, and any is taken.
+    fn generationMatches(self: *const Document, r: object.Ref) bool {
+        if (self.repaired) return true;
+        return switch (self.xref.get(r.num) orelse return true) {
+            .free => true, // already null
+            .in_use => |e| e.gen == r.gen,
+            .compressed => r.gen == 0,
+        };
     }
 
     /// `dict[key]`, resolved.

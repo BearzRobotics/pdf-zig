@@ -12,6 +12,8 @@
   **Editing:** `setColor`, `setBorder`, `setRect`. **`remove` now also removes replies** (`/IRT`)
   and their popups. Arrow ends of lines made by other programs are drawn when their appearance is
   made here.
+- **A reference with the wrong generation is null** (7.3.10), unless the file was repaired. In a
+  sample of 3000 files, 1 reference in 2.8 million in one file differed.
 
 ### Around the page (decision 0024)
 

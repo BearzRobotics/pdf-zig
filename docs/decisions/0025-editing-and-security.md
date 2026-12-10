@@ -110,3 +110,7 @@ turn for each step.
 ### Step B: annotations
 
 `annot.addShape`, `addLine`, `addStamp`, `addLink`, `setColor`, `setBorder`, `setRect` and the reply-taking `remove`, with `src/annot_edit_tests.zig`. Appearances come from `appearance.make` (which now draws arrow ends, `/LE` `OpenArrow` and `ClosedArrow`; other end styles are not drawn) except for stamps, which are drawn as the words in Helvetica-Bold inside a border. `setBorder` and `setRect` take the annotation's page. A link has no appearance and a border of width zero.
+
+### Step C: generation numbers
+
+Measured first on a random sample of 3000 PDFs of the maintainer's collection (read only; counts only): 2998 opened, 4 of them repaired; of 2 829 346 references, **1** had a generation other than the object's, in one file that was not repaired. A mismatch is therefore the null object (`Document.resolve`), as the standard says and Poppler does; a repaired file is not checked, as its generations cannot be trusted. Looking up a page for a destination still goes by number alone.

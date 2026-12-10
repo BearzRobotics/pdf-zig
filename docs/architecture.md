@@ -461,7 +461,7 @@ smaller raised or lowered pieces join the nearest one within half a font size.
   adaptive pixels are not decoded, and are handed on the same way.
 - Text clipping (modes 4 to 7) is passed on as `clip_text`, with the runs whose glyph shapes
   make the clip: the library has no outlines to make a path of them.
-- References are resolved by object number; the generation is not compared.
+- A reference whose generation is not the object's is the null object (7.3.10), as in Poppler. In a repaired file generations are not compared.
 
 ## Encryption
 
