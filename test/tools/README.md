@@ -17,6 +17,7 @@ in `PDFZIG_BIN`. Each exits non-zero if something failed or nothing was run.
 | `rendercheck.py [KEEP_DIR]` | pages made for one drawing feature each, rendered by Poppler and from `pdfsvg`'s output (needs Poppler, Inkscape and Pillow), compared pixel by pixel |
 | `icccheck.py DIR_OF_PROFILES OUTDIR` | a fill in each ICC profile of a directory, `pdfsvg`'s colour against Little CMS (through Pillow), media-relative; the known differences are named in the script |
 | `rtlcheck.py LIST` | files with Hebrew or Arabic text, and whether `pdftext` and Poppler agree on the words and not on the reverse of them; counts only |
+| `pubsec-check.py PDFTEXT WORKDIR` | certificate-encrypted files made by pyHanko open with `pdftext -cert` for their recipient only |
 | `mutate.py MUTANTS.py [NAME ...]` | removes one safeguard at a time (a list of text replacements) and checks that `zig build test` then fails; see its docstring for the rules; `mutants-expert.py` is the pending list for decision 0012 |
 | `survey.py DIR_OR_LIST --sample N` | runs `pdfsurvey` over many files and counts which features they use, and on scanned pages decodes every image and mask (`scan:` words; use a longer `--timeout`); prints counts only, and writes the paths of failures outside the repository |
 

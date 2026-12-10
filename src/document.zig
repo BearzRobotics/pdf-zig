@@ -35,6 +35,10 @@ pub const Options = struct {
     max_sections: usize = 4096,
     /// The user password of an encrypted file (the empty password opens most).
     password: []const u8 = "",
+    /// Opens a public-key encrypted file (`/Adobe.PubSec`) for one of its
+    /// recipients: `pdf_openssl.RecipientKey` makes one. Without it such a file
+    /// is `UnsupportedEncryption`.
+    certificate: ?crypt.Certificate = null,
     /// Where the predefined CMaps of Chinese, Japanese and Korean fonts come
     /// from (ISO 32000-1 table 118): `pdf_cjk` is one. Without it such a font
     /// is read as if each code were its CID, and `omissions.cmap` says so.
@@ -722,6 +726,25 @@ pub const Document = struct {
             const v = r.doc.get(d, key) orelse return null;
             return if (v == .string) v.string else null;
         }
+        pub fn dictionary(r: Resolver, d: Dict, key: []const u8) ?Dict {
+            return r.doc.getDict(d, key);
+        }
+        /// A string, or an array of strings, as a list.
+        pub fn strings(r: Resolver, gpa: Allocator, d: Dict, key: []const u8) Allocator.Error!?[]const []const u8 {
+            const v = r.doc.get(d, key) orelse return null;
+            const items: []const Object = switch (v) {
+                .array => |x| x,
+                .string => &.{v},
+                else => return null,
+            };
+            const out = try gpa.alloc([]const u8, items.len);
+            for (items, out) |item, *slot| {
+                const s = r.doc.resolve(item);
+                if (s != .string) return null;
+                slot.* = s.string;
+            }
+            return out;
+        }
         /// The method of the crypt filter named by `/StmF` or `/StrF` (7.6.5).
         /// Without the key the filter is `Identity`. Anything that cannot be
         /// read is `unsupported`: it must not pass for unencrypted data.
@@ -750,7 +773,14 @@ pub const Document = struct {
         if (self.getArray(self.trailer, "ID")) |ids| if (ids.len > 0) {
             if (self.resolve(ids[0]) == .string) id0 = self.resolve(ids[0]).string;
         };
-        var c = crypt.Crypt.init(enc, Resolver{ .doc = self }, id0, self.options.password) catch |err| switch (err) {
+        const resolver: Resolver = .{ .doc = self };
+        var scratch: std.heap.ArenaAllocator = .init(self.arena.child_allocator);
+        defer scratch.deinit();
+        const public_key = std.mem.eql(u8, self.getName(enc, "Filter") orelse "", "Adobe.PubSec");
+        var c = (if (public_key)
+            crypt.Crypt.initRecipient(enc, resolver, self.options.certificate orelse return error.UnsupportedEncryption, scratch.allocator())
+        else
+            crypt.Crypt.init(enc, resolver, id0, self.options.password)) catch |err| switch (err) {
             error.UnsupportedEncryption => return error.UnsupportedEncryption,
             error.PasswordRequired => return error.PasswordRequired,
             error.OutOfMemory => return error.OutOfMemory,

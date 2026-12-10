@@ -20,6 +20,10 @@
   the attached files. Importing from an encrypted file then needs no `allow_decrypted_output`.
 - **The owner password opens a file** (all revisions); `Document.crypt.?.owner` says it was used.
 - **`/EFF` is read:** attachments with a crypt filter of their own decrypt, and can be copied.
+- **Certificate (public-key) encryption is read** with `pdf_openssl`: `Document.Options.certificate`
+  from a `openssl.RecipientKey` (PKCS #12 or PEM) opens `/Adobe.PubSec` files of every form
+  (RC4, AES-128, AES-256) for a recipient; `crypt.recipient_permissions` tells what it allows.
+  Without a certificate such a file is still `UnsupportedEncryption`. `pdftext -cert` uses it.
 - **A reference with the wrong generation is null** (7.3.10), unless the file was repaired. In a
   sample of 3000 files, 1 reference in 2.8 million in one file differed.
 

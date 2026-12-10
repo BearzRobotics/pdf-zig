@@ -1,7 +1,7 @@
 # Plan for the missing features
 
-Status: **accepted** by the maintainer, 2026-11-27, after 0.4.0. Brought up to date 2026-12-08,
-after 0.12.0: what is left comes first, then the rules and what was done. What is missing today is
+Status: **accepted** by the maintainer, 2026-11-27, after 0.4.0. Brought up to date 2026-12-10,
+for 0.13.0: what is left comes first, then the rules and what was done. What is missing today is
 in `docs/architecture.md`, "Not supported". What the viewer must do is in
 `docs/HANDOFF-viewer.md`.
 
@@ -11,7 +11,7 @@ In this order, the maintainer's standing order. **Design first** where an item c
 list or is large. Sizes are relative and are guesses until a design is written: **S** like link
 targets, **M** like forms and bookmarks in new documents, **L** like all of page operations.
 
-### 1. Colour: done, not yet released
+### 1. Colour: done, released in 0.13.0
 
 Decision 0022: calibrated and ICC colour converted to sRGB with black point compensation, default
 colour spaces, output intents, and overprint and transfer settings passed on.
@@ -24,7 +24,7 @@ colour spaces, output intents, and overprint and transfer settings passed on.
 | Right-to-left text: first test real files, then decide | S, then unknown | measured (0023): 0.13% of 3000 files, no reversed order seen; nothing to do now |
 | Reading order from the tagged structure (14.8) | L | later, only if wanted |
 
-### 3. Around the page: done, not yet released
+### 3. Around the page: done, released in 0.13.0
 
 Decision 0024: XMP, viewer preferences and the opening action, layers.
 
@@ -36,17 +36,11 @@ Decision 0024: XMP, viewer preferences and the opening action, layers.
 
 These are independent and cheap. Any of them can move ahead if the viewer needs it.
 
-### 4. Editing and security
+### 4. Editing and security: done, released in 0.13.0
 
-| Item | Size | Notes |
-|---|---|---|
-| Bookmarks: rename, move, add under a parent | S | |
-| Annotations: shapes, lines, stamps, links; change colour, place and size; remove replies with their parent | M | |
-| Compare generation numbers in references | S | check against damaged files first |
-| Write encrypted files (AES-256), then edit them | M each | |
-| Owner password; embedded-file crypt filter (`/EFF`) | S | |
-| Password normalization (NFKC) | S to M | about 77 KB of tables unpacked; the viewer could do it instead |
-| Certificate (public-key) encryption (7.6.4) | L | needs CMS parsing and private key decryption |
+Decision 0025: bookmark and annotation editing, generation numbers, editing and writing encrypted
+files, the owner password and `/EFF`, certificate encryption (read, in `pdf_openssl`). Password
+normalisation (NFKC) is the viewer's.
 
 A damaged file can already be rewritten by importing its pages into a new document, which
 keeps what 0003 lists.

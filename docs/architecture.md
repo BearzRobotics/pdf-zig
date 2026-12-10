@@ -437,10 +437,11 @@ smaller raised or lowered pieces join the nearest one within half a font size.
   **not PAdES validation** (ETSI EN 319 102-1, not read), and CAdES is not checked for
   conformance to its profiles. Nothing is fetched, so revocation rests on data at hand.
   Whether changes after signing are permitted is not judged.
-- Writing encrypted files by any method but AES-256 (revision 6), and certificate encryption.
+- Writing encrypted files by any method but AES-256 (revision 6), and writing certificate
+  encryption.
 - Embedding fonts with CFF outlines (`.otf`) or from collections (`.ttc`), and text
   shaping.
-- Public-key security handlers: `error.UnsupportedEncryption`. (The standard handler is read: see `crypt.zig`.)
+- Public-key (certificate) encryption without `pdf_openssl`: `error.UnsupportedEncryption`.
 - SASLprep's normalization (NFKC) is not applied to R5 and R6 passwords. A password
   typed in composed form, as keyboards usually give it, is unaffected; one with
   decomposed accents, or compatibility characters that the writer normalized, will not
@@ -476,6 +477,10 @@ streams, the encryption dictionary itself, a stream with an identity `/Crypt` fi
 `/EncryptMetadata false`, the metadata stream are left alone. A stream naming another filter
 with `/Crypt` is decrypted with that filter's method, and embedded files with that of `/EFF`
 when it differs. A method that is not recognised is an error, never treated as unencrypted.
+
+A public-key file (`/Adobe.PubSec`) takes its key from `Options.certificate`: the caller's
+object opens a recipient's envelope (`pdf_openssl.RecipientKey` does it with CMS) and
+`Crypt.initRecipient` derives the key from the seed and all the envelopes.
 
 A password that is not the user's is tried as the owner's (up to R4 by recovering the user
 password from `/O`; for R5 and R6 against `/O` with `/U`).

@@ -80,6 +80,7 @@ pub fn build(b: *std.Build) void {
 
     // A small program for trying the library out: `zig build` then `zig-out/bin/pdfinfo FILE`.
     const example_options = b.addOptions();
+    example_options.addOption(bool, "openssl", with_openssl);
     example_options.addOption(bool, "cjk", cjk_mod != null);
 
     const pdfinfo = b.addExecutable(.{
@@ -115,6 +116,7 @@ pub fn build(b: *std.Build) void {
     });
     pdftext.root_module.addOptions("build_options", example_options);
     if (cjk_mod) |cjk| pdftext.root_module.addImport("pdf_cjk", cjk);
+    if (openssl_mod) |backend| pdftext.root_module.addImport("pdf_openssl", backend);
     b.installArtifact(pdftext);
 
     const pdfdump = b.addExecutable(.{

@@ -42,6 +42,8 @@ pub const DocumentStamper = signing.DocumentStamper;
 pub const KeyError = signing.KeyError;
 pub const max_chain = signing.max_chain;
 pub const max_password_bytes = signing.max_password_bytes;
+/// A recipient's private key, to open public-key encrypted files.
+pub const RecipientKey = @import("recipient.zig").RecipientKey;
 const Outcome = verify.Outcome;
 
 /// Never read: the verifier has no state.

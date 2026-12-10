@@ -7,6 +7,7 @@ const openssl = @import("pdf_openssl");
 const conformance = @import("conformance");
 
 test {
+    _ = @import("recipient_tests.zig");
     _ = @import("signer_tests.zig");
 }
 

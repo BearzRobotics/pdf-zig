@@ -60,6 +60,14 @@ pub const SigningKey = struct {
 
     /// From the bytes of a PKCS #12 file (`.p12`, `.pfx`).
     pub fn fromPkcs12(bytes: []const u8, password: []const u8) KeyError!SigningKey {
+        var out = try loadPkcs12(bytes, password);
+        errdefer out.deinit();
+        try out.check();
+        return out;
+    }
+
+    /// The key and its certificates, without asking what they are for.
+    pub fn loadPkcs12(bytes: []const u8, password: []const u8) KeyError!SigningKey {
         c.ERR_clear_error();
         defer c.ERR_clear_error();
         if (bytes.len > max_file_bytes) return error.UnreadableKey;
@@ -104,7 +112,6 @@ pub const SigningKey = struct {
                 out.chain_len += 1;
             }
         }
-        try out.check();
         return out;
     }
 
@@ -112,6 +119,14 @@ pub const SigningKey = struct {
     /// the key is the signer's and the others go with it. Both arguments may be
     /// the same file.
     pub fn fromPem(key_pem: []const u8, certificates_pem: []const u8, password: []const u8) KeyError!SigningKey {
+        var out = try loadPem(key_pem, certificates_pem, password);
+        errdefer out.deinit();
+        try out.check();
+        return out;
+    }
+
+    /// `fromPem` without asking what the key is for.
+    pub fn loadPem(key_pem: []const u8, certificates_pem: []const u8, password: []const u8) KeyError!SigningKey {
         c.ERR_clear_error();
         defer c.ERR_clear_error();
         if (key_pem.len > max_file_bytes or certificates_pem.len > max_file_bytes) return error.UnreadableKey;
@@ -161,8 +176,6 @@ pub const SigningKey = struct {
         }
         count = 0;
         held = false;
-        errdefer out.deinit();
-        try out.check();
         return out;
     }
 

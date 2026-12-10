@@ -134,3 +134,13 @@ Checked with `src/encrypt_new_tests.zig`; the owner password on eleven fixtures 
 ### Step F: password normalisation
 
 Nothing built; `HANDOFF-viewer.md` says that the viewer normalises.
+
+### Step G: certificate encryption
+
+`Document.Options.certificate` is a `crypt.Certificate`, an interface with one call: open an envelope. `pdf_openssl.RecipientKey` implements it with `CMS_decrypt`; the library derives the file key itself (SHA-1, or SHA-256 for V5, over the seed, every recipient object and, when metadata is clear, four `FF` bytes). `/SubFilter` s3, s4 and s5 are read; crypt filters that encrypt must be one and the same. `recipient_permissions` records the permissions; they are not enforced. A key that is no recipient's gives `PasswordRequired`. An edited file stays encrypted with the same key (`write.Update`); writing new public-key files is not offered.
+
+A caveat of OpenSSL's protection against padding oracles: for an RSA recipient entry that names the certificate but was made for another key, it returns random bytes rather than an error. Only a content of 20 or 24 bytes is accepted, and nothing in the file can confirm the key, so such a case (two certificates with the same issuer and serial) could open as unreadable content.
+
+Content ciphers of OpenSSL's legacy provider (RC2, which very old files may use) are not available.
+
+Checked with `src/openssl/recipient_tests.zig` (keys made at run time) and, by hand, `test/tools/pubsec-check.py`: 14 files written by pyHanko 0.38 (s4 RC4 40 and 128, s5 RC4, AES-128 with and without clear metadata, AES-256 with and without a MAC; RSA and P-256 recipients) opened for their recipient and were refused for a stranger. The ISO 32004 integrity MAC is not checked.

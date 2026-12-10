@@ -111,6 +111,20 @@ pub const Permissions = struct {
     }
 };
 
+/// Opens what a public-key encrypted file holds for its recipients (7.6.5):
+/// `pdf_openssl`'s `RecipientKey` is one. The library itself has no
+/// public-key cryptography.
+pub const Certificate = struct {
+    ptr: *anyopaque,
+    /// The content of `envelope`, a DER PKCS #7 enveloped-data object, if the
+    /// key is one of its recipients; else null. Allocated from `a`.
+    open: *const fn (ptr: *anyopaque, a: Allocator, envelope: []const u8) Allocator.Error!?[]const u8,
+};
+
+/// Most recipient objects that are tried, and the largest.
+const max_recipients = 1024;
+const max_envelope_bytes = 1 << 20;
+
 /// How to encrypt a new document: AES-256 (`/V 5 /R 6`), the one method the
 /// standard now asks for.
 pub const Setup = struct {
@@ -234,6 +248,9 @@ pub const Crypt = struct {
     file_method: Method = .rc4,
     /// The password given was the owner password.
     owner: bool = false,
+    /// Public-key encryption: the permissions the envelope that was opened
+    /// gives its recipients, as `/P` has them.
+    recipient_permissions: ?i32 = null,
 
     /// Reads the encryption dictionary `d` (values already resolved by the
     /// caller where they are references) and derives the file key. `id0` is
@@ -254,6 +271,77 @@ pub const Crypt = struct {
             if (std.mem.eql(u8, other, password)) return err;
             return derive(d, resolve_ctx, id0, other) catch |again| (asOwner(d, resolve_ctx, id0, other) orelse again);
         };
+    }
+
+    /// The file key of a public-key encrypted file (`/Filter /Adobe.PubSec`,
+    /// 7.6.5), from the first envelope that `certificate` opens. All of
+    /// `/Adobe.PubSec`'s forms are read: `/SubFilter` s3 and s4 (RC4) and s5
+    /// (crypt filters: RC4, AES-128, AES-256). `a` holds scratch only.
+    /// `PasswordRequired` means that the key is no recipient's.
+    pub fn initRecipient(d: Dict, resolve_ctx: anytype, certificate: Certificate, a: Allocator) Error!Crypt {
+        const v = resolve_ctx.int(d, "V") orelse return error.UnsupportedEncryption;
+        var c: Crypt = .{ .stream_method = .rc4, .string_method = .rc4, .file_method = .rc4 };
+        // Where `/Recipients` and `/EncryptMetadata` are.
+        var holder = d;
+        if (v == 1 or v == 2) {
+            c.key_len = 5;
+            if (v == 2) c.key_len = @intCast(std.math.clamp(@divTrunc(resolve_ctx.int(d, "Length") orelse 40, 8), 5, 16));
+        } else if (v == 4 or v == 5) {
+            c.key_len = if (v == 4) 16 else 32;
+            c.stream_method = resolve_ctx.cryptFilter(d, "StmF");
+            c.string_method = resolve_ctx.cryptFilter(d, "StrF");
+            c.file_method = if (d.has("EFF")) resolve_ctx.cryptFilter(d, "EFF") else c.stream_method;
+            // One key: every filter that encrypts must be the same one.
+            var chosen: ?[]const u8 = null;
+            for ([_][]const u8{ "StmF", "StrF", "EFF" }) |key| {
+                const name = resolve_ctx.name(d, key) orelse continue;
+                if (std.mem.eql(u8, name, "Identity")) continue;
+                if (chosen) |other| {
+                    if (!std.mem.eql(u8, other, name)) return error.UnsupportedEncryption;
+                } else chosen = name;
+            }
+            const filters = resolve_ctx.dictionary(d, "CF") orelse return error.UnsupportedEncryption;
+            holder = resolve_ctx.dictionary(filters, chosen orelse return error.UnsupportedEncryption) orelse return error.UnsupportedEncryption;
+            for ([_]Method{ c.stream_method, c.string_method, c.file_method }) |m| switch (m) {
+                .none => {},
+                .rc4, .aes128 => if (v != 4) return error.UnsupportedEncryption,
+                .aes256 => if (v != 5) return error.UnsupportedEncryption,
+                .unsupported => return error.UnsupportedEncryption,
+            };
+        } else return error.UnsupportedEncryption;
+        c.encrypt_metadata = resolve_ctx.boolean(holder, "EncryptMetadata") orelse
+            (resolve_ctx.boolean(d, "EncryptMetadata") orelse true);
+
+        const recipients = (try resolve_ctx.strings(a, holder, "Recipients")) orelse return error.UnsupportedEncryption;
+        if (recipients.len == 0 or recipients.len > max_recipients) return error.UnsupportedEncryption;
+        for (recipients) |envelope| {
+            if (envelope.len > max_envelope_bytes) return error.UnsupportedEncryption;
+        }
+        const content = for (recipients) |envelope| {
+            const found = (try certificate.open(certificate.ptr, a, envelope)) orelse continue;
+            // A seed of 20 bytes, then perhaps 4 of permissions.
+            if (found.len == 20 or found.len == 24) break found;
+        } else return error.PasswordRequired;
+        if (content.len == 24) c.recipient_permissions = std.mem.readInt(i32, content[20..24], .big);
+
+        // The file key: a hash of the seed and of every envelope (7.6.5.3).
+        const open_metadata = v >= 4 and !c.encrypt_metadata;
+        if (v == 5) {
+            var h = Sha256.init(.{});
+            h.update(content[0..20]);
+            for (recipients) |envelope| h.update(envelope);
+            if (open_metadata) h.update("\xff\xff\xff\xff");
+            h.final(c.key[0..32]);
+        } else {
+            var h = std.crypto.hash.Sha1.init(.{});
+            h.update(content[0..20]);
+            for (recipients) |envelope| h.update(envelope);
+            if (open_metadata) h.update("\xff\xff\xff\xff");
+            var digest: [20]u8 = undefined;
+            h.final(&digest);
+            @memcpy(c.key[0..c.key_len], digest[0..c.key_len]);
+        }
+        return c;
     }
 
     /// Up to revision 4 the owner password opens a file by giving back the
