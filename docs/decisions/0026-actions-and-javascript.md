@@ -1,0 +1,98 @@
+# 0026: Actions and JavaScript
+
+Status: **accepted** by the maintainer, 2026-12-10 (steps A to F, with the object model copied from
+pdf.js). The first design of stage 7's core set (`docs/ROADMAP.md`).
+
+## Problem
+
+pdf-zig reads three kinds of action (`GoTo`, `URI`, `Named`) and gives others their type name
+only. It reports no additional actions (`AA`) and runs no script, so a form that calculates,
+validates or formats its fields in JavaScript is filled without any of that.
+
+QuickJS-ng is already chosen as the engine (2026-12-01).
+
+## What was tried first
+
+QuickJS-ng 0.18.0 was built from source with `zig cc` and given the form scripting of pdf.js
+6.5.438 (`src/scripting_api`, unmodified), with a stand-in host of a few lines. A `Calculate`
+action (`AFSimple_Calculate`, 2 + 3 on `40`) and a `Format` action (`AFNumber_Format`) gave the
+value 43 and the text `$43.00`. The process peaked about 1 MiB above an empty script.
+
+The scripting layer talks to its host in a small way: one call to start it with the fields as
+data, one to hand it an event, and messages back saying which field changed and what the script
+asks the viewer to do.
+
+## Proposal
+
+### A. Actions, read and reported (`action.zig`, in the core library)
+
+- Every action type of table 198 and of PDF 2.0, as a tagged union with its parameters; an
+  unknown type keeps its name.
+- `Next` chains, flattened in order, with bounds and loop detection.
+- Where actions sit: the catalog (`OpenAction`, `AA`, the `Names` tree of document scripts),
+  pages, annotations and fields (`AA`, `A`), and bookmarks.
+- Script text is decoded to UTF-8 from a string or a stream.
+- Nothing is run or followed. `link.Target` stays as it is.
+
+### B. The engine (`pdf_js`, optional, `-Djs=true`)
+
+- QuickJS-ng 0.18.0 as a lazy dependency, four C files (`quickjs.c`, `libregexp.c`,
+  `libunicode.c`, `dtoa.c`), built by our `build.zig`. **Not** `quickjs-libc.c`, so scripts have
+  no files, processes or network.
+- The engine allocates through the caller's allocator, under a memory limit (64 MiB by
+  default), a stack limit and a time budget for each event (the interrupt handler). A script
+  that passes one ends with an error, and the session can go on or be dropped.
+- One function leads out of the engine, the one the scripting layer calls its host with.
+
+### C. The object model: pdf.js's scripting
+
+- Its 15 files and two shared ones, about 140 KB of JavaScript under Apache-2.0, **copied into
+  `src/js/pdfjs/`**, unmodified, with their licence and the release they came from. A script
+  in `test/tools/` checks them against that release. The whole pdf.js source is a 134 MB
+  download, too much to fetch at build time for these.
+- As with `pdf_openssl`, a program that includes `pdf_js` distributes the whole under version 3
+  of the licence. The core library is unchanged.
+
+### D. The session, and what comes out of it
+
+- `Session.open` takes a document, gives the scripting layer the fields and document scripts,
+  and runs the opening events.
+- The caller sends what the user does: keystroke, commit, focus, blur, mouse, page open and
+  close, and "before save" and "before print".
+- Each call returns **changes** (a field's value, its formatted text, hidden, read only,
+  colours) and **requests** (open a URL, print, save, submit, zoom, go to a page, beep, a
+  timer). **The library performs no request;** the viewer decides.
+- `alert`, `confirm` and `prompt` are callbacks the caller may give. Without them an alert is
+  recorded, `confirm` is false and `prompt` is cancelled.
+- Timers are requests; the caller says when one fires.
+
+### E. Writing the results (`form.zig`)
+
+`apply` puts the changes into an `Update`: the value in `V`, and the formatted text only in
+the appearance (as `Format` is meant to work, 12.6.3). This needs a way to give `setText` a
+shown text that differs from the value.
+
+### F. An example, and checks
+
+`pdffill` gains `-js`. Tests are taken from the standard and from small scripts written here;
+results of calculations and formats are compared with MuPDF's, if its JavaScript can be driven
+from `mutool` here (not yet tried). Fuzzing covers action reading and the messages that come
+back from the engine. Each step gets a safeguard check.
+
+## What this does not protect against
+
+The limits stop a script from using unbounded memory or time. They are **not** an operating
+system sandbox: QuickJS-ng is C code running in the caller's process on hostile input, and a
+memory error in it is a memory error in the caller. A viewer that wants more has to run it in
+a separate process. Scripts also see the real date and whatever language and platform names the
+caller passes. None of this has had an outside review.
+
+## Alternatives
+
+- **Our own object model** in place of pdf.js's: smaller if limited to the `AF…` functions and
+  simple field access, MIT or LGPL-2.1 throughout, but most of the work of this design, and
+  further from what files expect.
+- **Only the common `AF…` forms, read as data and computed in Zig,** with no engine: covers
+  many forms and no others, and the engine was chosen.
+- **Fetching pdf.js** as a dependency, or its `pdfjs-dist` package, whose scripting is only
+  there minified.
