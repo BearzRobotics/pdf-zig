@@ -113,6 +113,7 @@ pub fn build(b: *std.Build) void {
     const example_options = b.addOptions();
     example_options.addOption(bool, "openssl", with_openssl);
     example_options.addOption(bool, "cjk", cjk_mod != null);
+    example_options.addOption(bool, "js", js_mod != null);
 
     const pdfinfo = b.addExecutable(.{
         .name = "pdfinfo",
@@ -181,6 +182,8 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "pdf", .module = mod }},
         }),
     });
+    pdffill.root_module.addOptions("build_options", example_options);
+    if (js_mod) |js| pdffill.root_module.addImport("pdf_js", js);
     b.installArtifact(pdffill);
 
     const pdfsvg = b.addExecutable(.{

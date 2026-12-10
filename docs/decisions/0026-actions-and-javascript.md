@@ -172,3 +172,22 @@ document information and does not keep the document. Widgets are named by object
 gained `form.setTextShown`, which stores one text and draws another. `apply` writes fields marked
 read only, writes value, display, hidden, read only and required, and **not** colours or list
 items a script changed. It counts the values it could not write.
+
+### Step F: the example and the checks
+
+`pdffill IN OUT --js name=value…` (built with `-Djs=true`) types each value as a viewer would,
+saves what the scripts change, and prints what they ask.
+
+**Compared with MuPDF 1.27** (`mutool run`, JavaScript enabled) on a made-up form of 15 fields,
+with Poppler reading the page text:
+
+- Calculations could **not** be compared: in this MuPDF every script that reads another field
+  fails (`getField` gives null; the cause was not looked into). Ours (sum, product, average,
+  minimum, maximum, a custom script) match arithmetic done by hand.
+- ZIP, phone and `printx` formats agree.
+- `AFTime_Format(1)` on a stored `14:05` shows `2:05 pm` in MuPDF and **`12:14 pm` here**: the
+  value does not fit the format `h:MM tt` and pdf.js guesses at it.
+- `AFDate_FormatEx` on a stored `2026-03-09` shows **`8 Mar 2026`** west of Greenwich, since an
+  ISO date is read as UTC; MuPDF showed nothing.
+
+Both are pdf.js's behaviour, kept since its files are unmodified.

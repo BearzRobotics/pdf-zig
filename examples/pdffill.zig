@@ -6,9 +6,16 @@
 //!                                          radio group the number of the button (0, 1, …)
 //!     pdffill IN.pdf OUT.pdf --flatten     make the fields part of the pages (after any
 //!                                          filling given before it)
+//!     pdffill IN.pdf OUT.pdf --js name=value…
+//!                                          fill text fields as a viewer that runs the file's
+//!                                          form scripts would (built with `-Djs=true`). The
+//!                                          scripts are untrusted and can hang or crash this
+//!                                          program (decision 0026)
 
 const std = @import("std");
 const pdf = @import("pdf");
+const build_options = @import("build_options");
+const pdf_js = if (build_options.js) @import("pdf_js") else struct {};
 
 pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
@@ -20,7 +27,7 @@ pub fn main(init: std.process.Init) !u8 {
     // Checked before anything is read: a mistake must not produce a file.
     var well_formed = args.len == 2 or args.len >= 4;
     for (args[@min(3, args.len)..]) |assign| {
-        if (std.mem.indexOfScalar(u8, assign, '=') == null and !std.mem.eql(u8, assign, "--flatten")) well_formed = false;
+        if (std.mem.indexOfScalar(u8, assign, '=') == null and !std.mem.eql(u8, assign, "--flatten") and !std.mem.eql(u8, assign, "--js")) well_formed = false;
     }
     if (!well_formed) {
         std.debug.print("usage: pdffill IN.pdf [OUT.pdf name=value...]\n", .{});
@@ -42,7 +49,22 @@ pub fn main(init: std.process.Init) !u8 {
     var upd = try pdf.write.Update.init(gpa, &doc);
     defer upd.deinit();
     var flatten = false;
+    var scripted = false;
+    for (args[3..]) |assign| if (std.mem.eql(u8, assign, "--js")) {
+        scripted = true;
+    };
+    if (scripted and !build_options.js) {
+        std.debug.print("pdffill: built without -Djs=true\n", .{});
+        return 2;
+    }
+    var session: if (build_options.js) ?*pdf_js.Session else void = if (build_options.js) null else {};
+    defer if (build_options.js) if (session) |s| s.destroy();
+    if (build_options.js) if (scripted) {
+        session = try pdf_js.Session.create(gpa, io, &doc, list, .{});
+        report(try session.?.open());
+    };
     for (args[3..]) |assign| {
+        if (std.mem.eql(u8, assign, "--js")) continue;
         if (std.mem.eql(u8, assign, "--flatten")) {
             flatten = true;
             continue;
@@ -57,6 +79,23 @@ pub fn main(init: std.process.Init) !u8 {
         const f = field orelse {
             std.debug.print("pdffill: no field \"{s}\"\n", .{name});
             return 1;
+        };
+        if (build_options.js) if (session) |s| if (f.kind == .text or f.kind == .combo) {
+            if (f.widgets.len == 0 or f.read_only) {
+                std.debug.print("pdffill: \"{s}\" cannot be typed into\n", .{name});
+                return 1;
+            }
+            const widget = f.widgets[0].num;
+            const result = try s.dispatch(.{ .commit = .{ .widget = widget, .value = value } });
+            report(result);
+            // A script that refuses a value asks to stay in the field.
+            for (result.changes) |c| if (c.widget == widget and c.focus) {
+                std.debug.print("pdffill: the file's script refuses that value for \"{s}\"\n", .{name});
+                return 1;
+            };
+            const unwritten = try pdf_js.apply(&upd, all, result.changes);
+            if (unwritten > 0) std.debug.print("pdffill: {d} value(s) the scripts gave could not be written\n", .{unwritten});
+            continue;
         };
         switch (f.kind) {
             .text, .combo => try pdf.form.setText(&upd, f, value),
@@ -97,4 +136,18 @@ pub fn main(init: std.process.Init) !u8 {
     try writer.interface.flush();
     try out_file.replace(io);
     return 0;
+}
+
+/// What the scripts asked for and said. None of it is performed.
+fn report(result: if (build_options.js) pdf_js.session.Result else void) void {
+    if (!build_options.js) return;
+    for (result.requests) |request| switch (request) {
+        .alert, .log, .script_error => |text| {
+            std.debug.print("script {s}: ", .{@tagName(request)});
+            // Control characters from the file would reach the terminal.
+            for (text) |c| std.debug.print("{c}", .{if (c >= 0x20 and c != 0x7f or c == '\n') c else '?'});
+            std.debug.print("\n", .{});
+        },
+        else => std.debug.print("script asks: {s}\n", .{@tagName(request)}),
+    };
 }

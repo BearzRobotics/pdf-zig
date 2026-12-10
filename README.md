@@ -359,3 +359,7 @@ contains pdf.js's scripting files (`src/js/pdfjs/`, Mozilla and others, Apache
 License 2.0) and builds QuickJS-ng (MIT), fetched when the option is set. A
 program that includes it distributes the whole under version 3 of the LGPL, as
 with `pdf_openssl`.
+
+`zig-out/bin/pdffill IN.pdf OUT.pdf --js name=value` fills a form as a viewer
+that runs its scripts would. **Scripts are untrusted and can hang or crash the
+process** (`docs/decisions/0026-actions-and-javascript.md`).
