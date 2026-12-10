@@ -100,3 +100,9 @@ turn for each step.
 
 - F: the viewer normalises passwords (NFKC); the library keeps SASLprep's character mapping. `HANDOFF-viewer.md` says so.
 - G: read-only certificate encryption, in `pdf_openssl` only.
+
+## As built
+
+### Step A: bookmarks
+
+`outline.rename`, `outline.move` and `outline.addUnder` as designed, in `src/outline.zig`, with `src/outline_edit_tests.zig`. `remove` now shares its parts (`unlink`, `recountChain`) with them. A refused `move` (loop, unknown item, `before` not a child of the new parent) changes nothing in the update. The result was also read by MuPDF (`mutool show outline`) as expected.

@@ -292,7 +292,7 @@ fn lookupTree(doc: *Document, node: Dict, key: []const u8, depth: usize, budget:
 
 // ---- editing -------------------------------------------------------------------------------------
 
-pub const EditError = write.Error || error{ NoCatalog, NoSuchItem, DirectPage, BadDestination };
+pub const EditError = write.Error || error{ NoCatalog, NoSuchItem, DirectPage, BadDestination, WouldLoop };
 
 fn refOf(o: ?Object) ?object.Ref {
     const v = o orelse return null;
@@ -434,15 +434,26 @@ fn locate(upd: *write.Update, parent: object.Ref, num: u32, depth: usize, seen: 
 /// Removes outline item `num` and everything below it from the tree.
 pub fn remove(upd: *write.Update, num: u32) EditError!void {
     const a = upd.allocator();
-    const root_ref = refOf(upd.doc.trailer.get("Root")) orelse return error.NoCatalog;
-    const cat = upd.get(root_ref.num).asDict() orelse return error.NoCatalog;
-    const outlines = refOf(cat.get("Outlines")) orelse return error.NoSuchItem;
+    const outlines = try outlineRoot(upd);
     var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
     try seen.put(a, outlines.num, {});
     const at = try locate(upd, outlines, num, 0, &seen) orelse return error.NoSuchItem;
+    try unlink(upd, at);
+    try recountChain(upd, outlines, at.parent);
+}
+
+fn outlineRoot(upd: *write.Update) EditError!object.Ref {
+    const root_ref = refOf(upd.doc.trailer.get("Root")) orelse return error.NoCatalog;
+    const cat = upd.get(root_ref.num).asDict() orelse return error.NoCatalog;
+    return refOf(cat.get("Outlines")) orelse error.NoSuchItem;
+}
+
+/// Takes the item out of its parent's list of children. The item's own entries
+/// and the counts are left as they were.
+fn unlink(upd: *write.Update, at: Location) EditError!void {
+    const a = upd.allocator();
     const prev = at.prev;
     const next = at.next;
-
     if (prev) |p| {
         const pd = upd.get(p.num).asDict() orelse return error.NoSuchItem;
         try upd.set(p.num, .{ .dict = if (next) |n| try write.dictWith(a, pd, "Next", .{ .ref = n }) else try write.dictWithout(a, pd, "Next") });
@@ -454,11 +465,56 @@ pub fn remove(upd: *write.Update, num: u32) EditError!void {
     var parent = upd.get(at.parent.num).asDict() orelse return error.NoSuchItem;
     if (prev == null) parent = if (next) |n| try write.dictWith(a, parent, "First", .{ .ref = n }) else try write.dictWithout(a, parent, "First");
     if (next == null) parent = if (prev) |p| try write.dictWith(a, parent, "Last", .{ .ref = p }) else try write.dictWithout(a, parent, "Last");
-    try upd.set(at.parent.num, .{ .dict = try recount(upd, parent) });
+    try upd.set(at.parent.num, .{ .dict = parent });
+}
 
-    // Every ancestor counts its visible descendants, so each is counted again,
-    // from the parent upwards.
-    var child = at.parent;
+/// Puts `item` (not in any list now) among the children of `parent`, in front
+/// of the child `before`, or last when that is null.
+fn link(upd: *write.Update, parent: object.Ref, item: object.Ref, before: ?u32) EditError!void {
+    const a = upd.allocator();
+    var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    try seen.put(a, parent.num, {});
+    var pd = upd.get(parent.num).asDict() orelse return error.NoSuchItem;
+    var prev: ?object.Ref = null;
+    var next: ?object.Ref = null;
+    var found = before == null;
+    var cursor = try itemAt(upd, pd.get("First"), &seen);
+    while (cursor) |c| {
+        if (before) |b| if (c.num == b) {
+            next = c;
+            found = true;
+            break;
+        };
+        prev = c;
+        const d = upd.get(c.num).asDict() orelse break;
+        cursor = try itemAt(upd, d.get("Next"), &seen);
+    }
+    if (!found) return error.NoSuchItem;
+    var id = upd.get(item.num).asDict() orelse return error.NoSuchItem;
+    id = try write.dictWith(a, id, "Parent", .{ .ref = parent });
+    id = if (prev) |p| try write.dictWith(a, id, "Prev", .{ .ref = p }) else try write.dictWithout(a, id, "Prev");
+    id = if (next) |n| try write.dictWith(a, id, "Next", .{ .ref = n }) else try write.dictWithout(a, id, "Next");
+    try upd.set(item.num, .{ .dict = id });
+    if (prev) |p| {
+        const pdict = upd.get(p.num).asDict() orelse return error.NoSuchItem;
+        try upd.set(p.num, .{ .dict = try write.dictWith(a, pdict, "Next", .{ .ref = item }) });
+    }
+    if (next) |n| {
+        const ndict = upd.get(n.num).asDict() orelse return error.NoSuchItem;
+        try upd.set(n.num, .{ .dict = try write.dictWith(a, ndict, "Prev", .{ .ref = item }) });
+    }
+    if (prev == null) pd = try write.dictWith(a, pd, "First", .{ .ref = item });
+    if (next == null) pd = try write.dictWith(a, pd, "Last", .{ .ref = item });
+    try upd.set(parent.num, .{ .dict = pd });
+}
+
+/// Counts `start` again from its children, then each ancestor in turn up to
+/// the root of the outline: every one counts its visible descendants.
+fn recountChain(upd: *write.Update, outlines: object.Ref, start: object.Ref) EditError!void {
+    const a = upd.allocator();
+    const sd = upd.get(start.num).asDict() orelse return error.NoSuchItem;
+    try upd.set(start.num, .{ .dict = try recount(upd, sd) });
+    var child = start;
     var levels: usize = 0;
     while (child.num != outlines.num and levels < max_depth) : (levels += 1) {
         var walked: std.AutoHashMapUnmanaged(u32, void) = .empty;
@@ -468,6 +524,90 @@ pub fn remove(upd: *write.Update, num: u32) EditError!void {
         try upd.set(above.num, .{ .dict = try recount(upd, d) });
         child = above;
     }
+}
+
+/// Gives outline item `num` a new title.
+pub fn rename(upd: *write.Update, num: u32, title: []const u8) EditError!void {
+    const a = upd.allocator();
+    const outlines = try outlineRoot(upd);
+    var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    try seen.put(a, outlines.num, {});
+    const at = try locate(upd, outlines, num, 0, &seen) orelse return error.NoSuchItem;
+    const d = upd.get(at.item.num).asDict() orelse return error.NoSuchItem;
+    try upd.set(num, .{ .dict = try write.dictWith(a, d, "Title", .{ .string = try write.textString(a, title) }) });
+}
+
+/// Moves item `num`, with everything below it, to be a child of `parent` (the
+/// outline's top level when null), in front of its child `before` or last when
+/// that is null. Moving an item into itself or below itself is refused.
+pub fn move(upd: *write.Update, num: u32, parent: ?u32, before: ?u32) EditError!void {
+    const a = upd.allocator();
+    const outlines = try outlineRoot(upd);
+    var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    try seen.put(a, outlines.num, {});
+    const at = try locate(upd, outlines, num, 0, &seen) orelse return error.NoSuchItem;
+    var target = outlines;
+    if (parent) |pn| {
+        if (pn == num) return error.WouldLoop;
+        var s2: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        try s2.put(a, outlines.num, {});
+        target = (try locate(upd, outlines, pn, 0, &s2) orelse return error.NoSuchItem).item;
+        // Below the item itself?
+        var s3: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        try s3.put(a, num, {});
+        if (try locate(upd, at.item, pn, 0, &s3) != null) return error.WouldLoop;
+    }
+    // The place is checked before anything is changed.
+    if (before) |b| {
+        if (b == num) return error.NoSuchItem;
+        var s4: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        try s4.put(a, target.num, {});
+        const td = upd.get(target.num).asDict() orelse return error.NoSuchItem;
+        var cursor = try itemAt(upd, td.get("First"), &s4);
+        var found = false;
+        while (cursor) |c| {
+            if (c.num == b) {
+                found = true;
+                break;
+            }
+            const d = upd.get(c.num).asDict() orelse break;
+            cursor = try itemAt(upd, d.get("Next"), &s4);
+        }
+        if (!found) return error.NoSuchItem;
+    }
+    try unlink(upd, at);
+    try link(upd, target, at.item, before);
+    // Each call counts up to the root, so a node above both places is right after the second.
+    try recountChain(upd, outlines, at.parent);
+    try recountChain(upd, outlines, target);
+}
+
+/// Appends a bookmark like `add`, as the last child of outline item `parent`
+/// (the top level when null).
+pub fn addUnder(upd: *write.Update, parent: ?u32, page_num: u32, title: []const u8, top: ?f64) EditError!object.Ref {
+    const pn = parent orelse return add(upd, page_num, title, top);
+    if (page_num == 0) return error.DirectPage;
+    if (top) |t| if (!(@abs(t) <= 1e7)) return error.BadDestination;
+    const a = upd.allocator();
+    const outlines = try outlineRoot(upd);
+    var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    try seen.put(a, outlines.num, {});
+    const at = try locate(upd, outlines, pn, 0, &seen) orelse return error.NoSuchItem;
+    const dest = try a.dupe(Object, &.{
+        .{ .ref = upd.refTo(page_num) },
+        .{ .name = "XYZ" },
+        .null,
+        if (top) |t| Object{ .real = t } else .null,
+        .null,
+    });
+    const item = try upd.add(.{ .dict = try write.makeDict(a, &.{
+        .{ "Title", .{ .string = try write.textString(a, title) } },
+        .{ "Parent", .{ .ref = at.item } },
+        .{ "Dest", .{ .array = dest } },
+    }) });
+    try link(upd, at.item, item, null);
+    try recountChain(upd, outlines, at.item);
+    return item;
 }
 
 /// The `/Count` of `d`, direct or indirect.

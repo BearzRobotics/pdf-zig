@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Editing and security (decision 0025)
+
+- **Bookmarks can be renamed, moved and added under a parent:** `outline.rename`, `outline.move`
+  and `outline.addUnder`. Links and counts are kept right; a move into the item's own subtree is
+  refused (`error.WouldLoop`). `outline.EditError` has the new `WouldLoop`.
+
 ### Around the page (decision 0024)
 
 - **XMP metadata is read:** `xmp.read` gives the catalog's packet and its common properties (title,
