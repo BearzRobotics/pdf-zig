@@ -88,6 +88,7 @@ test {
     _ = @import("viewer_tests.zig");
     _ = @import("layers_tests.zig");
     _ = @import("outline_edit_tests.zig");
+    _ = @import("annot_edit_tests.zig");
     _ = @import("flatten.zig");
     _ = @import("flatten_tests.zig");
     _ = @import("flatten_text_tests.zig");

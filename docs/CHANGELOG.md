@@ -7,6 +7,11 @@
 - **Bookmarks can be renamed, moved and added under a parent:** `outline.rename`, `outline.move`
   and `outline.addUnder`. Links and counts are kept right; a move into the item's own subtree is
   refused (`error.WouldLoop`). `outline.EditError` has the new `WouldLoop`.
+- **New annotations:** `annot.addShape` (square, circle), `addLine` (with arrow ends), `addStamp`
+  (the standard names) and `addLink` (URI or page), each with an appearance where one is drawn.
+  **Editing:** `setColor`, `setBorder`, `setRect`. **`remove` now also removes replies** (`/IRT`)
+  and their popups. Arrow ends of lines made by other programs are drawn when their appearance is
+  made here.
 
 ### Around the page (decision 0024)
 

@@ -106,3 +106,7 @@ turn for each step.
 ### Step A: bookmarks
 
 `outline.rename`, `outline.move` and `outline.addUnder` as designed, in `src/outline.zig`, with `src/outline_edit_tests.zig`. `remove` now shares its parts (`unlink`, `recountChain`) with them. A refused `move` (loop, unknown item, `before` not a child of the new parent) changes nothing in the update. The result was also read by MuPDF (`mutool show outline`) as expected.
+
+### Step B: annotations
+
+`annot.addShape`, `addLine`, `addStamp`, `addLink`, `setColor`, `setBorder`, `setRect` and the reply-taking `remove`, with `src/annot_edit_tests.zig`. Appearances come from `appearance.make` (which now draws arrow ends, `/LE` `OpenArrow` and `ClosedArrow`; other end styles are not drawn) except for stamps, which are drawn as the words in Helvetica-Bold inside a border. `setBorder` and `setRect` take the annotation's page. A link has no appearance and a border of width zero.

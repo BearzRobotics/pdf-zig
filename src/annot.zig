@@ -22,6 +22,9 @@ const interp = @import("interp.zig");
 const text = @import("text.zig");
 const write = @import("write.zig");
 const forms = @import("form.zig");
+const appearance = @import("appearance.zig");
+const std14 = @import("std14.zig");
+const encoding = @import("encoding.zig");
 
 const Object = object.Object;
 const Dict = object.Dict;
@@ -561,6 +564,393 @@ fn attachToPage(upd: *Update, page: pages.Page, annot: Ref) Error!void {
     try upd.set(page.num, .{ .dict = try write.dictWith(a, page_dict, "Annots", .{ .array = grown }) });
 }
 
+/// Which shape `addShape` draws inside its rectangle.
+pub const Shape = enum { square, circle };
+
+pub const ShapeStyle = struct {
+    /// Border width in points.
+    width: f64 = 1,
+    /// Interior colour, RGB, 0 to 1; none when null. The border colour is `Meta.color`.
+    interior: ?[3]f64 = null,
+};
+
+pub const LineEnd = enum { none, open_arrow, closed_arrow };
+
+pub const LineStyle = struct {
+    width: f64 = 1,
+    start: LineEnd = .none,
+    end: LineEnd = .none,
+    /// Fills closed arrows.
+    interior: ?[3]f64 = null,
+};
+
+/// The standard stamp names (table 181).
+pub const StampName = enum {
+    approved,
+    experimental,
+    not_approved,
+    as_is,
+    expired,
+    not_for_public_release,
+    confidential,
+    final,
+    sold,
+    departmental,
+    for_comment,
+    top_secret,
+    draft,
+    for_public_release,
+
+    fn name(self: StampName) []const u8 {
+        return switch (self) {
+            .approved => "Approved",
+            .experimental => "Experimental",
+            .not_approved => "NotApproved",
+            .as_is => "AsIs",
+            .expired => "Expired",
+            .not_for_public_release => "NotForPublicRelease",
+            .confidential => "Confidential",
+            .final => "Final",
+            .sold => "Sold",
+            .departmental => "Departmental",
+            .for_comment => "ForComment",
+            .top_secret => "TopSecret",
+            .draft => "Draft",
+            .for_public_release => "ForPublicRelease",
+        };
+    }
+
+    fn label(self: StampName) []const u8 {
+        return switch (self) {
+            .approved => "APPROVED",
+            .experimental => "EXPERIMENTAL",
+            .not_approved => "NOT APPROVED",
+            .as_is => "AS IS",
+            .expired => "EXPIRED",
+            .not_for_public_release => "NOT FOR PUBLIC RELEASE",
+            .confidential => "CONFIDENTIAL",
+            .final => "FINAL",
+            .sold => "SOLD",
+            .departmental => "DEPARTMENTAL",
+            .for_comment => "FOR COMMENT",
+            .top_secret => "TOP SECRET",
+            .draft => "DRAFT",
+            .for_public_release => "FOR PUBLIC RELEASE",
+        };
+    }
+};
+
+/// Where a link added with `addLink` leads.
+pub const LinkTarget = union(enum) {
+    /// A page of this document (`pages.Page.num`), scrolled so that user-space
+    /// height `top` is at the top when given.
+    page: struct { num: u32, top: ?f64 = null },
+    /// A URI of printable ASCII.
+    uri: []const u8,
+};
+
+/// A rectangle of the displayed page in user space, as `[x0 y0 x1 y1]`.
+fn userRect(page: pages.Page, r: text.Rect) Error![4]f64 {
+    if (!usable(&.{ r.x0, r.y0, r.x1, r.y1 })) return error.BadGeometry;
+    const inv = interp.baseMatrix(page).invert() orelse return error.BadGeometry;
+    const p = inv.apply(r.x0, r.y0);
+    const q = inv.apply(r.x1, r.y1);
+    const out = [4]f64{ @min(p.x, q.x), @min(p.y, q.y), @max(p.x, q.x), @max(p.y, q.y) };
+    if (!(out[2] > out[0] and out[3] > out[1])) return error.BadGeometry;
+    return out;
+}
+
+fn checkedColor(c: [3]f64) Error![3]f64 {
+    return (try checkedMeta(.{ .color = c })).color;
+}
+
+fn checkedWidth(width: f64) Error!f64 {
+    if (!(width >= 0 and width <= 1000)) return error.BadGeometry;
+    return width;
+}
+
+/// Adds `entries` as a new annotation of `page`, with the appearance that is
+/// drawn for it when there is one.
+fn addDrawn(upd: *Update, page: pages.Page, subtype: []const u8, rect: [4]f64, entries: *std.ArrayList(object.Entry), meta: Meta) Error!Ref {
+    const a = upd.allocator();
+    try entries.append(a, .{ .key = "F", .value = .{ .integer = 4 } }); // Print
+    try appendMeta(a, entries, meta);
+    var d: Dict = .{ .entries = entries.items };
+    const area: pages.Rect = .{ .x0 = rect[0], .y0 = rect[1], .x1 = rect[2], .y1 = rect[3] };
+    if (try appearance.make(a, upd.doc, d, subtype, area, 0)) |stream| {
+        const f = try upd.add(.{ .stream = stream });
+        d = try write.dictWith(a, d, "AP", .{ .dict = try write.makeDict(a, &.{.{ "N", .{ .ref = f } }}) });
+    }
+    const annot = try upd.add(.{ .dict = d });
+    try attachToPage(upd, page, annot);
+    return annot;
+}
+
+fn baseEntries(a: Allocator, subtype: []const u8, rect: [4]f64) Allocator.Error!std.ArrayList(object.Entry) {
+    var entries: std.ArrayList(object.Entry) = .empty;
+    try entries.append(a, .{ .key = "Type", .value = .{ .name = "Annot" } });
+    try entries.append(a, .{ .key = "Subtype", .value = .{ .name = subtype } });
+    try entries.append(a, .{ .key = "Rect", .value = try write.numbers(a, &rect) });
+    return entries;
+}
+
+fn borderStyle(a: Allocator, width: f64) Allocator.Error!Object {
+    return .{ .dict = try write.makeDict(a, &.{ .{ "W", .{ .real = width } }, .{ "S", .{ .name = "S" } } }) };
+}
+
+/// Adds a rectangle or ellipse inside `rect` (displayed-page coordinates). The
+/// border is `meta.color`.
+pub fn addShape(upd: *Update, page: pages.Page, shape: Shape, rect: text.Rect, style: ShapeStyle, meta_in: Meta) Error!Ref {
+    const meta = try checkedMeta(meta_in);
+    if (page.num == 0) return error.DirectPage;
+    const width = try checkedWidth(style.width) / page.user_unit;
+    const a = upd.allocator();
+    const r = try userRect(page, rect);
+    const subtype: []const u8 = if (shape == .square) "Square" else "Circle";
+    var entries = try baseEntries(a, subtype, r);
+    try entries.append(a, .{ .key = "C", .value = try write.numbers(a, &meta.color) });
+    if (style.interior) |ic| try entries.append(a, .{ .key = "IC", .value = try write.numbers(a, &try checkedColor(ic)) });
+    try entries.append(a, .{ .key = "BS", .value = try borderStyle(a, width) });
+    return addDrawn(upd, page, subtype, r, &entries, meta);
+}
+
+/// Adds a line from `from` to `to` (displayed-page points), drawn in `meta.color`.
+pub fn addLine(upd: *Update, page: pages.Page, from: display.Point, to: display.Point, style: LineStyle, meta_in: Meta) Error!Ref {
+    const meta = try checkedMeta(meta_in);
+    if (page.num == 0) return error.DirectPage;
+    if (!usable(&.{ from.x, from.y, to.x, to.y })) return error.BadGeometry;
+    const width = try checkedWidth(style.width) / page.user_unit;
+    const a = upd.allocator();
+    const inv = interp.baseMatrix(page).invert() orelse return error.BadGeometry;
+    const p = inv.apply(from.x, from.y);
+    const q = inv.apply(to.x, to.y);
+    // Room for the line's width and the arrowheads.
+    const arrows = style.start != .none or style.end != .none;
+    const pad = width + if (arrows) appearance.arrowLength(width) else 1 / page.user_unit;
+    const r = [4]f64{ @min(p.x, q.x) - pad, @min(p.y, q.y) - pad, @max(p.x, q.x) + pad, @max(p.y, q.y) + pad };
+    var entries = try baseEntries(a, "Line", r);
+    try entries.append(a, .{ .key = "L", .value = try write.numbers(a, &.{ p.x, p.y, q.x, q.y }) });
+    try entries.append(a, .{ .key = "C", .value = try write.numbers(a, &meta.color) });
+    if (style.interior) |ic| try entries.append(a, .{ .key = "IC", .value = try write.numbers(a, &try checkedColor(ic)) });
+    if (arrows) try entries.append(a, .{ .key = "LE", .value = .{ .array = try a.dupe(Object, &.{ lineEnd(style.start), lineEnd(style.end) }) } });
+    try entries.append(a, .{ .key = "BS", .value = try borderStyle(a, width) });
+    return addDrawn(upd, page, "Line", r, &entries, meta);
+}
+
+fn lineEnd(e: LineEnd) Object {
+    return .{ .name = switch (e) {
+        .none => "None",
+        .open_arrow => "OpenArrow",
+        .closed_arrow => "ClosedArrow",
+    } };
+}
+
+/// Adds a rubber stamp filling `rect` (displayed-page coordinates): its name,
+/// and an appearance with a border and the words in `meta.color`.
+pub fn addStamp(upd: *Update, page: pages.Page, rect: text.Rect, stamp: StampName, meta_in: Meta) Error!Ref {
+    const meta = try checkedMeta(meta_in);
+    if (page.num == 0) return error.DirectPage;
+    const a = upd.allocator();
+    const r = try userRect(page, rect);
+    const form = try upd.add(.{ .stream = try stampAppearance(a, r, stamp, meta.color) });
+    var entries = try baseEntries(a, "Stamp", r);
+    try entries.append(a, .{ .key = "Name", .value = .{ .name = stamp.name() } });
+    try entries.append(a, .{ .key = "C", .value = try write.numbers(a, &meta.color) });
+    try entries.append(a, .{ .key = "AP", .value = .{ .dict = try write.makeDict(a, &.{.{ "N", .{ .ref = form } }}) } });
+    return addDrawn(upd, page, "Stamp", r, &entries, meta);
+}
+
+/// The width of ASCII `s` in Helvetica-Bold, in 1/1000 of the size.
+fn boldWidth(s: []const u8) f64 {
+    var total: f64 = 0;
+    for (std14.fonts) |f| {
+        if (!std.mem.eql(u8, f.name, "Helvetica-Bold")) continue;
+        for (s) |c| {
+            for (encoding.names, 0..) |n, i| if (n[1] == c and i < f.widths.len) {
+                total += @floatFromInt(f.widths[i]);
+                break;
+            };
+        }
+    }
+    return total;
+}
+
+fn stampAppearance(a: Allocator, r: [4]f64, stamp: StampName, color: [3]f64) Allocator.Error!object.Stream {
+    const w = r[2] - r[0];
+    const h = r[3] - r[1];
+    const words = stamp.label();
+    const edge = @min(w, h) / 16;
+    const ems = boldWidth(words) / 1000;
+    const size = @max(@min(h * 0.55, (w - 6 * edge) / @max(ems, 0.1)), 0);
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(a, "{d:.3} {d:.3} {d:.3} RG {d:.3} {d:.3} {d:.3} rg {d:.3} w\n", .{ color[0], color[1], color[2], color[0], color[1], color[2], edge });
+    try out.print(a, "{d:.3} {d:.3} {d:.3} {d:.3} re S\n", .{ r[0] + edge, r[1] + edge, @max(w - 2 * edge, 0), @max(h - 2 * edge, 0) });
+    try out.print(a, "BT /HeBo {d:.3} Tf {d:.3} {d:.3} Td ({s}) Tj ET\n", .{ size, r[0] + (w - ems * size) / 2, r[1] + (h - 0.72 * size) / 2, words });
+    const font = try write.makeDict(a, &.{
+        .{ "Type", .{ .name = "Font" } },
+        .{ "Subtype", .{ .name = "Type1" } },
+        .{ "BaseFont", .{ .name = "Helvetica-Bold" } },
+        .{ "Encoding", .{ .name = "WinAnsiEncoding" } },
+    });
+    const fonts = try write.makeDict(a, &.{.{ "HeBo", .{ .dict = font } }});
+    const resources = try write.makeDict(a, &.{.{ "Font", .{ .dict = fonts } }});
+    return .{ .dict = try write.makeDict(a, &.{
+        .{ "Type", .{ .name = "XObject" } },
+        .{ "Subtype", .{ .name = "Form" } },
+        .{ "BBox", try write.numbers(a, &r) },
+        .{ "Resources", .{ .dict = resources } },
+    }), .data = out.items };
+}
+
+/// Adds a link over `rect` (displayed-page coordinates), with no visible border.
+pub fn addLink(upd: *Update, page: pages.Page, rect: text.Rect, target: LinkTarget) Error!Ref {
+    if (page.num == 0) return error.DirectPage;
+    const a = upd.allocator();
+    const r = try userRect(page, rect);
+    var entries = try baseEntries(a, "Link", r);
+    try entries.append(a, .{ .key = "Border", .value = try write.numbers(a, &.{ 0, 0, 0 }) });
+    switch (target) {
+        .page => |p| {
+            if (p.num == 0) return error.DirectPage;
+            if (p.top) |t| if (!usable(&.{t})) return error.BadGeometry;
+            try entries.append(a, .{ .key = "Dest", .value = .{ .array = try a.dupe(Object, &.{
+                .{ .ref = upd.refTo(p.num) },
+                .{ .name = "XYZ" },
+                .null,
+                if (p.top) |t| Object{ .real = t } else .null,
+                .null,
+            }) } });
+        },
+        .uri => |uri| {
+            if (uri.len == 0) return error.BadGeometry;
+            for (uri) |c| if (c <= 0x20 or c >= 0x7f) return error.BadGeometry;
+            try entries.append(a, .{ .key = "A", .value = .{ .dict = try write.makeDict(a, &.{
+                .{ "S", .{ .name = "URI" } },
+                .{ "URI", .{ .string = try a.dupe(u8, uri) } },
+            }) } });
+        },
+    }
+    return addDrawn(upd, page, "Link", r, &entries, .{});
+}
+
+/// The dictionary of annotation `num`, which has a subtype and a rectangle.
+fn editable(upd: *Update, num: u32) Error!Dict {
+    const target = upd.get(num);
+    if (target != .dict or !target.dict.has("Subtype") or !target.dict.has("Rect")) return error.NoSuchAnnotation;
+    return target.dict;
+}
+
+/// `d` with its appearance drawn again from its entries, when this library
+/// draws its kind. Otherwise the old appearance stays: a viewer fits it to the
+/// rectangle.
+fn redrawn(upd: *Update, d: Dict) Error!Dict {
+    const a = upd.allocator();
+    const subtype = upd.doc.getName(d, "Subtype") orelse return d;
+    const r = rectOf(upd.doc, d, "Rect") orelse return error.BadGeometry;
+    if (std.mem.eql(u8, subtype, "Widget") or std.mem.eql(u8, subtype, "Link")) return d;
+    if (std.mem.eql(u8, subtype, "FreeText")) {
+        const contents = if (upd.doc.get(d, "Contents")) |v| (if (v == .string) try write.textToUtf8(a, v.string) else "") else "";
+        return redrawFreeText(upd, d, contents, null);
+    }
+    const stream = if (std.mem.eql(u8, subtype, "Stamp")) blk: {
+        const n = upd.doc.getName(d, "Name") orelse return d;
+        const stamp = for (std.enums.values(StampName)) |s| {
+            if (std.mem.eql(u8, s.name(), n)) break s;
+        } else return d;
+        const c = colorEntry(upd.doc, d) orelse return d;
+        break :blk try stampAppearance(a, .{ r.x0, r.y0, r.x1, r.y1 }, stamp, c);
+    } else try appearance.make(a, upd.doc, d, subtype, r, 0) orelse return d;
+    const f = try upd.add(.{ .stream = stream });
+    // Appearances for other states would keep the old look.
+    var out = try write.dictWithout(a, d, "AS");
+    out = try write.dictWith(a, out, "AP", .{ .dict = try write.makeDict(a, &.{.{ "N", .{ .ref = f } }}) });
+    return out;
+}
+
+fn colorEntry(doc: *Document, d: Dict) ?[3]f64 {
+    const arr = doc.getArray(d, "C") orelse return null;
+    if (arr.len != 3) return null;
+    var out: [3]f64 = undefined;
+    for (&out, arr) |*c, v| c.* = std.math.clamp(doc.resolve(v).asNum() orelse return null, 0, 1);
+    return out;
+}
+
+/// Gives annotation `num` the colour `color` (the border of a shape, the lines
+/// of markup) and draws it again.
+pub fn setColor(upd: *Update, num: u32, color: [3]f64) Error!void {
+    const a = upd.allocator();
+    const c = try checkedColor(color);
+    var d = try editable(upd, num);
+    d = try write.dictWith(a, d, "C", try write.numbers(a, &c));
+    d = try redrawn(upd, d);
+    try upd.set(num, .{ .dict = d });
+}
+
+/// Sets the border width, in points, of annotation `num` and draws it again.
+/// `page` is the annotation's page, for its unit.
+pub fn setBorder(upd: *Update, page: pages.Page, num: u32, width: f64) Error!void {
+    const a = upd.allocator();
+    const w = try checkedWidth(width) / page.user_unit;
+    var d = try editable(upd, num);
+    d = try write.dictWithout(a, d, "Border");
+    d = try write.dictWith(a, d, "BS", try borderStyle(a, w));
+    d = try redrawn(upd, d);
+    try upd.set(num, .{ .dict = d });
+}
+
+/// Most coordinates of one annotation moved by `setRect`.
+const max_moved = 200_000;
+
+/// Moves and resizes annotation `num` to `rect` (coordinates of the displayed
+/// `page`, which is the annotation's page): its rectangle, and the points of a
+/// line, ink, polygon or markup in proportion. It is drawn again where this
+/// library draws its kind; a viewer fits any other appearance to the rectangle.
+pub fn setRect(upd: *Update, page: pages.Page, num: u32, rect: text.Rect) Error!void {
+    const a = upd.allocator();
+    const r = try userRect(page, rect);
+    var d = try editable(upd, num);
+    const old = rectOf(upd.doc, d, "Rect") orelse return error.BadGeometry;
+    const move: Move = .{ .old = old, .new = r };
+    var left: usize = max_moved;
+    for ([_][]const u8{ "L", "Vertices", "QuadPoints", "CL" }) |key| {
+        const arr = upd.doc.getArray(d, key) orelse continue;
+        d = try write.dictWith(a, d, key, try move.points(a, upd.doc, arr, &left));
+    }
+    if (upd.doc.getArray(d, "InkList")) |strokes| {
+        const out = try a.alloc(Object, strokes.len);
+        for (strokes, out) |s, *o| {
+            const arr = upd.doc.resolve(s).asArray() orelse return error.BadGeometry;
+            o.* = try move.points(a, upd.doc, arr, &left);
+        }
+        d = try write.dictWith(a, d, "InkList", .{ .array = out });
+    }
+    d = try write.dictWith(a, d, "Rect", try write.numbers(a, &r));
+    d = try redrawn(upd, d);
+    try upd.set(num, .{ .dict = d });
+}
+
+const Move = struct {
+    old: pages.Rect,
+    new: [4]f64,
+
+    /// `arr`, pairs of x and y, carried from the old rectangle to the new one.
+    fn points(self: Move, a: Allocator, doc: *Document, arr: []const Object, left: *usize) Error!Object {
+        if (arr.len > left.*) return error.BadGeometry;
+        left.* -= arr.len;
+        const out = try a.alloc(f64, arr.len);
+        for (arr, out, 0..) |v, *n, i| {
+            const old = doc.resolve(v).asNum() orelse return error.BadGeometry;
+            const from = if (i % 2 == 0) self.old.x0 else self.old.y0;
+            const span = if (i % 2 == 0) self.old.width() else self.old.height();
+            const to = self.new[i % 2];
+            const size = self.new[2 + i % 2] - to;
+            n.* = to + if (span > 0) (old - from) / span * size else size / 2;
+            if (!usable(&.{n.*})) return error.BadGeometry;
+        }
+        return write.numbers(a, out);
+    }
+};
+
 /// Changes the text of annotation `num` (its `/Contents`). A text box gets a
 /// new appearance in Helvetica with the size and colour of its `/DA`; any
 /// other styling its old appearance had is not kept.
@@ -607,19 +997,19 @@ fn redrawFreeText(upd: *Update, d: Dict, contents: []const u8, typeface: ?forms.
     return write.dictWith(a, d, "AP", .{ .dict = ap_dict });
 }
 
-/// Whether `popup` is the popup window of annotation `num`.
-fn isPopupOf(upd: *Update, popup: u32, num: u32) bool {
-    const d = upd.get(popup).asDict() orelse return false;
-    const subtype = upd.doc.getName(d, "Subtype") orelse return false;
-    if (!std.mem.eql(u8, subtype, "Popup")) return false;
-    if (d.get("Parent")) |parent| if (parent == .ref and parent.ref.num == num) return true;
-    const owner = upd.get(num).asDict() orelse return false;
-    const named = owner.get("Popup") orelse return false;
-    return named == .ref and named.ref.num == popup;
+/// When `num` is a popup window: the annotation it names as its parent, or
+/// null if it names none.
+fn isPopup(upd: *Update, num: u32) ??u32 {
+    const d = upd.get(num).asDict() orelse return null;
+    const subtype = upd.doc.getName(d, "Subtype") orelse return null;
+    if (!std.mem.eql(u8, subtype, "Popup")) return null;
+    const parent = d.get("Parent") orelse return @as(?u32, null);
+    return @as(?u32, if (parent == .ref) parent.ref.num else null);
 }
 
-/// Removes annotation `num` and its popup from the page. The object stays in the file but
-/// nothing refers to it any more.
+/// Removes annotation `num`, its popup, and the replies to it (`/IRT`) with
+/// theirs from the page. The objects stay in the file but nothing refers to
+/// them any more.
 pub fn remove(upd: *Update, page: pages.Page, num: u32) Error!void {
     if (page.num == 0) return error.DirectPage;
     const a = upd.allocator();
@@ -627,17 +1017,48 @@ pub fn remove(upd: *Update, page: pages.Page, num: u32) Error!void {
     const existing = page_dict.get("Annots") orelse return error.NoSuchAnnotation;
     const items = annotsOf(upd, existing) orelse return error.NoSuchAnnotation;
 
-    var kept: std.ArrayList(Object) = .empty;
     var found = false;
+    for (items) |it| if (it == .ref and it.ref.num == num) {
+        found = true;
+    };
+    if (!found) return error.NoSuchAnnotation;
+
+    // What goes: `num`, then replies to something that goes, found through an
+    // index from each parent to its replies so that a long chain takes one pass.
+    var replies: std.AutoHashMapUnmanaged(u32, std.ArrayList(u32)) = .empty;
     for (items) |it| {
-        if (it == .ref and it.ref.num == num) {
-            found = true;
-            continue;
+        if (it != .ref) continue;
+        const d = upd.get(it.ref.num).asDict() orelse continue;
+        const to = d.get("IRT") orelse continue;
+        if (to != .ref) continue;
+        const gop = try replies.getOrPut(a, to.ref.num);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        try gop.value_ptr.append(a, it.ref.num);
+    }
+    var gone: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
+    try gone.put(a, num, {});
+    var i: usize = 0;
+    while (i < gone.count()) : (i += 1) {
+        const these = replies.get(gone.keys()[i]) orelse continue;
+        for (these.items) |reply| try gone.put(a, reply, {});
+    }
+
+    var popups: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    for (gone.keys()) |g| {
+        const d = upd.get(g).asDict() orelse continue;
+        const named = d.get("Popup") orelse continue;
+        if (named == .ref) try popups.put(a, named.ref.num, {});
+    }
+    var kept: std.ArrayList(Object) = .empty;
+    for (items) |it| {
+        if (it == .ref) {
+            if (gone.contains(it.ref.num)) continue;
+            if (isPopup(upd, it.ref.num)) |parent| {
+                if (popups.contains(it.ref.num) or (parent != null and gone.contains(parent.?))) continue;
+            }
         }
-        if (it == .ref and isPopupOf(upd, it.ref.num, num)) continue;
         try kept.append(a, it);
     }
-    if (!found) return error.NoSuchAnnotation;
     try upd.set(page.num, .{ .dict = try write.dictWith(a, page_dict, "Annots", .{ .array = kept.items }) });
 }
 

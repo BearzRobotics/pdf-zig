@@ -149,7 +149,13 @@ pub fn make(a: Allocator, doc: *Document, d: Dict, subtype: []const u8, rect: pa
     } else if (std.mem.eql(u8, subtype, "Line")) {
         const l = try numbersOf(a, doc, d, "L");
         if (l.len < 4) return null;
-        if (stroked) try out.print(a, "{d:.3} {d:.3} m {d:.3} {d:.3} l S\n", .{ l[0], l[1], l[2], l[3] });
+        if (stroked) {
+            try out.print(a, "{d:.3} {d:.3} m {d:.3} {d:.3} l S\n", .{ l[0], l[1], l[2], l[3] });
+            if (doc.getArray(d, "LE")) |ends| if (ends.len == 2) {
+                try arrowHead(a, doc, &out, ends[0], .{ l[0], l[1] }, .{ l[2], l[3] }, width, fill != null);
+                try arrowHead(a, doc, &out, ends[1], .{ l[2], l[3] }, .{ l[0], l[1] }, width, fill != null);
+            };
+        }
     } else if (std.mem.eql(u8, subtype, "Polygon") or std.mem.eql(u8, subtype, "PolyLine")) {
         const v = try numbersOf(a, doc, d, "Vertices");
         if (v.len < 4) return null;
@@ -176,6 +182,33 @@ pub fn make(a: Allocator, doc: *Document, d: Dict, subtype: []const u8, rect: pa
         }
     } else return null;
     return .{ .dict = try plainDict(a, box), .data = out.items };
+}
+
+/// The length of an arrowhead on a line of `width`, in the same units.
+pub fn arrowLength(width: f64) f64 {
+    return @max(width * 4, 6);
+}
+
+/// The end `style` of a line (12.5.6.7) at `tip`, pointing away from `from`.
+/// Only the arrows are drawn; a closed one is filled when there is an interior colour.
+fn arrowHead(a: Allocator, doc: *Document, out: *Content, style: Object, tip: [2]f64, from: [2]f64, width: f64, has_fill: bool) Allocator.Error!void {
+    const name = doc.resolve(style);
+    if (name != .name) return;
+    const closed = std.mem.eql(u8, name.name, "ClosedArrow");
+    if (!closed and !std.mem.eql(u8, name.name, "OpenArrow")) return;
+    const dx = tip[0] - from[0];
+    const dy = tip[1] - from[1];
+    const length = std.math.hypot(dx, dy);
+    if (!(length > 0) or !std.math.isFinite(length)) return;
+    const h = arrowLength(width);
+    const ux = dx / length * h;
+    const uy = dy / length * h;
+    try out.print(a, "{d:.3} {d:.3} m {d:.3} {d:.3} l {d:.3} {d:.3} l {s}\n", .{
+        tip[0] - ux - uy / 2,                                              tip[1] - uy + ux / 2,
+        tip[0],                                                            tip[1],
+        tip[0] - ux + uy / 2,                                              tip[1] - uy - ux / 2,
+        @as([]const u8, if (!closed) "S" else if (has_fill) "b" else "s"),
+    });
 }
 
 /// What a widget would lose if it were drawn here.
