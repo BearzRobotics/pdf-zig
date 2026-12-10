@@ -115,3 +115,17 @@ and `actionsOfObject`, with `chain` underneath. `link.list` is unchanged.
 - **Checked against Poppler's `pdfinfo -js`** on the 1,139 test files of pdf.js 6.5.438 and its
   XFA links: Poppler 26.01 finds scripts in 115, and `pdfinfo -a` here has every one of them in
   114. The other, a fuzzed file, pdf-zig refuses for its encryption. No file crashed it.
+
+### Step B: the engine
+
+`src/js/`: `shim.c` holds every `JSValue`; `engine.zig` passes strings. QuickJS-ng 0.18.0 is a
+lazy dependency. Defaults: 64 MiB, 512 KiB of stack, 2 s for each call. `-fno-sanitize=undefined`
+is given to the C files so that every build mode behaves alike. It links libc.
+
+- **The time limit is weaker than proposed above.** The engine asks whether to stop while
+  script code and regular expressions run, **not inside built-in functions**. Measured with
+  `qjs` of the same release: `includes` and `reverse` on an array of length 4,294,967,295 ran
+  past 20 s in under 4 MB; `indexOf` and `join` over 300,000,000 took 6 s and 4 s. So a hostile
+  script can hang the call. Closing this would take a patched engine or running scripts where
+  they can be abandoned; for now the caller must do the second if it cannot afford a hang.
+

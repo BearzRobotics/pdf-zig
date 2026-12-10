@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! pdf-zig build script. `zig build test` runs the tests; with `-Dopenssl=true`
-//! also those of the `pdf_openssl` module, which needs OpenSSL 3.5 or later.
-//! A change is only tested when both pass.
+//! also those of the `pdf_openssl` module, which needs OpenSSL 3.5 or later, and
+//! with `-Djs=true` those of `pdf_js`. A change is only tested when they pass.
 
 const std = @import("std");
 
@@ -76,6 +76,25 @@ pub fn build(b: *std.Build) void {
         });
         module.addAnonymousImport("cjk.bin", .{ .root_source_file = data });
         break :cjk module;
+    } else null;
+
+    // The optional script engine (decision 0026): QuickJS-ng, fetched only when
+    // this is set, without `quickjs-libc.c`.
+    const with_js = b.option(bool, "js", "Build pdf_js, which runs the scripts of a file on QuickJS-ng (fetched when set)") orelse false;
+    const js_mod: ?*std.Build.Module = if (with_js) js: {
+        const quickjs = b.lazyDependency("quickjs_ng", .{}) orelse break :js null;
+        const module = b.addModule("pdf_js", .{
+            .root_source_file = b.path("src/js/js.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "pdf", .module = mod }},
+        });
+        module.addIncludePath(quickjs.path(""));
+        const flags: []const []const u8 = &.{ "-D_GNU_SOURCE", "-fno-sanitize=undefined" };
+        module.addCSourceFiles(.{ .root = quickjs.path(""), .files = &.{ "quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c" }, .flags = flags });
+        module.addCSourceFile(.{ .file = b.path("src/js/shim.c"), .flags = flags });
+        break :js module;
     } else null;
 
     // A small program for trying the library out: `zig build` then `zig-out/bin/pdfinfo FILE`.
@@ -306,6 +325,8 @@ pub fn build(b: *std.Build) void {
         cjk_tests.root_module.addOptions("build_options", cjk_options);
         test_step.dependOn(&b.addRunArtifact(cjk_tests).step);
     }
+
+    if (js_mod) |js| test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = js })).step);
 
     if (openssl_mod) |backend| {
         // The files and expected answers that every verification backend shares.

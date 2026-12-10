@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! `pdf_js`: the scripts of PDF files run on QuickJS-ng (decision 0026).
+//! Optional: built with `-Djs=true`.
+
+pub const engine = @import("engine.zig");
+pub const Engine = engine.Engine;
+
+test {
+    _ = @import("engine_tests.zig");
+}

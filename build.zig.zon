@@ -15,6 +15,12 @@
             .hash = "N-V-__8AAC04RgCmqODjC4tvxCtqVAze5BoV_qW5Aj8T1UbQ",
             .lazy = true,
         },
+        .quickjs_ng = .{
+            .url = "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz",
+            .hash = "N-V-__8AAEonRQDLGmzE5rsLWtgt8tvcL5ZUZSQFr0vq4ree",
+            // The script engine of `-Djs=true` (MIT).
+            .lazy = true,
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "examples", "ai", "docs", "test", "LICENSE", "README.md" },
 }

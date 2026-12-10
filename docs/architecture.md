@@ -492,6 +492,12 @@ serialized; the encryption dictionary and the cross-reference stream are not. Wi
 `attachments_only` the strings and other streams stay clear and each embedded file also names
 `StdCF` in its own `/Filter`, for readers that skip `/EFF`.
 
+## Scripts (`pdf_js`)
+
+The optional module of `-Djs=true` (decision 0026), in `src/js/`: `shim.c` over QuickJS-ng,
+fetched when set, and `engine.zig`, which passes strings across it. It links libc. Limits on
+memory, stack and time; **the time limit does not reach built-in loops** (0026, step B).
+
 ## Text layout, outlines, writing, annotations and forms
 
 `text.zig` (`layout`), `outline.zig`, `link.zig`, `write.zig`, `annot.zig` and `form.zig` sit on top of
