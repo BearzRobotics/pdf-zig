@@ -92,7 +92,19 @@ pub fn build(b: *std.Build) void {
         });
         module.addIncludePath(quickjs.path(""));
         const flags: []const []const u8 = &.{ "-D_GNU_SOURCE", "-fno-sanitize=undefined" };
-        module.addCSourceFiles(.{ .root = quickjs.path(""), .files = &.{ "quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c" }, .flags = flags });
+        // `quickjs.c` with the fixes of `src/js/patch.zig`.
+        const patcher = b.addExecutable(.{
+            .name = "patch_quickjs",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/js/patch.zig"),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+            }),
+        });
+        const patch = b.addRunArtifact(patcher);
+        patch.addFileArg(quickjs.path("quickjs.c"));
+        module.addCSourceFile(.{ .file = patch.addOutputFileArg("quickjs.c"), .flags = flags });
+        module.addCSourceFiles(.{ .root = quickjs.path(""), .files = &.{ "libregexp.c", "libunicode.c", "dtoa.c" }, .flags = flags });
         module.addCSourceFile(.{ .file = b.path("src/js/shim.c"), .flags = flags });
         break :js module;
     } else null;

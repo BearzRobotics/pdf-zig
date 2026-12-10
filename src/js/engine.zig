@@ -7,6 +7,10 @@
 //! are limits, **not an operating system sandbox**: a memory error in the
 //! engine is a memory error in the caller's process.
 //!
+//! **QuickJS-ng can crash when an allocation fails,** which the memory limit
+//! brings about as running out of memory does. Two places are fixed at build
+//! (`patch.zig`); there is at least one more, in its parser.
+//!
 //! **The time limit does not reach every loop.** The engine looks at the clock
 //! while script code and regular expressions run, not inside its built-in
 //! functions: `includes`, `reverse` and others on an array said to be four

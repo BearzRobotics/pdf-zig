@@ -136,3 +136,17 @@ pdf.js 6.5.438, checked by `test/tools/pdfjs-check.py`. `sandbox.load` gives an 
 modules and the document's data. **The data is passed through `JSON.parse`,** since a field may
 be named `__proto__`, which an object literal would not keep. The scripting layer takes
 `callExternalFunction` for itself, so a document's script cannot call the host directly.
+
+### Allocation failure (found 2026-12-10)
+
+**QuickJS-ng 0.18.0 can crash the process when an allocation fails** while it compiles a
+script, whether memory has run out or the memory limit refuses. Failing each allocation in turn
+found three places within the first sweep: two in `resolve_labels` (an unchecked buffer; the
+same code is on its `master`), which `src/js/patch.zig` fixes at build, and one in the parser
+(a failed `push_scope` is ignored and `pop_scope` then reads past the scopes), which is not
+fixed. The sweep was stopped there: there are likely more. No script of ours reached a crash
+through the memory limit alone, which does not show that none can.
+
+Until this is settled, **the memory limit is not a safe limit,** and a program that runs scripts
+of untrusted files in its own process can be crashed by one.
+
