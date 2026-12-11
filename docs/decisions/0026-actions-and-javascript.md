@@ -147,6 +147,10 @@ same code is on its `master`), which `src/js/patch.zig` fixes at build, and one 
 fixed. The sweep was stopped there: there are likely more. No script of ours reached a crash
 through the memory limit alone, which does not show that none can.
 
+The release tests of 0.14.0 met the parser crash in a ReleaseSafe build, in the test that fails
+allocations through a whole session. That test is now run in Debug builds only; its passing
+there is not evidence that the engine is safe.
+
 Until this is settled, **the memory limit is not a safe limit,** and a program that runs scripts
 of untrusted files in its own process can be crashed by one.
 
