@@ -59,3 +59,9 @@ progressive), `jpeg_gray.jpg` (5 by 7, 60 % gray) and `jpeg_cmyk.jpg` (CMYK, whi
 script draws, and `text_poppler.pbm`, what Poppler decodes the symbol-coded one to
 (`jbig2enc`'s symbol coding is lossy). `src/jbig2_tests.zig` also quotes the bytes of one
 page of the example in annex H of ITU-T T.88.
+
+## JPEG 2000
+
+`jpx/` holds 37 by 29 pictures of our own, encoded with OpenJPEG through Pillow in the shapes the
+decoder must read (progression orders, tiles, layers, precincts, offsets, 16 bits, a bare
+codestream), each beside the `.raw` samples OpenJPEG decodes it to. `make.py` makes them again.
