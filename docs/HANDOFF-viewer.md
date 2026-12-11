@@ -254,6 +254,18 @@ Fonts with a vertical CMap are now placed vertically (`Text.vertical`):
   user agrees that the new file will have **no password**.
 - Form fields from merged files may be renamed (`name_2`).
 
+### JPEG (not yet released)
+
+**`image.decode` returns pixels for sequential JPEG**, images and soft masks, where it
+returned `.codec` before (decision 0028).
+
+- It still returns `.codec` (name `DCTDecode` or `DCT`) for progressive and other kinds it
+  does not decode, so keep the viewer's JPEG path.
+- To keep using the viewer's own library for all JPEG (it is likely faster: ours has no
+  vector code and its speed is not yet measured), call
+  `image.decodeWith(doc, allocator, img, .{ .jpeg = false })`.
+- Decoding takes time: not on the UI thread.
+
 ### JBIG2 (0.9.0)
 
 pdf-zig now decodes most JBIG2 itself. **`image.decode` returns pixels for it**, where
@@ -330,8 +342,8 @@ work; the viewer will need an interface for each. Details follow here as they ar
 3. **Signatures:** listing is in 0.7.0; checking and signing are in 0.8.0 (section 3).
    **Which certificates to trust is the application's decision.** Never show "valid" for
    anything less than a full check.
-4. **Scans:** pdf-zig decodes most JBIG2 (0.9.0, section 3). JPEG and JPX stay with the
-   viewer's codecs.
+4. **Scans:** pdf-zig decodes most JBIG2 (0.9.0, section 3) and sequential JPEG (section
+   3, not yet released). JPX stays with the viewer's codec.
 
 Later: Chinese, Japanese and Korean character data will be an **optional module** that
 the viewer has to add to its build to get that text.

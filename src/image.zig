@@ -3,11 +3,13 @@
 //!
 //! `decode` turns an image from a display list into pixels when its filters
 //! are the ones this library decodes (Flate, LZW, ASCII85, ASCIIHex, RunLength,
-//! CCITT fax, JBIG2 and no filter). For DCT (JPEG) and JPX streams, and for
-//! JBIG2 data that uses what our decoder lacks or reaches one of its limits
-//! (decision 0009), it returns the undecoded data with the codec's name; the caller decodes it with its own
-//! codec and passes the samples to `fromSamples`, which applies the colour
-//! space, `/Decode` array, stencil masks, colour-key masks and soft masks.
+//! CCITT fax, JBIG2, DCT (JPEG, decision 0028) and no filter). For JPX
+//! streams, for JPEG or JBIG2 data that uses what our decoders lack, and for data
+//! that reaches one of their limits (decision 0009), it returns the undecoded data
+//! with the codec's name; the caller decodes it with its own codec and passes the
+//! samples to `fromSamples`, which applies the colour space, `/Decode` array,
+//! stencil masks, colour-key masks and soft masks. A caller can also ask to
+//! decode JPEG itself (`decodeWith`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -16,6 +18,7 @@ const color = @import("color.zig");
 const display = @import("display.zig");
 const pages = @import("pages.zig");
 const ccitt = @import("ccitt.zig");
+const jpeg = @import("jpeg.zig");
 const jbig2 = @import("jbig2.zig");
 const doc_mod = @import("document.zig");
 const Document = doc_mod.Document;
@@ -65,6 +68,18 @@ pub const Result = union(enum) {
 
 /// Decodes `img`. Allocations (the pixels and temporaries) come from `a`.
 pub fn decode(doc: *Document, a: Allocator, img: display.Image) Error!Result {
+    return decodeWith(doc, a, img, .{});
+}
+
+pub const DecodeOptions = struct {
+    /// Decode JPEG here (decision 0028). When false, an image's `DCTDecode`
+    /// data is given back as `.codec`, for a caller with its own library. Soft
+    /// masks are not affected.
+    jpeg: bool = true,
+};
+
+/// `decode` with choices.
+pub fn decodeWith(doc: *Document, a: Allocator, img: display.Image, options: DecodeOptions) Error!Result {
     if (@as(u64, img.width) * img.height > max_pixels) return error.TooBig;
     var dec = try doc.decodeStreamIn(a, img.stream);
     if (dec.rest.len == 1 and (std.mem.eql(u8, dec.rest[0].name, "CCITTFaxDecode") or std.mem.eql(u8, dec.rest[0].name, "CCF"))) {
@@ -75,6 +90,14 @@ pub fn decode(doc: *Document, a: Allocator, img: display.Image) Error!Result {
     } else if (dec.rest.len == 1 and std.mem.eql(u8, dec.rest[0].name, "JBIG2Decode")) {
         if (try jbig2Samples(doc, a, dec.data, dec.rest[0].parms, img.width, img.height)) |samples| {
             dec = .{ .data = samples, .rest = &.{} };
+        }
+    }
+    if (options.jpeg and !img.is_mask and dec.rest.len == 1 and isJpeg(dec.rest[0].name)) {
+        if (try jpegSamples(doc, a, dec.data, dec.rest[0].parms)) |got| {
+            // Other counts than the colour space's are left to the caller.
+            if (got.ncomp == img.space.components()) {
+                return .{ .pixels = try fromSamples(doc, a, img, got.samples, got.width, got.height, got.ncomp) };
+            }
         }
     }
     if (dec.rest.len > 0) return .{ .codec = .{ .name = dec.rest[0].name, .data = dec.data, .parms = dec.rest[0].parms } };
@@ -96,6 +119,21 @@ pub fn decode(doc: *Document, a: Allocator, img: display.Image) Error!Result {
         };
     };
     return .{ .pixels = try fromSamplesBpc(doc, a, img, dec.data, img.width, img.height, @intCast(img.space.components()), bpc) };
+}
+
+fn isJpeg(name: []const u8) bool {
+    return std.mem.eql(u8, name, "DCTDecode") or std.mem.eql(u8, name, "DCT");
+}
+
+/// Samples from DCTDecode data and its `/DecodeParms` (7.4.8), or null if our
+/// decoder cannot read it, so that the caller may try another. **Such data is
+/// not screened.**
+fn jpegSamples(doc: *Document, a: Allocator, data: []const u8, parms: Dict) Error!?jpeg.Image {
+    const transform: ?bool = if (doc.getInt(parms, "ColorTransform")) |v| v != 0 else null;
+    return jpeg.decode(a, data, .{ .max_pixels = max_pixels, .color_transform = transform }) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.BadData, error.Unsupported, error.TooLarge => null,
+    };
 }
 
 /// 1-bit samples from CCITTFaxDecode data and its `/DecodeParms` (7.4.6).
@@ -383,6 +421,11 @@ fn applyMasks(doc: *Document, a: Allocator, d: Dict, px: Pixels) Error!Pixels {
         if (decoded) |samples| {
             dec = .{ .data = samples, .rest = &.{} };
             one_bit = true;
+        }
+    }
+    if (dec.rest.len == 1 and isJpeg(dec.rest[0].name)) {
+        if (try jpegSamples(doc, a, dec.data, dec.rest[0].parms)) |got| {
+            if (got.ncomp == 1 and got.width == mw and got.height == mh) dec = .{ .data = got.samples, .rest = &.{} };
         }
     }
     if (dec.rest.len > 0) {

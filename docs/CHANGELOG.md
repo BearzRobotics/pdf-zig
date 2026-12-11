@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Sequential JPEG is decoded** (`jpeg.zig`, decision 0028): `image.decode` now gives pixels
+  for such images and soft masks. `image.decodeWith(.{ .jpeg = false })` hands the data to the
+  caller as before. Progressive files are still handed on.
+
 ## 0.14.0 (2026-12-11)
 
 Actions, form scripts, media and the small things a file asks of a viewer: the core set of section

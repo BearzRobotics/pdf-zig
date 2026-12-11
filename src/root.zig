@@ -47,6 +47,7 @@ pub const xmp = @import("xmp.zig");
 pub const labels = @import("labels.zig");
 pub const attachments = @import("attachments.zig");
 pub const media = @import("media.zig");
+pub const jpeg = @import("jpeg.zig");
 pub const thread = @import("thread.zig");
 pub const portfolio = @import("portfolio.zig");
 pub const signature = @import("signature.zig");
@@ -63,6 +64,7 @@ pub const Stream = object.Stream;
 test {
     _ = @import("object.zig");
     _ = @import("media.zig");
+    _ = @import("jpeg.zig");
     _ = @import("small_tests.zig");
     _ = @import("hostile_tests.zig");
     _ = @import("spans.zig");

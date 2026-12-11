@@ -36,7 +36,8 @@
 | `compose.zig`, `compose_form.zig`, `compose_outline.zig`, `compose_pack.zig` | A new document from blank pages and pages of other documents: forms, bookmarks, and the compact output |
 | `media.zig` | The sound, video, 3D and rich media of a page and their data (decision 0027). Nothing is played, opened or fetched |
 | `thread.zig`, `portfolio.zig` | Article threads, and how a portfolio asks for its files to be shown (decision 0027) |
-| `image.zig` | Image samples to RGBA; masks; hand-off to a JPEG/JPX codec |
+| `image.zig` | Image samples to RGBA; masks; hand-off to the caller's JPX or JPEG codec |
+| `jpeg.zig` | JPEG decoding (decision 0028) |
 | `jbig2.zig`, `jbig2_arith.zig` | JBIG2 decoding (ITU-T T.88): arithmetic coding only (decision 0009) |
 | `ccitt.zig` | CCITT fax decoding (T.4, T.6), used for images and their masks |
 | `spans.zig` | Overlapping ranges (CMaps, CID widths) made disjoint, later definitions winning |
@@ -457,9 +458,10 @@ smaller raised or lowered pieces join the nearest one within half a font size.
 - Predefined CMaps other than Identity need the data of the optional `pdf_cjk` module
   (decision 0010). Without it they are treated as the identity (CIDs equal codes), so CJK text
   without `/ToUnicode` may have no Unicode.
-- Image codecs: DCT and JPX data is not decoded (`image.decode` returns it with the
-  codec name, for the viewer to decode and pass to `image.fromSamples`; a mask in one of
-  them is reported as `Pixels.pending_mask`). Of JBIG2, colour and the template of 12
+- Image codecs: JPX data is not decoded, and of JPEG the progressive, arithmetic,
+  lossless, hierarchical and 12-bit kinds are not (`image.decode` returns such data with
+  the codec name, for the viewer to decode and pass to `image.fromSamples`; a mask in one
+  of them is reported as `Pixels.pending_mask`). Of JBIG2, colour and the template of 12
   adaptive pixels are not decoded, and are handed on the same way.
 - Text clipping (modes 4 to 7) is passed on as `clip_text`, with the runs whose glyph shapes
   make the clip: the library has no outlines to make a path of them.

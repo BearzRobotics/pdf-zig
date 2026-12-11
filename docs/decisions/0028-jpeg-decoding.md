@@ -48,7 +48,8 @@ decoded and says so; the rest is grey.
 One commit each, with tests and a safeguard check.
 
 - **A.** Markers, tables and sequential Huffman decoding of the coefficients.
-- **B.** IDCT, upsampling and colour: samples out; use it in `image.decode`.
+- **B.** IDCT, upsampling and colour: samples out; use it in `image.decode`. (A and B were
+  committed together: the coefficients alone had nothing to be compared with.)
 - **C.** Progressive.
 - **D.** Comparison with libjpeg on the test files and on files made with `cjpeg`; randomized
   tests on damaged data; speed measured against libjpeg and written here.

@@ -46,6 +46,10 @@ checks the run-length code tables against an independent encoder.
 
 ## JPEG
 
+`jpeg/` holds 37 by 29 pictures of our own, encoded with libjpeg through Pillow, each `.jpg`
+beside the `.raw` samples libjpeg decodes it to: gray, three chroma samplings, CMYK, restart
+markers, and two progressive files.
+
 `jpeg_rgb.jpg` (16 by 8, red left and blue right), `jpeg_progressive.jpg` (the same,
 progressive), `jpeg_gray.jpg` (5 by 7, 60 % gray) and `jpeg_cmyk.jpg` (CMYK, which
 `draw.Image.fromJpeg` refuses) were drawn and encoded with ImageMagick.
