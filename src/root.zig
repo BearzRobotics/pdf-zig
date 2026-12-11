@@ -64,6 +64,7 @@ test {
     _ = @import("object.zig");
     _ = @import("media.zig");
     _ = @import("small_tests.zig");
+    _ = @import("hostile_tests.zig");
     _ = @import("spans.zig");
     _ = @import("filters.zig");
     _ = @import("document.zig");

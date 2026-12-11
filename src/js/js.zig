@@ -13,6 +13,7 @@ pub const worker = @import("worker.zig");
 test {
     _ = @import("engine_tests.zig");
     _ = @import("sandbox_tests.zig");
+    _ = @import("session.zig");
     _ = @import("session_tests.zig");
     _ = @import("apply_tests.zig");
 }

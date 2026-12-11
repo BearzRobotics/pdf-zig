@@ -777,3 +777,55 @@ pub const Session = struct {
         return out.items;
     }
 };
+
+test "session: host calls of any shape" {
+    // What an engine that was taken over could send. The seed is fixed.
+    var s: Session = .{ .gpa = std.testing.allocator, .runner = undefined, .dialogs = .{}, .arena = .init(std.testing.allocator), .kept = .init(std.testing.allocator) };
+    defer s.arena.deinit();
+    const names = [_][]const u8{ "send", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "alert", "confirm", "prompt", "other" };
+    const keys = [_][]const u8{
+        "id",    "command", "value",    "siblings", "selRange", "display", "hidden", "formattedValue",
+        "start", "end",     "readonly", "required", "focus",    "x",
+    };
+    const values = [_][]const u8{
+        "\"7R\"",      "\"R\"",     "\"print\"",  "\"page-num\"",         "\"zoom\"",    "\"layout\"",
+        "\"println\"", "\"error\"", "\"x\"",      "\"\\u0000\"",          "\"\\ud800\"", "0",
+        "-1",          "3",         "4294967296", "99999999999999999999", "1e300",       "-1.5",
+        "true",        "null",      "{}",         "\"\xff\"",
+    };
+    var prng: std.Random.DefaultPrng = .init(0x0026);
+    const random = prng.random();
+    var buf: [2048]u8 = undefined;
+    for (0..20_000) |round| {
+        if (round % 64 == 0) s.begin();
+        var w: std.Io.Writer = .fixed(&buf);
+        // The arguments of a call: an object or a value, perhaps then another.
+        w.writeAll("[{") catch unreachable;
+        for (0..random.uintLessThan(usize, 6)) |i| {
+            if (i > 0) w.writeByte(',') catch unreachable;
+            // Most name a widget or a command, which is what is looked for first.
+            const key = if (i == 0 and random.boolean()) "id" else keys[random.uintLessThan(usize, keys.len)];
+            w.print("\"{s}\":", .{key}) catch unreachable;
+            if (std.mem.eql(u8, key, "id") and random.boolean()) {
+                w.writeAll("\"7R\"") catch unreachable;
+            } else if (random.boolean()) {
+                w.writeAll(values[random.uintLessThan(usize, values.len)]) catch unreachable;
+            } else {
+                w.writeByte('[') catch unreachable;
+                for (0..random.uintLessThan(usize, 4)) |j| {
+                    if (j > 0) w.writeByte(',') catch unreachable;
+                    w.writeAll(values[random.uintLessThan(usize, values.len)]) catch unreachable;
+                }
+                w.writeByte(']') catch unreachable;
+            }
+        }
+        w.writeByte('}') catch unreachable;
+        if (random.boolean()) w.print(",{s}", .{values[random.uintLessThan(usize, values.len)]}) catch unreachable;
+        w.writeByte(']') catch unreachable;
+        const sent = w.buffered();
+        // Some are damaged after being built.
+        if (random.uintLessThan(u8, 4) == 0) buf[random.uintLessThan(usize, sent.len)] = random.int(u8);
+        const to = if (random.boolean()) "send" else names[random.uintLessThan(usize, names.len)];
+        _ = try Session.hostCall(&s, to, sent);
+    }
+}

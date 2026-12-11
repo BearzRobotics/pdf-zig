@@ -224,3 +224,10 @@ makes the real worker crash. Linux and the BSDs only; elsewhere starting a worke
 
 A fault found on the way: a session's strings could point into memory the engine had freed when
 a host call returned. Fixed, with a test.
+
+### As built: the randomized tests
+
+Fixed seeds, in the ordinary tests: damaged files through the action reader and the readers of
+0027 (`src/hostile_tests.zig`), random host calls into a session (`session.zig`) and random
+messages from a stand-in worker (`worker_tests.zig`). They are not coverage-guided and run a
+fixed number of cases.

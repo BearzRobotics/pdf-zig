@@ -149,3 +149,35 @@ test "worker: one that dies, hangs or talks nonsense costs only the session" {
     try testing.expectError(error.WorkerFailed, g.click(0));
     try testing.expectError(error.WorkerFailed, g.click(0));
 }
+
+test "worker: random bytes from the worker end only the session" {
+    var prng: std.Random.DefaultPrng = .init(0x26);
+    const random = prng.random();
+    for (0..40) |_| {
+        // A few messages of a real kind, with lengths and contents that need
+        // not be honest, as the escapes of a `printf` format.
+        var shell: std.ArrayList(u8) = .empty;
+        defer shell.deinit(testing.allocator);
+        try shell.appendSlice(testing.allocator, "printf '");
+        for (0..random.intRangeAtMost(usize, 1, 3)) |_| {
+            var message: [64]u8 = undefined;
+            const len = random.uintLessThan(usize, message.len - 5);
+            random.bytes(message[5..][0..len]);
+            message[0] = "CRZ"[random.uintLessThan(usize, 3)];
+            const said = if (random.boolean()) len else random.int(u32);
+            std.mem.writeInt(u32, message[1..5], @intCast(said), .little);
+            // A host call whose name length is near the truth.
+            if (message[0] == 'C' and len >= 4) std.mem.writeInt(u32, message[5..9], random.uintLessThan(u32, 80), .little);
+            for (message[0 .. 5 + len]) |byte| try shell.print(testing.allocator, "\\{o:0>3}", .{byte});
+        }
+        try shell.appendSlice(testing.allocator, "'");
+        var f: Fixture = .{};
+        if (f.open(&.{"1"}, .{
+            .isolation = .{ .worker = &.{ "/bin/sh", "-c", shell.items } },
+            .engine = .{ .time_limit = .fromMilliseconds(100) },
+        })) |_| f.close() else |err| switch (err) {
+            error.WorkerFailed, error.OutOfMemory, error.ScriptFailed, error.TimeLimit => {},
+            else => return err,
+        }
+    }
+}
