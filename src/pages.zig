@@ -177,6 +177,73 @@ pub fn rectFrom(doc: *Document, arr: []const Object) ?Rect {
     return .{ .x0 = @min(v[0], v[2]), .y0 = @min(v[1], v[3]), .x1 = @max(v[0], v[2]), .y1 = @max(v[1], v[3]) };
 }
 
+/// How a transition to a page looks (table 162).
+pub const Transition = struct {
+    pub const Style = enum { replace, split, blinds, box, wipe, dissolve, glitter, fly, push, cover, uncover, fade };
+    style: Style = .replace,
+    /// In seconds.
+    duration: f64 = 1,
+    /// Split and Blinds: the lines run vertically.
+    vertical: bool = false,
+    /// Split, Box and Fly: from the centre outwards.
+    outward: bool = false,
+    /// Wipe, Glitter, Fly, Cover, Uncover and Push: the direction of movement
+    /// in degrees counterclockwise from left-to-right, or null for `/None`.
+    direction: ?u16 = 0,
+    /// Fly: the starting or ending scale, and whether the area flown in is
+    /// rectangular and opaque.
+    scale: f64 = 1,
+    opaque_area: bool = false,
+};
+
+/// What a page asks for in a presentation (12.4.4).
+pub const Presentation = struct {
+    /// Seconds to show the page before moving on, if it says.
+    display_time: ?f64 = null,
+    transition: ?Transition = null,
+};
+
+pub fn presentation(doc: *Document, p: Page) Presentation {
+    var out: Presentation = .{};
+    if (doc.getNum(p.dict, "Dur")) |v| {
+        if (v >= 0 and std.math.isFinite(v)) out.display_time = v;
+    }
+    const d = doc.getDict(p.dict, "Trans") orelse return out;
+    var t: Transition = .{};
+    if (doc.getName(d, "S")) |name| {
+        const styles = [_]struct { []const u8, Transition.Style }{
+            .{ "Split", .split },     .{ "Blinds", .blinds },     .{ "Box", .box },
+            .{ "Wipe", .wipe },       .{ "Dissolve", .dissolve }, .{ "Glitter", .glitter },
+            .{ "Fly", .fly },         .{ "Push", .push },         .{ "Cover", .cover },
+            .{ "Uncover", .uncover }, .{ "Fade", .fade },
+        };
+        for (styles) |s| if (std.mem.eql(u8, name, s[0])) {
+            t.style = s[1];
+        };
+    }
+    if (doc.getNum(d, "D")) |v| {
+        if (v >= 0 and std.math.isFinite(v)) t.duration = v;
+    }
+    if (doc.getName(d, "Dm")) |v| t.vertical = std.mem.eql(u8, v, "V");
+    if (doc.getName(d, "M")) |v| t.outward = std.mem.eql(u8, v, "O");
+    if (doc.get(d, "Di")) |v| switch (v) {
+        .name => |n| if (std.mem.eql(u8, n, "None")) {
+            t.direction = null;
+        },
+        else => if (v.asNum()) |n| {
+            for ([_]u16{ 0, 90, 180, 270, 315 }) |a| if (n == @as(f64, @floatFromInt(a))) {
+                t.direction = a;
+            };
+        },
+    };
+    if (doc.getNum(d, "SS")) |v| {
+        if (v >= 0 and std.math.isFinite(v)) t.scale = v;
+    }
+    if (doc.get(d, "B")) |v| t.opaque_area = v == .boolean and v.boolean;
+    out.transition = t;
+    return out;
+}
+
 /// Resolved attributes of the page at `index`.
 pub fn page(doc: *Document, list: PageList, index: usize) ?Page {
     if (index >= list.entries.len) return null;

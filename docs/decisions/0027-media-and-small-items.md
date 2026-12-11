@@ -48,6 +48,15 @@ selectors and clip sections, each rendition object walked once, the walk bounded
 media players and permissions, screen parameters, and the contents of 3D and rich media data.
 Tested with files made by the tests only; no outside tool was compared.
 
+### As built: B
+
+`pages.presentation(&doc, page)` (display time and transition), `image.thumbnail(&doc, page)` (an
+image for `image.decode`), `thread.list(arena, &doc, page_list)` and
+`portfolio.read(arena, &doc)`. Beyond the proposal, a portfolio also gives each file's values for
+the schema's columns, from its collection item: without them the columns say nothing. A
+thread's walk ends at any bead already listed. Not read: portfolio folders and navigators
+(ISO 32000-2), and a page's `/B` array.
+
 ## Testing
 
 Files made by the tests, from the standard's tables; every list bounded; allocation failure;

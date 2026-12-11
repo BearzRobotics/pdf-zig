@@ -35,6 +35,7 @@
 | `write.zig`, `annot.zig`, `outline.zig`, `form.zig` | Changes to a file, appended to it |
 | `compose.zig`, `compose_form.zig`, `compose_outline.zig`, `compose_pack.zig` | A new document from blank pages and pages of other documents: forms, bookmarks, and the compact output |
 | `media.zig` | The sound, video, 3D and rich media of a page and their data (decision 0027). Nothing is played, opened or fetched |
+| `thread.zig`, `portfolio.zig` | Article threads, and how a portfolio asks for its files to be shown (decision 0027) |
 | `image.zig` | Image samples to RGBA; masks; hand-off to a JPEG/JPX codec |
 | `jbig2.zig`, `jbig2_arith.zig` | JBIG2 decoding (ITU-T T.88): arithmetic coding only (decision 0009) |
 | `ccitt.zig` | CCITT fax decoding (T.4, T.6), used for images and their masks |

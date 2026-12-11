@@ -14,6 +14,7 @@ const Allocator = std.mem.Allocator;
 const object = @import("object.zig");
 const color = @import("color.zig");
 const display = @import("display.zig");
+const pages = @import("pages.zig");
 const ccitt = @import("ccitt.zig");
 const jbig2 = @import("jbig2.zig");
 const doc_mod = @import("document.zig");
@@ -152,6 +153,37 @@ fn jbig2Samples(doc: *Document, a: Allocator, data: []const u8, parms: Dict, wid
     };
     for (bits) |*byte| byte.* = ~byte.*;
     return bits;
+}
+
+/// The page's own thumbnail (`/Thumb`, 12.3.4), to be given to `decode`, or
+/// null if it has none that can be used. It need not look like the page: it is
+/// what the file says. Its colour space may be allocated by the document.
+pub fn thumbnail(doc: *Document, page: pages.Page) Allocator.Error!?display.Image {
+    const before = doc.oom_events;
+    const v = doc.get(page.dict, "Thumb") orelse {
+        try doc.checkMemory(before);
+        return null;
+    };
+    if (v != .stream) return null;
+    const d = v.stream.dict;
+    const w = doc.getInt(d, "Width") orelse return null;
+    const h = doc.getInt(d, "Height") orelse return null;
+    if (w <= 0 or h <= 0 or w > 1 << 20 or h > 1 << 20) return null;
+    const cs = d.get("ColorSpace") orelse return null;
+    const space = try color.parseOwned(doc, cs, null, 0);
+    try doc.checkMemory(before);
+    return .{
+        .stream = v.stream,
+        .width = @intCast(w),
+        .height = @intCast(h),
+        .is_mask = false,
+        .space = space,
+        .fill = .{ .color = .black },
+        .ctm = .identity,
+        .alpha = 1,
+        .blend = "Normal",
+        .num = 0,
+    };
 }
 
 /// Pixels from 8-bit samples decoded by the caller's codec (`ncomp` samples per

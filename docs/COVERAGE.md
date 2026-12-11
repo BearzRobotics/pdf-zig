@@ -53,7 +53,7 @@ plain objects being reachable through the library.
 | Actions (12.6) | Partly | read and reported wherever they sit, none performed; form scripts run in `pdf_js`; the target dictionary of `GoToE` is not read |
 | Forms (12.7) | Partly | no FDF or XFA |
 | Signatures (12.8) | Partly | not PAdES validation; nothing is fetched |
-| Page transitions (12.4.4) | No | |
+| Page transitions (12.4.4) | Partly | read (`pages.presentation`); drawing them is the viewer's |
 | Measurement, document requirements (12.9, 12.10) | No | |
 
 ## 13: Multimedia and 3D
@@ -70,8 +70,8 @@ plain objects being reachable through the library.
 | Marked content (14.6) | Partly | what layers and `ActualText` need |
 | Logical structure and tagged PDF (14.7, 14.8) | No | no reading order, no alternate text |
 | Embedded files (7.11) | Yes | |
-| Associated files, portfolios, document parts (PDF 2.0 and extensions) | No | |
-| Thumbnails, article threads | No | |
+| Associated files, portfolios, document parts (PDF 2.0 and extensions) | Partly | portfolios' view, columns, sort order and values (`portfolio`); not folders or navigators, associated files or document parts |
+| Thumbnails, article threads | Yes | `image.thumbnail`, `thread.list` |
 | Web capture, prepress (14.10, 14.11) | No | trapping, OPI, printer's marks, PDF/X |
 | PDF/A and PDF/UA (other standards) | No | |
 
