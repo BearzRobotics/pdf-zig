@@ -34,6 +34,8 @@ cases = {
     "pcrl": ("RGB", "jp2", {"progression": "PCRL", "precinct_size": (16, 16), "codeblock_size": (8, 8), "num_resolutions": 3}),
     "cprl": ("RGB", "jp2", {"progression": "CPRL", "tile_size": (24, 24), "precinct_size": (16, 16), "codeblock_size": (8, 8), "num_resolutions": 3}),
     "offset": ("RGB", "jp2", {"offset": (5, 3), "tile_offset": (1, 2), "tile_size": (20, 20)}),
+    "offset_rpcl": ("RGB", "jp2", {"offset": (13, 11), "tile_offset": (2, 1), "tile_size": (28, 28), "progression": "RPCL", "precinct_size": (16, 16), "codeblock_size": (8, 8), "num_resolutions": 3}),
+    "offset_pcrl": ("RGB", "jp2", {"offset": (13, 11), "tile_offset": (2, 1), "tile_size": (28, 28), "progression": "PCRL", "precinct_size": (16, 16), "codeblock_size": (8, 8), "num_resolutions": 3}),
 }
 for name, (mode, kind, options) in cases.items():
     path = f"{out}/{name}.{kind}"

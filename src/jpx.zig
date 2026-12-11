@@ -619,4 +619,5 @@ pub fn parseCodestream(arena: Allocator, data: []const u8, options: Options) Err
 
 test {
     _ = @import("jpx_tests.zig");
+    _ = @import("jpx_packet.zig");
 }

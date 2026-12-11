@@ -1,6 +1,7 @@
 # Rules and bounds of decision 0029 (decoding JPX).
 # Run: python3 test/tools/mutate.py test/tools/mutants-jpx.py
 J = "src/jpx.zig"
+P = "src/jpx_packet.zig"
 M = [
  ("image size", J, [("if (width > options.max_pixels or height > options.max_pixels or width * height > options.max_pixels) return error.TooLarge;", "if (width * height > options.max_pixels and false) return error.TooLarge;")]),
  ("tile count", J, [("if (across > 65535 or down > 65535 or across * down > 65535) return error.BadData;", "")]),
@@ -19,4 +20,20 @@ M = [
  ("cut short is kept", J, [("if (err != error.BadData or parts == 0) return err;", "if (parts < 9999) return err;")]),
  ("signed palette", J, [("v.* = @as(i32, @intCast(raw)) - if (negative) @as(i32, 1) << bits else 0;", "v.* = @as(i32, @intCast(raw)); _ = negative;")]),
  ("long box", J, [("header = 16;", "header = 8;")]),
+ ("precinct budget", P, [("if (total > max_precincts - budget.precincts) return error.TooLarge;", "")]),
+ ("block budget", P, [("if (count > max_blocks - budget.blocks) return error.TooLarge;", "")]),
+ ("packet bound", P, [("if (@as(u64, precincts.len) * general.layers > max_packets) return error.TooLarge;", "")]),
+ ("pass bound", P, [("if (passes > max_passes - block.passes) return error.BadData;", "")]),
+ ("zero planes bound", P, [("if (limit > 74) return error.BadData;", "if (limit > 200) return error.BadData;")]),
+ ("each pass ended", P, [("if (block_style & 4 != 0) return true;", "")]),
+ ("bypass segments", P, [("return i == 9 or (i > 9 and (i - 10) % 3 != 0);", "return i == 9;")]),
+ ("segment goes on", P, [("const open = block.segments.items.len > 0 and", "const open = false and block.segments.items.len > 0 and")]),
+ ("stuffed bit", P, [("const stuffed = self.byte == 0xFF;", "const stuffed = false;")]),
+ ("end of a header", P, [("return self.at + @intFromBool(self.byte == 0xFF);", "return self.at;")]),
+ ("EPH", P, [("if (self.general.eph) skip(source, place, 0x92, 2);", "")]),
+ ("cut precinct at the edge", P, [(".x = if (cut_x) tile.x0 else", ".x = if (cut_x and false) tile.x0 else")]),
+ ("subband edge", P, [("const half: i64 = if (high == 1)", "const half: i64 = if (high == 9)")]),
+ ("layers within a resolution", P, [("if (change.order == 1) {", "if (change.order == 9) {")]),
+ ("position order", P, [("2 => .{ .{ a.resolution, b.resolution }, .{ a.y, b.y }, .{ a.x, b.x },", "2 => .{ .{ a.resolution, b.resolution }, .{ a.x, b.x }, .{ a.y, b.y },")]),
+ ("volume's resolutions", P, [("p.resolution >= c.resolution_start and p.resolution < c.resolution_end and", "p.resolution >= c.resolution_start and")]),
 ]
