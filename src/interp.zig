@@ -407,6 +407,11 @@ const max_actual_bytes = 4 << 20;
 /// Deepest graphics state stack: `q` nesting, with forms and Type 3 glyphs.
 const max_gs_depth = 4096;
 
+/// An open marked-content sequence: whether it hides its content (optional
+/// content), its MCID if the property list has one, and the form XObject whose
+/// stream opened it.
+const Marked = struct { hide: bool, mcid: i32 = -1, owner: u32 = 0, artifact: bool = false };
+
 const Run = struct {
     r: *Renderer,
     /// Allocator for the results (the display list's arena).
@@ -445,7 +450,9 @@ const Run = struct {
     in_glyph: bool = false,
     /// Marked-content nesting: how many open sections hide their content.
     hidden_depth: u32 = 0,
-    mc_stack: std.ArrayList(bool) = .empty,
+    mc_stack: std.ArrayList(Marked) = .empty,
+    /// The form XObject being run (its object number), 0 for the page.
+    owner: u32 = 0,
     /// The `ActualText` in force (14.9.4): what it says, the marked-content
     /// section it belongs to, and whether a glyph has taken it.
     actual: ?struct { text: []const u8, level: usize, placed: bool = false } = null,
@@ -648,7 +655,7 @@ const Run = struct {
 
     /// Ends the innermost marked-content section.
     fn endMarked(self: *Run) void {
-        const hide = self.mc_stack.pop() orelse return;
+        const hide = (self.mc_stack.pop() orelse return).hide;
         if (self.actual) |x| if (x.level == self.mc_stack.items.len) {
             self.actual = null;
         };
@@ -826,9 +833,13 @@ const Run = struct {
             .BI => if (op.image) |im| try self.inlineImage(im),
             .Do => try self.doXObject(op),
 
-            .BMC => try self.mc_stack.append(self.a, false),
+            .BMC => try self.mc_stack.append(self.a, .{
+                .hide = false,
+                .artifact = op.operands.len >= 1 and std.mem.eql(u8, op.operands[0].asName() orelse "", "Artifact"),
+            }),
             .BDC => {
                 var hide = false;
+                var mcid: i32 = -1;
                 if (op.operands.len >= 2) {
                     const tag = op.operands[0].asName() orelse "";
                     const props: ?Object = switch (op.operands[1]) {
@@ -842,9 +853,12 @@ const Run = struct {
                         if (std.mem.eql(u8, tag, "OC")) hide = self.r.hidden(pr);
                         // The outermost one wins.
                         if (self.actual == null) try self.replacementText(pr);
+                        if (self.doc().resolve(pr).asDict()) |d| {
+                            if (self.doc().getInt(d, "MCID")) |m| mcid = @intCast(std.math.clamp(m, -1, std.math.maxInt(i32)));
+                        }
                     }
                 }
-                try self.mc_stack.append(self.a, hide);
+                try self.mc_stack.append(self.a, .{ .hide = hide, .mcid = mcid, .owner = self.owner, .artifact = op.operands.len >= 1 and std.mem.eql(u8, op.operands[0].asName() orelse "", "Artifact") });
                 if (hide) self.hidden_depth += 1;
             },
             .EMC => if (self.mc_stack.items.len > self.mc_floor) self.endMarked(),
@@ -1488,6 +1502,15 @@ const Run = struct {
         };
         if (f.cmap_missing) self.r.omissions.cmap = true;
         const run_tm = self.tm;
+        // The innermost marked-content sequence that has an MCID.
+        var marked: Marked = .{ .hide = false };
+        var artifact = false;
+        var level = self.mc_stack.items.len;
+        while (level > 0) {
+            level -= 1;
+            if (self.mc_stack.items[level].artifact) artifact = true;
+            if (marked.mcid < 0 and self.mc_stack.items[level].mcid >= 0) marked = self.mc_stack.items[level];
+        }
         // A Type 3 font draws its glyphs as the paths of their procedures
         // (`type3Run`). The run is also emitted as invisible text (mode 3) so
         // that the characters can be extracted and searched.
@@ -1506,6 +1529,9 @@ const Run = struct {
             .stroke_alpha = self.gs.stroke_alpha,
             .glyphs = glyphs.items,
             .blend = self.gs.blend,
+            .mcid = marked.mcid,
+            .owner = marked.owner,
+            .artifact = artifact,
         };
         try self.emit(.{ .text = text });
         // Of the modes only 3 means anything to a Type 3 font (9.3.6), which
@@ -1700,6 +1726,9 @@ const Run = struct {
         self.pending_clip = null;
         const saved_tm = self.tm;
         const saved_tlm = self.tlm;
+        const saved_owner = self.owner;
+        self.owner = num_id;
+        defer self.owner = saved_owner;
         try self.interpret(data, res, self.gs.ctm);
         self.tm = saved_tm;
         self.tlm = saved_tlm;

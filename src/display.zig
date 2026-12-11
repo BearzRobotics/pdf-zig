@@ -233,6 +233,14 @@ pub const Text = struct {
     alpha: f64,
     stroke_alpha: f64,
     glyphs: []const Glyph,
+    /// The marked-content identifier (14.7.4.2) of the innermost marked-content
+    /// sequence that has one, or -1; and the form XObject (object number, 0 for
+    /// the page) whose content stream opened that sequence. Tagged text is read
+    /// through them (`structure.zig`).
+    mcid: i32 = -1,
+    owner: u32 = 0,
+    /// Inside a sequence tagged `Artifact` (14.8.2.2): not part of the content.
+    artifact: bool = false,
     /// The blend mode name (`/BM`), `Normal` unless the page sets another.
     blend: []const u8 = "Normal",
     /// For the filled and for the stroked part.
