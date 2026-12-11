@@ -101,7 +101,7 @@ test "session: keystrokes are checked, and a commit calculates and formats" {
             }),
             "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [0 0 9 9] >>",
         },
-        .{},
+        .{ .isolation = .in_process },
     );
     defer f.close();
     // Opening formats what has a format.
@@ -140,7 +140,7 @@ test "session: validation, buttons, and what scripts ask of the viewer" {
             try button(a, "print", "this.print(false, 0, 0);"),
             try button(a, "ask", "console.println(String(app.alert({cMsg: 'sure?', nType: 2}))); console.println(String(app.alert('again')));"),
         },
-        .{ .language = "fr-FR", .platform = "MAC" },
+        .{ .isolation = .in_process, .language = "fr-FR", .platform = "MAC" },
     );
     defer f.close();
     _ = try f.s.open();
@@ -195,7 +195,7 @@ test "session: what the user did allows nothing afterwards" {
         try std.fmt.allocPrint(a, "/AA << /WS {s} >> /AcroForm << /Fields [4 0 R] >>", .{try js(a, "app.alert('saving');")}),
         "/Annots [4 0 R]",
         &.{try button(a, "go", "console.println('clicked');")},
-        .{},
+        .{ .isolation = .in_process },
     );
     defer f.close();
     _ = try f.s.open();
@@ -226,7 +226,7 @@ test "session: dialogs answered by the caller" {
         try button(a, "a", "app.alert('hi');"),
         try button(a, "c", "console.println(String(app.alert('q', 0, 2)));"),
         try button(a, "p", "console.println(app.response('n', '', 'me'));"),
-    }, .{ .dialogs = .{ .ptr = &answers, .alert = Answers.alert, .confirm = Answers.confirm, .prompt = Answers.prompt } });
+    }, .{ .isolation = .in_process, .dialogs = .{ .ptr = &answers, .alert = Answers.alert, .confirm = Answers.confirm, .prompt = Answers.prompt } });
     defer f.close();
     _ = try f.s.open();
     try testing.expectEqual(0, (try f.s.dispatch(.{ .field = .{ .widget = 4, .event = .action } })).requests.len);
@@ -252,7 +252,7 @@ test "session: document and page scripts, and fields apart from their widgets" {
             "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [20 0 29 9] /AP << /N << /two 7 0 R >> >> >>",
             "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length 0 >>\nstream\n\nendstream",
         },
-        .{},
+        .{ .isolation = .in_process },
     );
     defer f.close();
     try expectLog(try f.s.open(), &.{"opened 4 1 "});
@@ -267,7 +267,7 @@ test "session: the limits on what scripts give back" {
     const a = f.arena.allocator();
     try f.open(try std.fmt.allocPrint(a, "/OpenAction {s}", .{
         try js(a, "var s = 'x'.repeat(1000000); for (var i = 0; i < 9; i++) console.println(s);"),
-    }), "", &.{}, .{});
+    }), "", &.{}, .{ .isolation = .in_process });
     defer f.close();
     const r = try f.s.open();
     try testing.expect(r.truncated);
@@ -293,7 +293,7 @@ test "session: scripts shared by too many fields" {
     var doc = try pdf.Document.open(testing.allocator, bytes, .{});
     defer doc.deinit();
     const list = try pdf.pages.PageList.build(&doc);
-    try testing.expectError(error.TooLarge, Session.create(testing.allocator, testing.io, &doc, list, .{}));
+    try testing.expectError(error.TooLarge, Session.create(testing.allocator, testing.io, &doc, list, .{ .isolation = .in_process }));
 }
 
 test "session: running out of memory is reported, and nothing is left behind" {
@@ -312,7 +312,7 @@ test "session: running out of memory is reported, and nothing is left behind" {
         var doc = pdf.Document.open(gpa, bytes, .{}) catch continue;
         defer doc.deinit();
         const list = pdf.pages.PageList.build(&doc) catch continue;
-        const s = Session.create(gpa, testing.io, &doc, list, .{}) catch |err| {
+        const s = Session.create(gpa, testing.io, &doc, list, .{ .isolation = .in_process }) catch |err| {
             if (err != error.OutOfMemory) return err;
             failed += 1;
             continue;
@@ -339,7 +339,7 @@ test "session: what a call gives stays after the engine has freed its own" {
     var f: Fixture = .{ .arena = .init(testing.allocator), .doc = undefined, .s = undefined };
     const a = f.arena.allocator();
     // Many calls, so the engine reuses the memory of the earlier ones.
-    try f.open("/AcroForm << /Fields [4 0 R] >>", "/Annots [4 0 R]", &.{try button(a, "go", "for (var i = 0; i < 200; i++) console.println('line number ' + i);")}, .{});
+    try f.open("/AcroForm << /Fields [4 0 R] >>", "/Annots [4 0 R]", &.{try button(a, "go", "for (var i = 0; i < 200; i++) console.println('line number ' + i);")}, .{ .isolation = .in_process });
     defer f.close();
     _ = try f.s.open();
     const r = try f.s.dispatch(.{ .field = .{ .widget = 4, .event = .action } });

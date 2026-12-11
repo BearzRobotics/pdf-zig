@@ -237,6 +237,9 @@ pub const Engine = struct {
     fn cCall(ptr: ?*anyopaque, name: [*]const u8, name_len: usize, args: [*]const u8, args_len: usize, out: *?[*]const u8, out_len: *usize) callconv(.c) c_int {
         const self = from(ptr);
         const call = self.host.call orelse return 1;
+        const before = std.Io.Timestamp.now(self.io, .awake);
+        // The user answering a dialog is not the script running.
+        defer self.deadline = self.deadline.addDuration(before.durationTo(std.Io.Timestamp.now(self.io, .awake)));
         const answer = call(self.host.ptr, name[0..name_len], args[0..args_len]) catch {
             self.out_of_memory = true;
             return 0;

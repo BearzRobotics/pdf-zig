@@ -360,6 +360,11 @@ License 2.0) and builds QuickJS-ng (MIT), fetched when the option is set. A
 program that includes it distributes the whole under version 3 of the LGPL, as
 with `pdf_openssl`.
 
+**Scripts are untrusted, and the engine can hang or crash on them,** so a session
+takes where to run them: in a **worker process** (`.worker`, which costs only the
+session when it goes wrong) or in the caller's (`.in_process`). The worker
+contains crashes and hangs; it is not a sandbox
+(`docs/decisions/0026-actions-and-javascript.md`).
+
 `zig-out/bin/pdffill IN.pdf OUT.pdf --js name=value` fills a form as a viewer
-that runs its scripts would. **Scripts are untrusted and can hang or crash the
-process** (`docs/decisions/0026-actions-and-javascript.md`).
+that runs its scripts would, as its own worker.

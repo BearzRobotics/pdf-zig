@@ -7,7 +7,8 @@ MUTANTS.py defines `M`, a list of `(name, path, [(old, new), ...])`: in the file
 (relative to the repository), each `old` must occur exactly once and is replaced by `new`;
 then `zig build test` runs. Verdicts: `caught` (a test failed), `NOT CAUGHT` (add a test, or
 see whether the change cannot differ in effect), `COMPILE ERROR` (proves nothing: rewrite the
-change so that it compiles), `PATTERN COUNT` (`old` is not there exactly once), `TIMEOUT`.
+change so that it compiles), `PATTERN COUNT` (`old` is not there exactly once), `TIMEOUT`
+(after 20 minutes, or the seconds of `MUTATE_TIMEOUT`).
 
 Rules that cost time to learn:
 - The source file is restored after each change, from a copy beside the repository's cache
@@ -61,7 +62,7 @@ def main():
             text = text.replace(old, new)
         open(target, "w").write(text)
         try:
-            code, out = run_group(["zig", "build", "test", "--summary", "all", *flags], 1200)
+            code, out = run_group(["zig", "build", "test", "--summary", "all", *flags], int(os.environ.get("MUTATE_TIMEOUT", "1200")))
             summary = next((l for l in out.split("\n") if l.startswith("Build Summary")), "")
             if "compilation errors" in out:
                 verdict = "COMPILE ERROR"

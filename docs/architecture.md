@@ -498,6 +498,10 @@ The optional module of `-Djs=true` (decision 0026), in `src/js/`: `shim.c` over 
 fetched when set, and `engine.zig`, which passes strings across it. It links libc. Limits on
 memory, stack and time; **the time limit does not reach built-in loops** (0026, step B).
 
+`session.zig` reads the document and runs its scripts either in the caller's process or through
+`worker.zig`: the engine alone in a second process, whose messages are bounded and treated as
+hostile, and which is killed past its deadline. `apply.zig` writes the changes into an update.
+
 ## Text layout, outlines, writing, annotations and forms
 
 `text.zig` (`layout`), `outline.zig`, `link.zig`, `write.zig`, `annot.zig` and `form.zig` sit on top of

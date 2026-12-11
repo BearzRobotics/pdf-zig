@@ -341,7 +341,26 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(cjk_tests).step);
     }
 
-    if (js_mod) |js| test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = js })).step);
+    if (js_mod) |js| {
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = js })).step);
+        // The script worker, and the tests that start it.
+        const worker = b.addExecutable(.{ .name = "pdfjs-worker", .root_module = b.createModule(.{
+            .root_source_file = b.path("src/js/worker_main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "pdf_js", .module = js }},
+        }) });
+        const worker_options = b.addOptions();
+        worker_options.addOptionPath("worker_path", worker.getEmittedBin());
+        const worker_tests = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("src/js/worker_tests.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{ .{ .name = "pdf", .module = mod }, .{ .name = "pdf_js", .module = js } },
+        }) });
+        worker_tests.root_module.addOptions("test_options", worker_options);
+        test_step.dependOn(&b.addRunArtifact(worker_tests).step);
+    }
 
     if (openssl_mod) |backend| {
         // The files and expected answers that every verification backend shares.

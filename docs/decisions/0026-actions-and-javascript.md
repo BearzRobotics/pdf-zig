@@ -209,3 +209,18 @@ loops that the time limit does not reach.
 - This contains crashes and hangs. It is **not** protection against code that takes the worker
   over: the worker runs with the user's rights. Confining it further (a system call filter) is
   not done.
+
+### As built: the worker
+
+`src/js/worker.zig` holds both ends. Messages are a tag, a length and bytes over a socket pair;
+the parent bounds each one and every wait. The deadline of a call is the engine's time limit and
+2 s more (loading: 5 s and three limits), not counting time in the caller's dialog functions;
+the engine's own clock stops for them too, which it did not before. Past the deadline the worker
+is killed with `SIGKILL`. It runs with core files off. `pdffill --js` is its own worker.
+
+Tests drive the real worker, including a loop the engine cannot stop (`Array.reverse` on a very
+long array), and stand-in workers (`/bin/sh`) that exit, crash, hang or send nonsense. No test
+makes the real worker crash. Linux and the BSDs only; elsewhere starting a worker fails.
+
+A fault found on the way: a session's strings could point into memory the engine had freed when
+a host call returned. Fixed, with a test.

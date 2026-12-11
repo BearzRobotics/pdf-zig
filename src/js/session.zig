@@ -12,14 +12,16 @@
 //! zoom **once for each thing the user does**; further ones are dropped.
 //!
 //! Scripts are hostile input: see `engine.zig` for what the limits do and do
-//! not cover. A session whose call ended in `TimeLimit` may be left half way
-//! through a calculation; drop it.
+//! not cover, and run them in a worker (`Isolation`). A session whose call
+//! ended in `TimeLimit` may be left half way through a calculation; drop it.
+//! One whose worker is gone gives `WorkerFailed` from then on.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const pdf = @import("pdf");
 const engine = @import("engine.zig");
 const sandbox = @import("sandbox.zig");
+const worker = @import("worker.zig");
 const Engine = engine.Engine;
 const Json = std.json.Stringify;
 
@@ -40,7 +42,18 @@ pub const Dialogs = struct {
     prompt: ?*const fn (ptr: *anyopaque, question: []const u8, default: []const u8) ?[]const u8 = null,
 };
 
+/// Where the scripts run.
+pub const Isolation = union(enum) {
+    /// In a process of its own: the command that starts it, which must end up
+    /// in `worker.run`.
+    worker: []const []const u8,
+    /// In the caller's process. A script can then **crash or hang the caller**
+    /// (see `engine.zig`).
+    in_process,
+};
+
 pub const Options = struct {
+    isolation: Isolation,
     engine: engine.Options = .{},
     dialogs: Dialogs = .{},
     /// What scripts are told in `app.language` and `app.platform`
@@ -136,14 +149,14 @@ pub const Result = struct {
     truncated: bool,
 };
 
-pub const Error = engine.Error || error{
+pub const Error = worker.Error || error{
     /// The fields and scripts pass `max_data_bytes`.
     TooLarge,
 };
 
 pub const Session = struct {
     gpa: Allocator,
-    engine: *Engine,
+    runner: Runner,
     dialogs: Dialogs,
     /// What the current call gives.
     arena: std.heap.ArenaAllocator,
@@ -157,6 +170,11 @@ pub const Session = struct {
     /// The scripting layer asked to be told when "the user did something" is past.
     activated: bool = false,
 
+    const Runner = union(enum) {
+        local: *Engine,
+        worker: *worker.Client,
+    };
+
     /// Reads the document's fields and scripts and starts them. `doc` is not
     /// used after this returns.
     pub fn create(gpa: Allocator, io: std.Io, doc: *pdf.Document, page_list: pdf.pages.PageList, options: Options) Error!*Session {
@@ -164,7 +182,7 @@ pub const Session = struct {
         errdefer gpa.destroy(self);
         self.* = .{
             .gpa = gpa,
-            .engine = undefined,
+            .runner = undefined,
             .dialogs = options.dialogs,
             .arena = .init(gpa),
             .kept = .init(gpa),
@@ -176,15 +194,24 @@ pub const Session = struct {
         defer scratch.deinit();
         const data = try self.gather(scratch.allocator(), doc, page_list, options);
 
-        self.engine = try Engine.create(gpa, io, options.engine, .{ .ptr = self, .call = hostCall }, sandbox.modules);
-        errdefer self.engine.destroy();
-        try sandbox.load(gpa, self.engine, data);
+        const host: engine.Host = .{ .ptr = self, .call = hostCall };
+        switch (options.isolation) {
+            .worker => |argv| self.runner = .{ .worker = try worker.Client.start(gpa, io, argv, options.engine, host, data) },
+            .in_process => {
+                const local = try Engine.create(gpa, io, options.engine, host, sandbox.modules);
+                errdefer local.destroy();
+                try sandbox.load(gpa, local, data);
+                self.runner = .{ .local = local };
+            },
+        }
         return self;
     }
 
     pub fn destroy(self: *Session) void {
         const gpa = self.gpa;
-        self.engine.destroy();
+        switch (self.runner) {
+            inline else => |r| r.destroy(),
+        }
         self.arena.deinit();
         self.kept.deinit();
         gpa.destroy(self);
@@ -205,7 +232,7 @@ pub const Session = struct {
         const timer = event == .timer;
         self.write(&out.writer, event) catch return error.OutOfMemory;
         if (out.written().len > 0) {
-            if (timer) try self.engine.dispatch("timeoutCb", out.written()) else try self.send(out.written());
+            if (timer) try self.run("timeoutCb", out.written()) else try self.send(out.written());
         }
         return self.end();
     }
@@ -221,12 +248,18 @@ pub const Session = struct {
 
     fn end(self: *Session) Error!Result {
         // A script may print or save only while it answers the user.
-        if (self.activated) try self.engine.dispatch("timeoutCb", "{\"callbackId\":0,\"interval\":false}");
+        if (self.activated) try self.run("timeoutCb", "{\"callbackId\":0,\"interval\":false}");
         return .{ .changes = self.changes.items, .requests = self.requests.items, .truncated = self.truncated };
     }
 
     fn send(self: *Session, json: []const u8) Error!void {
-        try self.engine.dispatch("dispatchEvent", json);
+        try self.run("dispatchEvent", json);
+    }
+
+    fn run(self: *Session, name: []const u8, json: []const u8) Error!void {
+        switch (self.runner) {
+            inline else => |r| try r.dispatch(name, json),
+        }
     }
 
     fn write(self: *Session, w: *std.Io.Writer, event: Event) (std.Io.Writer.Error || Allocator.Error)!void {

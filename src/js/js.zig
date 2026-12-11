@@ -8,6 +8,7 @@ pub const sandbox = @import("sandbox.zig");
 pub const session = @import("session.zig");
 pub const Session = session.Session;
 pub const apply = @import("apply.zig").apply;
+pub const worker = @import("worker.zig");
 
 test {
     _ = @import("engine_tests.zig");

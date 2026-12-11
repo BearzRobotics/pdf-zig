@@ -9,8 +9,8 @@
 //!     pdffill IN.pdf OUT.pdf --js name=value…
 //!                                          fill text fields as a viewer that runs the file's
 //!                                          form scripts would (built with `-Djs=true`). The
-//!                                          scripts are untrusted and can hang or crash this
-//!                                          program (decision 0026)
+//!                                          scripts are untrusted, so they run in a second
+//!                                          process of this program (decision 0026)
 
 const std = @import("std");
 const pdf = @import("pdf");
@@ -24,6 +24,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    // This program is its own script worker.
+    if (build_options.js and args.len == 2 and std.mem.eql(u8, args[1], "--script-worker")) return pdf_js.worker.run(gpa, io);
     // Checked before anything is read: a mistake must not produce a file.
     var well_formed = args.len == 2 or args.len >= 4;
     for (args[@min(3, args.len)..]) |assign| {
@@ -60,7 +62,8 @@ pub fn main(init: std.process.Init) !u8 {
     var session: if (build_options.js) ?*pdf_js.Session else void = if (build_options.js) null else {};
     defer if (build_options.js) if (session) |s| s.destroy();
     if (build_options.js) if (scripted) {
-        session = try pdf_js.Session.create(gpa, io, &doc, list, .{});
+        const self_path = try std.process.executablePathAlloc(io, init.arena.allocator());
+        session = try pdf_js.Session.create(gpa, io, &doc, list, .{ .isolation = .{ .worker = &.{ self_path, "--script-worker" } } });
         report(try session.?.open());
     };
     for (args[3..]) |assign| {
