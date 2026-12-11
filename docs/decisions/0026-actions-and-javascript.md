@@ -191,3 +191,21 @@ with Poppler reading the page text:
   ISO date is read as UTC; MuPDF showed nothing.
 
 Both are pdf.js's behaviour, kept since its files are unmodified.
+
+## Amendment: a worker process (accepted 2026-12-10)
+
+The maintainer chose to run scripts **in a separate process**, because of the crashes and the
+loops that the time limit does not reach.
+
+- `Session` takes `isolation`, with no default: `.worker` with the command that starts the
+  worker, or `.in_process`, which keeps the risks above.
+- The worker holds only the engine. The document is read in the caller's process, which sends
+  the worker the fields and scripts as data, then events, and answers what the scripts ask. The
+  messages from the worker are treated as hostile and are bounded.
+- The caller **kills** a worker that passes the time limit; a worker that dies ends the session
+  with an error and nothing else. The worker also arms its own alarm, so one left behind does
+  not run on.
+- `pdf_js.worker.run` is the worker's whole program, so an application can be its own worker.
+- This contains crashes and hangs. It is **not** protection against code that takes the worker
+  over: the worker runs with the user's rights. Confining it further (a system call filter) is
+  not done.
