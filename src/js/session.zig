@@ -565,9 +565,11 @@ pub const Session = struct {
 
     // ---- what the scripts say -----------------------------------------------
 
-    fn hostCall(ptr: *anyopaque, name: []const u8, args_json: []const u8) Allocator.Error!?[]const u8 {
+    fn hostCall(ptr: *anyopaque, name: []const u8, borrowed: []const u8) Allocator.Error!?[]const u8 {
         const self: *Session = @ptrCast(@alignCast(ptr));
         const a = self.arena.allocator();
+        // Freed when this returns, and the parsed strings may point into it.
+        const args_json = try a.dupe(u8, borrowed);
         const args: []const std.json.Value = blk: {
             const parsed = std.json.parseFromSliceLeaky(std.json.Value, a, args_json, .{ .duplicate_field_behavior = .use_last }) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,

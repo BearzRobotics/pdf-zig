@@ -334,3 +334,20 @@ test "session: running out of memory is reported, and nothing is left behind" {
     }
     try testing.expect(failed > 30);
 }
+
+test "session: what a call gives stays after the engine has freed its own" {
+    var f: Fixture = .{ .arena = .init(testing.allocator), .doc = undefined, .s = undefined };
+    const a = f.arena.allocator();
+    // Many calls, so the engine reuses the memory of the earlier ones.
+    try f.open("/AcroForm << /Fields [4 0 R] >>", "/Annots [4 0 R]", &.{try button(a, "go", "for (var i = 0; i < 200; i++) console.println('line number ' + i);")}, .{});
+    defer f.close();
+    _ = try f.s.open();
+    const r = try f.s.dispatch(.{ .field = .{ .widget = 4, .event = .action } });
+    var n: usize = 0;
+    for (r.requests) |q| if (q == .log) {
+        var buf: [32]u8 = undefined;
+        try testing.expect(std.mem.endsWith(u8, q.log, try std.fmt.bufPrint(&buf, "line number {d}", .{n})));
+        n += 1;
+    };
+    try testing.expectEqual(200, n);
+}
