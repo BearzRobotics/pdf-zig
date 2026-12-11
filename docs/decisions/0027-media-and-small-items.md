@@ -38,6 +38,16 @@ opened or fetched.
 - Portfolios: the catalog's `Collection` (schema, sort, view, first document); the files are
   already listed by `attachments`.
 
+### As built: A
+
+`media.list(arena, &doc, page)` and `media.extract(arena, &doc, item, max_bytes)`. Each piece of
+content is an **item**: a stream (`stream`) or a name or address that is not embedded
+(`external`). A stream whose data is said to be in another file counts as the latter. For a
+screen, renditions are those of the rendition actions under `/A` and `/AA`, through `/Next`,
+selectors and clip sections, each rendition object walked once, the walk bounded and identical items listed once. Not read:
+media players and permissions, screen parameters, and the contents of 3D and rich media data.
+Tested with files made by the tests only; no outside tool was compared.
+
 ## Testing
 
 Files made by the tests, from the standard's tables; every list bounded; allocation failure;

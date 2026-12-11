@@ -97,6 +97,7 @@ The viewer needs to add these. None needs new drawing code.
 | **Do:** normalise passwords (0025, F) | The library applies SASLprep's character mapping only, not Unicode NFKC | Normalise a typed password to NFKC (GLib: `g_utf8_normalize(s, -1, G_NORMALIZE_ALL_COMPOSE)`) before giving it to the library, both to open and to set a password; if it fails, try the text as typed |
 | **Add:** certificate-encrypted files (0025, G; `-Dopenssl=true`) | `openssl.RecipientKey.fromPkcs12(bytes, password)` or `fromPem`; keep it in place and pass `.certificate = key.certificate()` in `Document.Options`. Without it the file gives `UnsupportedEncryption`; with a key that is no recipient's, `PasswordRequired` | On `UnsupportedEncryption`, offer "open with a certificate" (a file chooser and the file's password). Try it only then: other unsupported files give the same error. `doc.crypt.?.recipient_permissions` has the permission bits |
 | Extract, delete, reorder, merge, split, rotate pages | `compose.Builder` | See below |
+| (next) **Add:** sound, video and 3D (0027, A) | `media.list(arena, &doc, page)`: each annotation's `kind`, `rect`, `items` (a `stream` for `media.extract`, or an `external` name or address), `sound`, `movie` settings, the 3D `view` | Mark the rectangle and play or save the data with the viewer's own player. Types and names are the file's claims. Do not open or fetch an `external` one without asking |
 
 ### Flattening could destroy text (fixed in 0.8.0)
 

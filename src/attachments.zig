@@ -93,9 +93,14 @@ pub fn entries(a: Allocator, doc: *Document, left: *usize) Allocator.Error![]con
     const cat = doc.catalog() orelse return out.items;
     const names = doc.getDict(cat, "Names") orelse return out.items;
     const root = doc.getDict(names, "EmbeddedFiles") orelse return out.items;
-    var nodes: usize = 0;
-    try walk(a, doc, root, 0, &out, left, &nodes);
+    try treeEntries(a, doc, root, &out, left);
     return out.items;
+}
+
+/// The entries of the name tree at `root`, as `entries` gives them.
+pub fn treeEntries(a: Allocator, doc: *Document, root: Dict, out: *std.ArrayList(Entry), left: *usize) Allocator.Error!void {
+    var nodes: usize = 0;
+    try walk(a, doc, root, 0, out, left, &nodes);
 }
 
 fn walk(a: Allocator, doc: *Document, node: Dict, depth: usize, out: *std.ArrayList(Entry), left: *usize, nodes: *usize) Allocator.Error!void {
@@ -118,7 +123,7 @@ fn walk(a: Allocator, doc: *Document, node: Dict, depth: usize, out: *std.ArrayL
 
 /// The embedded file stream of a file specification, by the order of 7.11.3: `/UF`, `/F`, then the
 /// old platform keys.
-fn embeddedStream(doc: *Document, fs: Dict) ?object.Stream {
+pub fn embeddedStream(doc: *Document, fs: Dict) ?object.Stream {
     const ef = doc.getDict(fs, "EF") orelse return null;
     for ([_][]const u8{ "UF", "F", "DOS", "Mac", "Unix" }) |key| {
         if (doc.get(ef, key)) |s| if (s == .stream) return s.stream;

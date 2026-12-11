@@ -60,7 +60,7 @@ plain objects being reachable through the library.
 
 | Area | State | Gap |
 |---|---|---|
-| Sound, movies, renditions, screen annotations, 3D, rich media | No | a Sound annotation's appearance is drawn like any other |
+| Sound, movies, renditions, screen annotations, 3D, rich media | Partly | listed with their data (`media`); nothing is played or drawn, and media players, permissions and 3D views beyond the default one's name are not read |
 
 ## 14: Document interchange
 
