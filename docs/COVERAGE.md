@@ -13,7 +13,7 @@ plain objects being reachable through the library.
 | Area | State | Gap |
 |---|---|---|
 | Objects, file structure, cross-reference and object streams, incremental update, repair | Yes | |
-| Filters (7.4) | Partly | JPX, some JPEG (progressive, arithmetic, lossless, 12-bit) and some JBIG2 are handed to the caller |
+| Filters (7.4) | Partly | JPX, some JPEG (arithmetic, lossless, 12-bit) and some JBIG2 are handed to the caller |
 | Linearization (annex F) | Partly | read as an ordinary file; never written |
 | Encryption (7.6) | Partly | writes AES-256 only; certificate files are read, not written |
 | Functions (7.10) | Yes | |

@@ -425,7 +425,15 @@ const Parser = struct {
 
     fn decodeBlock(self: *Parser, bits: *Bits, s: *Scan, i: usize, block: *[64]i16) Error!void {
         const c = s.components[i];
-        if (!self.frame.progressive) {
+        if (self.frame.progressive) {
+            if (s.start != 0) {
+                const table = &self.ac[s.ac[i]].?;
+                return if (s.high == 0) acFirst(bits, s, table, block) else acRefine(bits, s, table, block);
+            }
+            if (s.high == 0) return self.dcFirst(bits, c, s.dc[i], s.low, block);
+            // One more bit of the DC coefficient (G.1.2.1).
+            if (bits.take(1) == 1) block[0] |= @as(i16, 1) << s.low;
+        } else {
             try self.dcFirst(bits, c, s.dc[i], 0, block);
             const table = &self.ac[s.ac[i]].?;
             var k: usize = 1;
@@ -442,9 +450,78 @@ const Parser = struct {
                 if (k > 63) return error.BadData;
                 block[zigzag[k]] = clamp(bits.signed(size));
             }
+        }
+    }
+
+    /// The first scan of a band of AC coefficients (G.1.2.2).
+    fn acFirst(bits: *Bits, s: *Scan, table: *const Huffman, block: *[64]i16) Error!void {
+        if (s.eob_run > 0) {
+            s.eob_run -= 1;
             return;
         }
-        return error.Unsupported;
+        var k: usize = s.start;
+        while (k <= s.end) : (k += 1) {
+            const rs = try bits.decode(table);
+            const size: u5 = @intCast(rs & 15);
+            const zeros: u5 = @intCast(rs >> 4);
+            if (size == 0) {
+                if (zeros != 15) {
+                    // This block and the ones after it end here.
+                    s.eob_run = (@as(u32, 1) << zeros) + bits.take(zeros) - 1;
+                    return;
+                }
+                k += 15;
+                continue;
+            }
+            k += zeros;
+            if (k > s.end) return error.BadData;
+            block[zigzag[k]] = clamp(@as(i64, bits.signed(size)) << s.low);
+        }
+    }
+
+    /// A later scan of a band, which adds one bit (G.1.2.3): a correction bit
+    /// for each coefficient that is not zero yet, and new ones of size one.
+    fn acRefine(bits: *Bits, s: *Scan, table: *const Huffman, block: *[64]i16) Error!void {
+        const one = @as(i16, 1) << s.low;
+        var k: usize = s.start;
+        if (s.eob_run == 0) {
+            while (k <= s.end) : (k += 1) {
+                const rs = try bits.decode(table);
+                const size = rs & 15;
+                var zeros = rs >> 4;
+                var new: i16 = 0;
+                if (size != 0) {
+                    if (size != 1) return error.BadData;
+                    new = if (bits.take(1) == 1) one else -one;
+                } else if (zeros != 15) {
+                    s.eob_run = (@as(u32, 1) << @intCast(zeros)) + bits.take(@intCast(zeros));
+                    break;
+                }
+                // On to the zero coefficient that is `zeros` zeros further.
+                while (k <= s.end) : (k += 1) {
+                    const at = &block[zigzag[k]];
+                    if (at.* != 0) {
+                        correct(bits, at, one);
+                    } else if (zeros == 0) break else zeros -= 1;
+                }
+                if (new != 0) {
+                    if (k > s.end) return error.BadData;
+                    block[zigzag[k]] = new;
+                }
+            }
+        }
+        if (s.eob_run > 0) {
+            while (k <= s.end) : (k += 1) {
+                const at = &block[zigzag[k]];
+                if (at.* != 0) correct(bits, at, one);
+            }
+            s.eob_run -= 1;
+        }
+    }
+
+    fn correct(bits: *Bits, at: *i16, one: i16) void {
+        if (bits.take(1) == 0 or at.* & one != 0) return;
+        at.* = if (at.* > 0) at.* +| one else at.* -| one;
     }
 
     /// The DC coefficient as a difference from the one before (F.2.2.1).
@@ -560,16 +637,21 @@ pub fn decode(gpa: Allocator, data: []const u8, options: Options) Error!Image {
     for (0..f.height) |y| {
         for (f.components[0..n], 0..) |*c, i| upsample(rows[i * width ..][0..width], sums, planes[i], c, f, y);
         const to = out[y * width * n ..][0 .. width * n];
+        if (n == 1) {
+            @memcpy(to, rows);
+            continue;
+        }
+        if (n == 3 and transform) {
+            for (rows[0..width], rows[width..][0..width], rows[2 * width ..][0..width], 0..) |l, b, r, x| {
+                to[x * 3 ..][0..3].* = rgb(l, b, r);
+            }
+            continue;
+        }
         for (0..width) |x| {
             var v: [4]u8 = undefined;
             for (0..n) |i| v[i] = rows[i * width + x];
             if (transform) {
-                const luma: i32 = v[0];
-                const cb: i32 = @as(i32, v[1]) - 128;
-                const cr: i32 = @as(i32, v[2]) - 128;
-                v[0] = sample(luma + ((91881 * cr + 32768) >> 16));
-                v[1] = sample(luma + ((-22554 * cb - 46802 * cr + 32768) >> 16));
-                v[2] = sample(luma + ((116130 * cb + 32768) >> 16));
+                v[0..3].* = rgb(v[0], v[1], v[2]);
                 // YCCK holds the complement of CMY.
                 if (n == 4) for (v[0..3]) |*b| {
                     b.* = 255 - b.*;
@@ -579,6 +661,18 @@ pub fn decode(gpa: Allocator, data: []const u8, options: Options) Error!Image {
         }
     }
     return .{ .width = f.width, .height = f.height, .ncomp = f.count, .samples = out, .truncated = f.truncated };
+}
+
+/// YCbCr to RGB, as the JFIF specification gives it.
+inline fn rgb(y: u8, cb: u8, cr: u8) [3]u8 {
+    const luma: i32 = y;
+    const blue: i32 = @as(i32, cb) - 128;
+    const red: i32 = @as(i32, cr) - 128;
+    return .{
+        sample(luma + ((91881 * red + 32768) >> 16)),
+        sample(luma + ((-22554 * blue - 46802 * red + 32768) >> 16)),
+        sample(luma + ((116130 * blue + 32768) >> 16)),
+    };
 }
 
 fn sample(v: i32) u8 {
@@ -637,6 +731,15 @@ fn idctRow(in: [8]i64, comptime shift: u6) [8]i64 {
 fn idct(block: *const [64]i16, quant: *const [64]u16, out: []u8, stride: usize) void {
     var columns: [8][8]i64 = undefined;
     for (0..8) |x| {
+        // Most columns hold nothing but, at most, their first coefficient:
+        // eight times the same value then, and the same one the sums give.
+        var rest: i16 = 0;
+        inline for (1..8) |k| rest |= block[k * 8 + x];
+        if (rest == 0) {
+            const first = std.math.clamp(@as(i64, block[x]) * quant[x], -1 << 20, 1 << 20);
+            columns[x] = @splat((basis[0][0] * first + (1 << 9)) >> 10);
+            continue;
+        }
         var in: [8]i64 = undefined;
         for (0..8) |k| {
             // Far beyond what an 8-bit image holds, and small enough for the sums.

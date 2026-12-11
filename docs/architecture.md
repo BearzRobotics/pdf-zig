@@ -458,7 +458,7 @@ smaller raised or lowered pieces join the nearest one within half a font size.
 - Predefined CMaps other than Identity need the data of the optional `pdf_cjk` module
   (decision 0010). Without it they are treated as the identity (CIDs equal codes), so CJK text
   without `/ToUnicode` may have no Unicode.
-- Image codecs: JPX data is not decoded, and of JPEG the progressive, arithmetic,
+- Image codecs: JPX data is not decoded, and of JPEG the arithmetic,
   lossless, hierarchical and 12-bit kinds are not (`image.decode` returns such data with
   the codec name, for the viewer to decode and pass to `image.fromSamples`; a mask in one
   of them is reported as `Pixels.pending_mask`). Of JBIG2, colour and the template of 12

@@ -46,6 +46,13 @@ test "jpeg: sequential images come out as libjpeg's do" {
     try expectLike("restart", 3);
 }
 
+test "jpeg: progressive images come out as libjpeg's do" {
+    try expectLike("progressive", 3);
+    try expectLike("progressive_gray", 1);
+    try expectLike("progressive_restart", 3);
+    try expectLike("progressive_flat", 3);
+}
+
 /// An 8 by 8 gray image with one-code tables made by hand. `dc_codes` is how
 /// many codes of one bit the DC table claims, and `ac` the AC table's one value.
 fn handMade(a: Allocator, dc_codes: u8, ac: u8) ![]const u8 {
@@ -65,6 +72,24 @@ fn handMade(a: Allocator, dc_codes: u8, ac: u8) ![]const u8 {
         "\x00\x00",
         "\xff\xd9",
     });
+}
+
+/// The same image, progressive: each scan is the first and last coefficient of
+/// its band and the bit positions (`Ss`, `Se`, `Ah` and `Al`).
+fn handMadeProgressive(a: Allocator, ac: u8, scans: []const [3]u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    const sequential = try handMade(a, 1, ac);
+    // Up to the scan, with the frame marked progressive.
+    const sos = std.mem.indexOf(u8, sequential, "\xff\xda").?;
+    try out.appendSlice(a, sequential[0..sos]);
+    out.items[std.mem.indexOf(u8, out.items, "\xff\xc0").? + 1] = 0xC2;
+    for (scans) |s| {
+        try out.appendSlice(a, "\xff\xda\x00\x08\x01\x01\x00");
+        try out.appendSlice(a, &s);
+        try out.appendSlice(a, "\x00\x00");
+    }
+    try out.appendSlice(a, "\xff\xd9");
+    return out.items;
 }
 
 fn stream(a: Allocator, dict: []const u8, data: []const u8) ![]const u8 {
@@ -149,6 +174,35 @@ test "jpeg: tables and runs that cannot be" {
     try testing.expect((try jpeg.decode(a, try handMade(a, 1, 0xF1), .{})).truncated);
 }
 
+test "jpeg: progressive scans that cannot be" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dc = [3]u8{ 0, 0, 0 };
+    const first = [3]u8{ 1, 5, 0x01 };
+    const refine = [3]u8{ 1, 5, 0x10 };
+    const Case = struct { ac: u8, scans: []const [3]u8, damaged: bool };
+    for ([_]Case{
+        .{ .ac = 0x00, .scans = &.{ dc, first, refine }, .damaged = false },
+        // A coefficient beyond the band, in a first scan and in a later one.
+        .{ .ac = 0xF1, .scans = &.{ dc, first }, .damaged = true },
+        .{ .ac = 0xF1, .scans = &.{ dc, refine }, .damaged = true },
+        // A later scan can only make coefficients of size one.
+        .{ .ac = 0x02, .scans = &.{ dc, refine }, .damaged = true },
+    }) |case| {
+        const got = try jpeg.decode(a, try handMadeProgressive(a, case.ac, case.scans), .{});
+        try testing.expectEqual(case.damaged, got.truncated);
+    }
+    // DC with AC, a band backwards or past the end, and bits out of order.
+    for ([_][3]u8{ .{ 0, 5, 0 }, .{ 6, 5, 0 }, .{ 1, 64, 0 }, .{ 1, 5, 0x30 } }) |bad| {
+        try testing.expectError(error.BadData, jpeg.decode(a, try handMadeProgressive(a, 0x00, &.{bad}), .{}));
+    }
+    var scans: [jpeg.max_scans + 1][3]u8 = @splat(.{ 0, 0, 0x10 });
+    scans[0] = dc;
+    try testing.expect(!(try jpeg.decode(a, try handMadeProgressive(a, 0x00, scans[0..jpeg.max_scans]), .{})).truncated);
+    try testing.expect((try jpeg.decode(a, try handMadeProgressive(a, 0x00, &scans), .{})).truncated);
+}
+
 test "jpeg: whether three components are colours already" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -170,7 +224,7 @@ test "jpeg: damaged data" {
     // A fixed seed. Errors are fine; a crash or a leak is not.
     var prng: std.Random.DefaultPrng = .init(0x0028);
     const random = prng.random();
-    const files = [_][]const u8{ @embedFile("jpeg/s420.jpg"), @embedFile("jpeg/restart.jpg"), @embedFile("jpeg/cmyk.jpg"), @embedFile("jpeg/progressive.jpg") };
+    const files = [_][]const u8{ @embedFile("jpeg/s420.jpg"), @embedFile("jpeg/restart.jpg"), @embedFile("jpeg/cmyk.jpg"), @embedFile("jpeg/progressive.jpg"), @embedFile("jpeg/progressive_restart.jpg"), @embedFile("jpeg/progressive_flat.jpg") };
     var buffer: [4096]u8 = undefined;
     for (0..4000) |round| {
         const good = files[round % files.len];

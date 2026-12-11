@@ -48,7 +48,8 @@ checks the run-length code tables against an independent encoder.
 
 `jpeg/` holds 37 by 29 pictures of our own, encoded with libjpeg through Pillow, each `.jpg`
 beside the `.raw` samples libjpeg decodes it to: gray, three chroma samplings, CMYK, restart
-markers, and two progressive files.
+markers, and progressive files, one of them with restart markers and one mostly flat. `make.py`
+beside them makes them again.
 
 `jpeg_rgb.jpg` (16 by 8, red left and blue right), `jpeg_progressive.jpg` (the same,
 progressive), `jpeg_gray.jpg` (5 by 7, 60 % gray) and `jpeg_cmyk.jpg` (CMYK, which

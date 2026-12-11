@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **Sequential JPEG is decoded** (`jpeg.zig`, decision 0028): `image.decode` now gives pixels
+- **JPEG is decoded**, sequential and progressive (`jpeg.zig`, decision 0028): `image.decode` now gives pixels
   for such images and soft masks. `image.decodeWith(.{ .jpeg = false })` hands the data to the
-  caller as before. Progressive files are still handed on.
+  caller as before. Arithmetic, lossless and 12-bit data is still handed on.
 
 ## 0.14.0 (2026-12-11)
 

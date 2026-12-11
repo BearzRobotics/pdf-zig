@@ -59,3 +59,24 @@ One commit each, with tests and a safeguard check.
 Samples compared with libjpeg's output within a stated tolerance, not for equality. The files in
 the test set are made by us; a comparison over the maintainer's collection needs their agreement
 and reports counts only.
+
+## Measured (2026-12-11)
+
+`ReleaseFast`, best of 15, one thread, on a picture of 2480 by 3508 pixels made for this, against
+libjpeg 8.0 as libjpeg-turbo (which uses vector instructions) through Pillow, on a machine that
+was busy with other work. Pillow's times include opening the file.
+
+| Picture, quality 85 | pdf-zig | libjpeg-turbo |
+|---|---|---|
+| RGB, chroma halved both ways | 149 ms | 52 ms |
+| the same, progressive | 208 ms | 127 ms |
+| RGB, full chroma | 223 ms | 80 ms |
+| gray | 33 ms | 8 ms |
+
+Two things were changed after the first measurement, neither of which changes a sample: columns of
+a block with nothing past the first coefficient skip the sums, and one component, or three
+turned into RGB, has a loop of its own. Vector code is still left out (choice 3): a caller that
+needs the speed can take the data and use its own library.
+
+**Compared with libjpeg:** every picture in `test/fixtures/jpeg` is within 3 of libjpeg's samples,
+with a mean difference of at most 0.5. No comparison over a collection of real files was made.
