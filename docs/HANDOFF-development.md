@@ -5,13 +5,13 @@ release of 0.11.0; the State section was brought up to date 2026-12-08. For the 
 
 ## State
 
-- **Released:** 0.13.0 (2026-12-10): sections 1 to 4 of "Left to do": colour (0022), `ActualText`
-  (0023), XMP, viewer preferences and layers (0024), editing and encryption, certificate decryption
-  included (0025). Releases so far: see `docs/CHANGELOG.md`. **Releases need the maintainer's
-  approval each time**; approval for one does not cover the next.
-- **Not checked in 0.13.0:** no viewer has used the new calls; Poppler cannot save an attachment
-  from a file with only its attachments encrypted; qpdf was not run on the encrypted files written
-  (it cannot open files on the development machine).
+- **Released:** 0.14.0 (2026-12-11): the core set of section 5: actions and form scripts (0026),
+  media, transitions, thumbnails, article threads and portfolios (0027). Releases so far: see
+  `docs/CHANGELOG.md`. **Releases need the maintainer's approval each time**; approval for one does
+  not cover the next.
+- **Not checked in 0.14.0:** no viewer has used the new calls; media and the small items were
+  tested with files made by the tests only; QuickJS-ng still crashes on some allocation failures
+  (0026).
 - **Unsupported encryption: looked for, not found** (2026-12-07; no code changed). A sample of 20,000
   files of the collection (read-only, counts only; encryption found by `/Encrypt` in the first or last
   64 KiB) had 88 encrypted files. None was refused with `UnsupportedEncryption`. Two need a password,
@@ -21,9 +21,11 @@ release of 0.11.0; the State section was brought up to date 2026-12-08. For the 
   sample met is not known (its file list was not kept). Reopen if a file is refused.
 - **The three CJK files of 0010: not met again** (2026-12-07; no code changed). 6 files with predefined
   CMaps in 100,000 all agree with Poppler up to normalisation (see 0010, "As built", step C).
-- **Next:** section 5 of "Left to do" in `ROADMAP.md` (stage 7), each item with its own design
-  first. The maintainer, 2026-12-08: work through the list, commit and push, release when 1 to 4
-  are done (0.13.0) and again when 5 is done; no other release without asking.
+- **Next:** the rest of stage 7 in `ROADMAP.md`, which the maintainer asked for after 0.14.0: JPEG,
+  JPX, tagged structure and reading order, redaction, PDF/A and PDF/UA, and XFA (with other colour
+  output and print production). For these six: write each design, take the recommended option,
+  record it and go on, stopping for licence matters and anything hard to undo; codecs are written
+  here; **ask before releasing.**
   The two open points at the end of decision 0017 (VRI key input, extension declaration for `/DSS`)
   are still open.
 - **Standing rules from the maintainer:** one commit per step; design first; the clean-room rule for

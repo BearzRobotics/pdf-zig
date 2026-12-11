@@ -1,7 +1,7 @@
 # Plan for the missing features
 
 Status: **accepted** by the maintainer, 2026-11-27, after 0.4.0. Brought up to date 2026-12-10,
-for 0.13.0: what is left comes first, then the rules and what was done. What is missing today is
+for 0.14.0: what is left comes first, then the rules and what was done. What is missing today is
 in `docs/architecture.md`, "Not supported". What the viewer must do is in
 `docs/HANDOFF-viewer.md`.
 
@@ -68,6 +68,8 @@ The question for each is whether pdf-zig does it, or reads and hands it to the v
 JavaScript, listing media with its data, and the cheap read-and-report items (transitions,
 thumbnails, article threads, portfolios). The rest of the table comes later. JavaScript is
 designed first, with the reading of actions as its first step.
+
+**The core set is done, released in 0.14.0** (decisions 0026 and 0027).
 
 `docs/COVERAGE.md` sets the standard against pdf-zig chapter by chapter.
 

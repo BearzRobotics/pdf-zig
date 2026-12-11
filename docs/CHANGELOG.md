@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.14.0 (2026-12-11)
+
+Actions, form scripts, media and the small things a file asks of a viewer: the core set of section
+5 of the roadmap. Nothing a 0.13.0 program uses has changed. Nothing here has been vetted or
+reviewed for security.
+
+### Actions and form scripts (decision 0026)
+
+- **Actions are read, wherever they sit:** `action.Reader` gives those of the catalog, pages,
+  annotations, fields and outline items, and the document scripts. **Nothing is run** by the core
+  library. `pdfinfo` lists them.
+- **`pdf_js`, an optional module (`-Djs=true`), runs form scripts:** pdf.js's scripting layer on
+  QuickJS-ng, with limits on memory, stack and time. `Session` gives what the scripts changed and
+  what they ask of the viewer; `apply` writes the changes into an update. `pdffill --js` shows it.
+- **Where scripts run is the caller's choice:** a **worker process**, which is killed past its
+  deadline and whose messages are treated as hostile, or the caller's own process. In-process, a
+  script can hang the program or crash it.
+- `form.setTextShown` writes a value and shows another text, as a format script does.
+- **A program that includes `pdf_js` distributes the whole under version 3 of the LGPL;** pdf.js's
+  files are Apache 2.0, QuickJS-ng is MIT.
+
+### Media and the rest (decision 0027)
+
+- **Media:** `media.list` and `media.extract` give a page's sound, movies, screen renditions, 3D
+  and rich media with their data. Nothing is played, opened or fetched.
+- **Presentation:** `pages.presentation` (transition and display time). **Thumbnails:**
+  `image.thumbnail`. **Article threads:** `thread.list`. **Portfolios:** `portfolio.read`
+  (view, columns, sort order and each file's values).
+
 ## 0.13.0 (2026-12-10)
 
 Colour management, replacement text, metadata, viewer preferences and layers, more editing, and
