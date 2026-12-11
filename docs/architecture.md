@@ -36,8 +36,9 @@
 | `compose.zig`, `compose_form.zig`, `compose_outline.zig`, `compose_pack.zig` | A new document from blank pages and pages of other documents: forms, bookmarks, and the compact output |
 | `media.zig` | The sound, video, 3D and rich media of a page and their data (decision 0027). Nothing is played, opened or fetched |
 | `thread.zig`, `portfolio.zig` | Article threads, and how a portfolio asks for its files to be shown (decision 0027) |
-| `image.zig` | Image samples to RGBA; masks; hand-off to the caller's JPX or JPEG codec |
+| `image.zig` | Image samples to RGBA; masks; hand-off to the caller's codec for what ours lack |
 | `jpeg.zig` | JPEG decoding (decision 0028) |
+| `jpx.zig`, `jpx_packet.zig`, `jpx_block.zig`, `jpx_decode.zig`, `jpx_colour.zig` | JPEG 2000 decoding (ITU-T T.800, decision 0029): JP2 boxes and headers; packets and progression orders; the code-block coder (the arithmetic decoder is JBIG2's); dequantisation, wavelets and component transforms; channels as PDF uses them |
 | `jbig2.zig`, `jbig2_arith.zig` | JBIG2 decoding (ITU-T T.88): arithmetic coding only (decision 0009) |
 | `ccitt.zig` | CCITT fax decoding (T.4, T.6), used for images and their masks |
 | `spans.zig` | Overlapping ranges (CMaps, CID widths) made disjoint, later definitions winning |
@@ -458,7 +459,8 @@ smaller raised or lowered pieces join the nearest one within half a font size.
 - Predefined CMaps other than Identity need the data of the optional `pdf_cjk` module
   (decision 0010). Without it they are treated as the identity (CIDs equal codes), so CJK text
   without `/ToUnicode` may have no Unicode.
-- Image codecs: JPX data is not decoded, and of JPEG the arithmetic,
+- Image codecs: of JPX, components of more than 16 bits, part 2 extensions and ICC profiles inside the
+  file are not handled (the dictionary's colour space or the channel count decides); of JPEG the arithmetic,
   lossless, hierarchical and 12-bit kinds are not (`image.decode` returns such data with
   the codec name, for the viewer to decode and pass to `image.fromSamples`; a mask in one
   of them is reported as `Pixels.pending_mask`). Of JBIG2, colour and the template of 12

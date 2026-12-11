@@ -21,6 +21,9 @@ pub const Error = error{
 pub const Options = struct {
     /// Most pixels of the image.
     max_pixels: u64 = 128 * 1000 * 1000,
+    /// Most samples (pixels times components): decoding holds them as 16 bits
+    /// each, and a tile's working copy as 32.
+    max_samples: u64 = 200 * 1000 * 1000,
 };
 
 pub const max_components = 32;
@@ -400,6 +403,7 @@ const Parser = struct {
         const height: u64 = o.y1 - o.y0;
         if (width > options.max_pixels or height > options.max_pixels or width * height > options.max_pixels) return error.TooLarge;
         if (n > max_components) return error.Unsupported;
+        if (width * height * n > options.max_samples) return error.TooLarge;
         const components = try self.arena.alloc(Component, n);
         for (components) |*c| {
             const depth = try r.int(u8);
@@ -617,7 +621,18 @@ pub fn parseCodestream(arena: Allocator, data: []const u8, options: Options) Err
     return out;
 }
 
+pub const decode_image = @import("jpx_decode.zig");
+pub const Image = decode_image.Image;
+pub const Plane = decode_image.Plane;
+
+/// Decodes the pixels of a codestream. `gpa` holds the planes; `arena` the work.
+pub fn decode(gpa: Allocator, arena: Allocator, cs: *const Codestream) Error!Image {
+    return decode_image.decode(gpa, arena, cs);
+}
+
 test {
     _ = @import("jpx_tests.zig");
     _ = @import("jpx_packet.zig");
+    _ = @import("jpx_block.zig");
+    _ = @import("jpx_decode.zig");
 }

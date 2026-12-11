@@ -46,6 +46,40 @@ ends early gives what was decoded and says so.
 6. **A damaged or cut-short image is shown as far as it goes,** not refused, once its header and
    some packet have been read.
 
+7. **Colour in `image.decode`** (step E, taken while writing it): a `/ColorSpace` of the dictionary
+   decides how many channels are colour and how they are read; with none, the file's enumerated
+   colour space (grey, sRGB, sYCC converted to RGB, CMYK) or the signature of its ICC profile
+   gives the count, else the channel count (1, 3 or 4). **The profile itself is not used.**
+   Components smaller than the image (subsampling) are taken nearest-pixel. A palette is applied
+   through `cmap`; an `Indexed` space takes the raw samples as its indices. An opacity channel
+   (`cdef` type 1, or 2 for premultiplied) is alpha only when `/SMaskInData` is above 0 and the
+   dictionary has no `/SMask`; premultiplied colours are divided out after conversion to RGB,
+   which is exact only for RGB.
+8. **A sample limit** beside the pixel limit: `Options.max_samples`, 200 million (pixels times
+   components), since planes are held as 16 bits and a tile's working copy as 32.
+
+## Speed and safeguards (measured 2026-12-11)
+
+A 2000 by 1500 RGB picture (Mandelbrot with noise), one tile, five levels, one thread, ReleaseFast,
+best of three, on a machine whose load average was about 15 (OpenJPEG 2.5.4 through Pillow measured
+at the same time, mean of three, including Pillow's own copy):
+
+| | pdf-zig | OpenJPEG |
+|---|---|---|
+| Lossless (5.8 MB file) | 1.26 s | 0.74 s |
+| Lossy 9/7, ten to one (0.9 MB file) | 0.35 s | 0.19 s |
+
+So about **1.7 times slower**. Nothing is tuned (no vector code, rows and columns filtered one by
+one). The numbers are crude: one picture, a busy machine.
+
+Tested: 15 pictures by Pillow and 18 by libopenjp2 through ctypes (every code-block style, a region of
+interest, derived quantization, offsets down to one pixel) match OpenJPEG's decoding exactly, but the
+two 9/7 ones, which differ by at most 1 in a sample. Hand-built data covers what that encoder cannot
+make. 3000 rounds of damaged files and an allocation-failure sweep at every point of five decodes
+give no crash and no leak. One guard has no test: a NaN from an overflowing 9/7 sum is turned to 0
+before it is made an integer. Not covered by any file: several tile-parts per tile of our own making,
+packed packet headers from a real encoder, and subsampled components (not tested at all: their planes are brought to the image's size by taking the nearest sample).
+
 ## Steps
 
 One commit each, with tests and a safeguard check.

@@ -5,6 +5,13 @@
 - **JPEG is decoded**, sequential and progressive (`jpeg.zig`, decision 0028): `image.decode` now gives pixels
   for such images and soft masks. `image.decodeWith(.{ .jpeg = false })` hands the data to the
   caller as before. Arithmetic, lossless and 12-bit data is still handed on.
+- **JPEG 2000 is decoded** (`jpx.zig` and its parts, decision 0029): the codestream of part 1 with all
+  progression orders, code-block styles, both wavelets and both colour transforms, and the JP2 file's
+  palette, channel definitions and colour specification. `image.decode` gives pixels for `JPXDecode`
+  images and soft masks, 8 bits whatever the depth; `/SMaskInData` is honoured.
+  `image.decodeWith(.{ .jpx = false })` hands the data to the caller as before. Components of more
+  than 16 bits, part 2 extensions and ICC profiles inside a file (the dictionary's `/ColorSpace`
+  or the channel count is used) are not handled. Compared with OpenJPEG's output on images of our own.
 
 ## 0.14.0 (2026-12-11)
 

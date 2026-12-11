@@ -6,6 +6,10 @@ const std = @import("std");
 const testing = std.testing;
 const jpx = @import("jpx.zig");
 const Allocator = std.mem.Allocator;
+const Document = @import("document.zig").Document;
+const pdf_image = @import("image.zig");
+const pages = @import("pages.zig");
+const buildFile = @import("interp_tests.zig").buildFile;
 
 test "jpx: the boxes and headers of OpenJPEG's files" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -63,6 +67,8 @@ test "jpx: headers that are cut short, refused or damaged" {
     const whole = @embedFile("jpx/tiles.jp2");
     const stream = (try jpx.parseFile(a, whole)).codestream;
     try testing.expectError(error.TooLarge, jpx.parseCodestream(a, stream, .{ .max_pixels = 37 * 29 - 1 }));
+    try testing.expectError(error.TooLarge, jpx.parseCodestream(a, stream, .{ .max_samples = 37 * 29 * 3 - 1 }));
+    _ = try jpx.parseCodestream(a, stream, .{ .max_samples = 37 * 29 * 3 });
     try testing.expectError(error.BadData, jpx.parseFile(a, "jpeg"));
     try testing.expectError(error.BadData, jpx.parseCodestream(a, stream[0..60], .{}));
 
@@ -484,4 +490,308 @@ test "jpx: a precinct cut by the tile's edge is met at the edge, no earlier" {
         }
     }
     try testing.expect(cut > 0);
+}
+
+/// Largest difference between our pixels and OpenJPEG's, samples interleaved.
+fn difference(image: jpx.Image, raw: []const u8) !u32 {
+    const wide = image.planes[0].precision > 8;
+    const size: usize = if (wide) 2 else 1;
+    const n = image.planes.len;
+    const pixels = @as(usize, image.width) * image.height;
+    try testing.expectEqual(pixels * n * size, raw.len);
+    var worst: u32 = 0;
+    for (0..pixels) |i| for (image.planes, 0..) |plane, c| {
+        const at = (i * n + c) * size;
+        const want: u32 = if (wide) @as(u32, raw[at]) | @as(u32, raw[at + 1]) << 8 else raw[at];
+        const got: u32 = plane.samples[i];
+        worst = @max(worst, if (got > want) got - want else want - got);
+    };
+    return worst;
+}
+
+test "jpx: pixels match what OpenJPEG decodes" {
+    const raws = [_][]const u8{
+        @embedFile("jpx/gray.raw"),   @embedFile("jpx/rgb.raw"),         @embedFile("jpx/rgba.raw"),
+        @embedFile("jpx/deep.raw"),   @embedFile("jpx/bare.raw"),        @embedFile("jpx/lossy.raw"),
+        @embedFile("jpx/tiles.raw"),  @embedFile("jpx/layers.raw"),      @embedFile("jpx/rlcp.raw"),
+        @embedFile("jpx/rpcl.raw"),   @embedFile("jpx/pcrl.raw"),        @embedFile("jpx/cprl.raw"),
+        @embedFile("jpx/offset.raw"), @embedFile("jpx/offset_rpcl.raw"), @embedFile("jpx/offset_pcrl.raw"),
+    };
+    const names = [_][]const u8{ "gray", "rgb", "rgba", "deep", "bare", "lossy", "tiles", "layers", "rlcp", "rpcl", "pcrl", "cprl", "offset", "offset_rpcl", "offset_pcrl" };
+    for (files, raws, names) |data, raw, name| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const cs = try jpx.parseCodestream(a, (try jpx.parseFile(a, data)).codestream, .{});
+        const image = try jpx.decode(a, a, cs);
+        const worst = try difference(image, raw);
+        errdefer std.debug.print("{s}: worst difference {d}\n", .{ name, worst });
+        try testing.expect(!image.truncated);
+        try testing.expect(worst <= if (std.mem.eql(u8, name, "lossy")) @as(u32, 1) else 0);
+    }
+}
+
+test "jpx: every code-block style gives OpenJPEG's pixels" {
+    for ([_]struct { []const u8, []const u8, []const u8 }{ .{ "style_bypass", @embedFile("jpx/style_bypass.j2k"), @embedFile("jpx/style_bypass.raw") }, .{ "style_reset", @embedFile("jpx/style_reset.j2k"), @embedFile("jpx/style_reset.raw") }, .{ "style_termall", @embedFile("jpx/style_termall.j2k"), @embedFile("jpx/style_termall.raw") }, .{ "style_causal", @embedFile("jpx/style_causal.j2k"), @embedFile("jpx/style_causal.raw") }, .{ "style_pterm", @embedFile("jpx/style_pterm.j2k"), @embedFile("jpx/style_pterm.raw") }, .{ "style_segment", @embedFile("jpx/style_segment.j2k"), @embedFile("jpx/style_segment.raw") }, .{ "style_bypass_termall", @embedFile("jpx/style_bypass_termall.j2k"), @embedFile("jpx/style_bypass_termall.raw") }, .{ "style_all", @embedFile("jpx/style_all.j2k"), @embedFile("jpx/style_all.raw") }, .{ "roi", @embedFile("jpx/roi.j2k"), @embedFile("jpx/roi.raw") }, .{ "noise_bypass", @embedFile("jpx/noise_bypass.j2k"), @embedFile("jpx/noise_bypass.raw") }, .{ "noise_plain", @embedFile("jpx/noise_plain.j2k"), @embedFile("jpx/noise_plain.raw") }, .{ "noise_causal_segment", @embedFile("jpx/noise_causal_segment.j2k"), @embedFile("jpx/noise_causal_segment.raw") }, .{ "lossy_noise", @embedFile("jpx/lossy_noise.j2k"), @embedFile("jpx/lossy_noise.raw") }, .{ "derived", @embedFile("jpx/derived.j2k"), @embedFile("jpx/derived.raw") }, .{ "tiny_offset", @embedFile("jpx/tiny_offset.j2k"), @embedFile("jpx/tiny_offset.raw") }, .{ "thin_offset", @embedFile("jpx/thin_offset.j2k"), @embedFile("jpx/thin_offset.raw") }, .{ "wide_offset", @embedFile("jpx/wide_offset.j2k"), @embedFile("jpx/wide_offset.raw") }, .{ "odd_offset", @embedFile("jpx/odd_offset.j2k"), @embedFile("jpx/odd_offset.raw") } }) |case| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const cs = try jpx.parseCodestream(a, case[1], .{});
+        const image = try jpx.decode(a, a, cs);
+        const worst = try difference(image, case[2]);
+        errdefer std.debug.print("{s}: worst difference {d}\n", .{ case[0], worst });
+        try testing.expect(!image.truncated);
+        const lossy = std.mem.eql(u8, case[0], "lossy_noise") or std.mem.eql(u8, case[0], "derived");
+        try testing.expect(worst <= if (lossy) @as(u32, 1) else 0);
+    }
+}
+
+const block_coder = @import("jpx_block.zig");
+
+test "jpx: a block with more passes than its planes can hold is damaged, and too many planes is refused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var block: packet.Block = .{ .x0 = 0, .y0 = 0, .x1 = 4, .y1 = 4, .passes = 4 };
+    try block.segments.append(a, .{ .passes = 4 });
+    try block.segments.items[0].pieces.append(a, "\x00\x00\x00\x00");
+    var out: [16]i32 = undefined;
+    // One plane has the cleanup pass only; four passes need two planes at least.
+    try testing.expect(!try block_coder.decode(testing.allocator, &block, 0, 0, 1, &out));
+    try testing.expect(!try block_coder.decode(testing.allocator, &block, 0, 0, 0, &out));
+    try testing.expect(try block_coder.decode(testing.allocator, &block, 0, 0, 2, &out));
+    block.passes = 1;
+    block.segments.items[0].passes = 1;
+    try testing.expect(try block_coder.decode(testing.allocator, &block, 0, 0, 1, &out));
+    try testing.expectError(error.Unsupported, block_coder.decode(testing.allocator, &block, 0, 0, 31, &out));
+    // Nothing given: nothing but zeros come out.
+    block.passes = 0;
+    try testing.expect(try block_coder.decode(testing.allocator, &block, 0, 0, 5, &out));
+    for (out) |v| try testing.expectEqual(0, v);
+}
+
+test "jpx: tiles that are missing show the middle value, and the image says it is cut short" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const stream = (try jpx.parseFile(a, @embedFile("jpx/tiles.jp2"))).codestream;
+    const raw = @embedFile("jpx/tiles.raw");
+    const cs = try jpx.parseCodestream(a, stream[0 .. stream.len / 2], .{});
+    const image = try jpx.decode(a, a, cs);
+    try testing.expect(image.truncated);
+    try testing.expectEqual(37, image.width);
+    // The first tile is whole; the last has nothing.
+    for (0..3) |c| try testing.expectEqual(raw[c], image.planes[c].samples[0]);
+    for (image.planes) |plane| try testing.expectEqual(128, plane.samples[plane.samples.len - 1]);
+}
+
+/// A document whose thumbnail is a JPX image of `dict`, decoded with `options`.
+fn imageResult(a: Allocator, dict: []const u8, data: []const u8, options: pdf_image.DecodeOptions) !pdf_image.Result {
+    // A thumbnail needs a colour space; one the test wants without is taken out again.
+    const none = std.mem.indexOf(u8, dict, "/ColorSpace") == null;
+    const body = try std.fmt.allocPrint(a, "<< /Type /XObject /Subtype /Image /Width 37 /Height 29 /BitsPerComponent 8 /Filter /JPXDecode {s} {s} /Length {d} >>\nstream\n{s}\nendstream", .{ dict, if (none) "/ColorSpace /DeviceGray" else "", data.len, data });
+    var doc = try Document.open(testing.allocator, try buildFile(a, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Thumb 4 0 R >>",
+        body,
+    }), .{});
+    defer doc.deinit();
+    const list = try pages.PageList.build(&doc);
+    var img = (try pdf_image.thumbnail(&doc, pages.page(&doc, list, 0).?)).?;
+    if (none) {
+        var kept: std.ArrayList(@import("object.zig").Entry) = .empty;
+        for (img.stream.dict.entries) |e| if (!std.mem.eql(u8, e.key, "ColorSpace")) try kept.append(a, e);
+        img.stream.dict = .{ .entries = kept.items };
+    }
+    return pdf_image.decodeWith(&doc, a, img, options);
+}
+
+test "jpx: images take their colour from the dictionary, the file or the channels" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rgb = @embedFile("jpx/rgb.raw");
+    const gray = @embedFile("jpx/gray.raw");
+    const rgba = @embedFile("jpx/rgba.raw");
+
+    // The dictionary's colour space; `/Decode` does not count for JPX.
+    for ([_][]const u8{ "/ColorSpace /DeviceRGB", "/ColorSpace /DeviceRGB /Decode [1 0 1 0 1 0]", "" }) |extra| {
+        const px = (try imageResult(a, extra, @embedFile("jpx/rgb.jp2"), .{})).pixels;
+        try testing.expectEqual(37, px.width);
+        for (0..37 * 29) |i| {
+            try testing.expectEqualSlices(u8, rgb[i * 3 ..][0..3], px.rgba[i * 4 ..][0..3]);
+            try testing.expectEqual(255, px.rgba[i * 4 + 3]);
+        }
+    }
+    // Grey: from the file's colour specification, or from the dictionary.
+    for ([_][]const u8{ "", "/ColorSpace /DeviceGray" }) |extra| {
+        const px = (try imageResult(a, extra, @embedFile("jpx/gray.jp2"), .{})).pixels;
+        for (0..37 * 29) |i| try testing.expectEqualSlices(u8, &@as([3]u8, @splat(gray[i])), px.rgba[i * 4 ..][0..3]);
+    }
+    // Opacity is only the image's when the dictionary says so.
+    const without = (try imageResult(a, "/ColorSpace /DeviceRGB", @embedFile("jpx/rgba.jp2"), .{})).pixels;
+    const within = (try imageResult(a, "/ColorSpace /DeviceRGB /SMaskInData 1", @embedFile("jpx/rgba.jp2"), .{})).pixels;
+    for (0..37 * 29) |i| {
+        try testing.expectEqualSlices(u8, rgba[i * 4 ..][0..3], without.rgba[i * 4 ..][0..3]);
+        try testing.expectEqual(255, without.rgba[i * 4 + 3]);
+        try testing.expectEqualSlices(u8, rgba[i * 4 ..][0..3], within.rgba[i * 4 ..][0..3]);
+        try testing.expectEqual(rgba[i * 4 + 3], within.rgba[i * 4 + 3]);
+    }
+    // The dictionary's own mask comes first; premultiplied colours are divided out.
+    const masked = (try imageResult(a, "/ColorSpace /DeviceRGB /SMaskInData 1 /SMask /None", @embedFile("jpx/rgba.jp2"), .{})).pixels;
+    const divided = (try imageResult(a, "/ColorSpace /DeviceRGB /SMaskInData 2", @embedFile("jpx/rgba.jp2"), .{})).pixels;
+    for (0..37 * 29) |i| {
+        try testing.expectEqual(255, masked.rgba[i * 4 + 3]);
+        const av: u32 = rgba[i * 4 + 3];
+        for (0..3) |c| {
+            const v: u32 = rgba[i * 4 + c];
+            const want: u32 = if (av == 0 or av == 255) v else @min(255, (v * 255 + av / 2) / av);
+            try testing.expectEqual(want, divided.rgba[i * 4 + c]);
+        }
+    }
+    // 16 bits are brought to 8.
+    const deep = (try imageResult(a, "", @embedFile("jpx/deep.jp2"), .{})).pixels;
+    const raw = @embedFile("jpx/deep.raw");
+    for (0..37 * 29) |i| {
+        const v: u32 = @as(u32, raw[i * 2]) | @as(u32, raw[i * 2 + 1]) << 8;
+        try testing.expect(@abs(@as(i32, @intCast(v / 257)) - deep.rgba[i * 4]) <= 1);
+    }
+    // Handed on when asked, and when the colour space wants other channels.
+    try testing.expectEqualStrings("JPXDecode", (try imageResult(a, "/ColorSpace /DeviceRGB", @embedFile("jpx/rgb.jp2"), .{ .jpx = false })).codec.name);
+    try testing.expectEqualStrings("JPXDecode", (try imageResult(a, "/ColorSpace /DeviceCMYK", @embedFile("jpx/rgb.jp2"), .{})).codec.name);
+    try testing.expectEqualStrings("JPXDecode", (try imageResult(a, "", "not an image", .{})).codec.name);
+}
+
+/// Parses and decodes `data`; every kind of failure is fine.
+fn decodeAll(gpa: Allocator, data: []const u8, options: jpx.Options) !void {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const file = jpx.parseFile(a, data) catch |err| return if (err == error.OutOfMemory) err else {};
+    const cs = jpx.parseCodestream(a, file.codestream, options) catch |err| return if (err == error.OutOfMemory) err else {};
+    _ = jpx.decode(gpa, a, cs) catch |err| return if (err == error.OutOfMemory) err else {};
+}
+
+test "jpx: damaged files give an error or what could be decoded, and no crash or leak" {
+    // A fixed seed.
+    var prng: std.Random.DefaultPrng = .init(0x0F29);
+    const random = prng.random();
+    const all = files ++ [_][]const u8{
+        @embedFile("jpx/style_all.j2k"),    @embedFile("jpx/style_bypass.j2k"), @embedFile("jpx/style_termall.j2k"),
+        @embedFile("jpx/style_causal.j2k"), @embedFile("jpx/roi.j2k"),          @embedFile("jpx/noise_causal_segment.j2k"),
+        @embedFile("jpx/derived.j2k"),      @embedFile("jpx/odd_offset.j2k"),
+    };
+    var buffer: [16384]u8 = undefined;
+    for (0..3000) |round| {
+        const good = all[round % all.len];
+        const data = buffer[0..good.len];
+        @memcpy(data, good);
+        for (0..random.intRangeAtMost(usize, 1, 8)) |_| data[random.uintLessThan(usize, data.len)] = random.int(u8);
+        const len = if (random.boolean()) data.len else random.uintLessThan(usize, data.len);
+        // A damaged size must not make the test slow.
+        try decodeAll(testing.allocator, data[0..len], .{ .max_pixels = 1 << 16, .max_samples = 1 << 18 });
+    }
+}
+
+test "jpx: running out of memory at any point is an error and leaks nothing" {
+    for ([_][]const u8{ @embedFile("jpx/rgb.jp2"), @embedFile("jpx/lossy.jp2"), @embedFile("jpx/tiles.jp2"), @embedFile("jpx/odd_offset.j2k"), @embedFile("jpx/style_bypass.j2k") }) |data| {
+        var index: usize = 0;
+        while (true) : (index += 1) {
+            var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = index });
+            decodeAll(failing.allocator(), data, .{}) catch |err| {
+                try testing.expectEqual(error.OutOfMemory, err);
+                continue;
+            };
+            break;
+        }
+        try testing.expect(index > 10);
+    }
+}
+
+test "jpx: a wrong segmentation symbol, or damaged data inside a tile, is said to be damage" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var block: packet.Block = .{ .x0 = 0, .y0 = 0, .x1 = 4, .y1 = 4, .passes = 1 };
+    try block.segments.append(a, .{ .passes = 1 });
+    try block.segments.items[0].pieces.append(a, "\x00\x00\x00\x00");
+    var out: [16]i32 = undefined;
+    // Nothing but zeros does not code the symbol 1010.
+    try testing.expect(!try block_coder.decode(testing.allocator, &block, 0, 32, 1, &out));
+    try testing.expect(try block_coder.decode(testing.allocator, &block, 0, 0, 1, &out));
+
+    // Bytes of a tile's data changed: some such files stay whole to the parser
+    // and still say, when decoded, that they were damaged.
+    const good = @embedFile("jpx/style_segment.j2k");
+    const data = try a.dupe(u8, good);
+    var said: usize = 0;
+    var at: usize = 150;
+    while (at + 4 < data.len - 2) : (at += 5) {
+        @memcpy(data, good);
+        for (data[at..][0..4]) |*b| b.* ^= 0x5A;
+        const cs = jpx.parseCodestream(a, data, .{}) catch continue;
+        if (cs.truncated) continue;
+        const image_out = jpx.decode(testing.allocator, a, cs) catch continue;
+        if (image_out.truncated) said += 1;
+    }
+    try testing.expect(said > 0);
+}
+
+const jpx_colour = @import("jpx_colour.zig");
+
+fn planeOf(a: Allocator, precision: u8, values: []const u16) !jpx.Plane {
+    return .{ .width = @intCast(values.len), .height = 1, .precision = precision, .samples = try a.dupe(u16, values) };
+}
+
+test "jpx: palettes, channel definitions, sYCC and depths become 8-bit channels" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A palette of two colours, 8 bits, through three mappings of one component.
+    var planes = [_]jpx.Plane{try planeOf(a, 2, &.{ 1, 0, 3 })};
+    const looked = jpx.Image{ .width = 3, .height = 1, .planes = &planes, .truncated = false };
+    const file: jpx.File = .{
+        .codestream = "",
+        .colour = .{ .enumerated = 16 },
+        .palette = .{ .entries = 2, .columns = 3, .depths = &.{ 7, 7, 7 }, .values = &.{ 10, 20, 30, 40, 50, 60 } },
+        .mapping = &.{ .{ .component = 0, .palette = true, .column = 0 }, .{ .component = 0, .palette = true, .column = 1 }, .{ .component = 0, .palette = true, .column = 2 } },
+    };
+    const got = try jpx_colour.samples(a, file, looked, .{});
+    try testing.expectEqual(3, got.colours);
+    // An index past the table takes the last entry.
+    try testing.expectEqualSlices(u8, &.{ 40, 50, 60, 10, 20, 30, 40, 50, 60 }, got.data);
+    // An indexed space gets the indices themselves, unscaled.
+    const indexed = try jpx_colour.samples(a, .{ .codestream = "" }, looked, .{ .colours = 1, .indexed = true });
+    try testing.expectEqualSlices(u8, &.{ 1, 0, 3 }, indexed.data);
+    // Without that, 3 bits are brought to 8, rounding.
+    var three = [_]jpx.Plane{try planeOf(a, 3, &.{ 2, 7 })};
+    const rounded = try jpx_colour.samples(a, .{ .codestream = "" }, .{ .width = 2, .height = 1, .planes = &three, .truncated = false }, .{ .colours = 1 });
+    try testing.expectEqualSlices(u8, &.{ 73, 255 }, rounded.data);
+    // Without that, 2 bits are brought to 8.
+    const scaled = try jpx_colour.samples(a, .{ .codestream = "" }, looked, .{ .colours = 1 });
+    try testing.expectEqualSlices(u8, &.{ 85, 0, 255 }, scaled.data);
+
+    // Channels defined in another order: blue, then opacity, then red and green.
+    var four = [_]jpx.Plane{ try planeOf(a, 8, &.{10}), try planeOf(a, 8, &.{200}), try planeOf(a, 8, &.{30}), try planeOf(a, 8, &.{40}) };
+    const defined = jpx.File{
+        .codestream = "",
+        .colour = .{ .enumerated = 16 },
+        .channels = &.{ .{ .channel = 0, .kind = 0, .colour = 3 }, .{ .channel = 1, .kind = 2, .colour = 0 }, .{ .channel = 2, .kind = 0, .colour = 1 }, .{ .channel = 3, .kind = 0, .colour = 2 } },
+    };
+    const order = try jpx_colour.samples(a, defined, .{ .width = 1, .height = 1, .planes = &four, .truncated = false }, .{});
+    try testing.expectEqualSlices(u8, &.{ 30, 40, 10 }, order.data);
+    try testing.expectEqualSlices(u8, &.{200}, order.alpha.?);
+    try testing.expect(order.premultiplied);
+    // Asking for more colours than are defined is refused.
+    try testing.expectError(error.Unsupported, jpx_colour.samples(a, defined, .{ .width = 1, .height = 1, .planes = &four, .truncated = false }, .{ .colours = 4 }));
+
+    // sYCC is read as RGB, unless the dictionary has a space of its own.
+    var ycc = [_]jpx.Plane{ try planeOf(a, 8, &.{100}), try planeOf(a, 8, &.{128 + 50}), try planeOf(a, 8, &.{128 - 20}) };
+    const image = jpx.Image{ .width = 1, .height = 1, .planes = &ycc, .truncated = true };
+    const converted = try jpx_colour.samples(a, .{ .codestream = "", .colour = .{ .enumerated = 18 } }, image, .{});
+    try testing.expectEqualSlices(u8, &.{ 72, 97, 189 }, converted.data);
+    try testing.expect(converted.truncated);
+    const asis = try jpx_colour.samples(a, .{ .codestream = "", .colour = .{ .enumerated = 18 } }, image, .{ .colours = 3 });
+    try testing.expectEqualSlices(u8, &.{ 100, 178, 108 }, asis.data);
 }

@@ -266,6 +266,21 @@ returned `.codec` before (decision 0028).
   `image.decodeWith(doc, allocator, img, .{ .jpeg = false })`.
 - Decoding takes time: not on the UI thread.
 
+### JPX (not yet released)
+
+**`image.decode` returns pixels for JPEG 2000** (`JPXDecode`), images and soft masks, where it
+returned `.codec` before (decision 0029). Samples come as 8 bits; the dictionary's `/ColorSpace`
+decides how they are read, else the file's own colour specification, else the number of channels.
+`/Decode` is ignored for JPX (table 89); `/SMaskInData` takes alpha from the file's opacity channel.
+
+- It still returns `.codec` (name `JPXDecode`) for components of more than 16 bits, part 2
+  extensions, a colour space that wants other channels than the file has, and data that reaches a
+  limit. Keep the viewer's JPX path. ICC profiles inside the file are not used.
+- A cut-short or damaged file gives what could be decoded (missing tiles show mid-grey).
+- To keep using the viewer's library, call `image.decodeWith(doc, allocator, img, .{ .jpx = false })`.
+- Decoding takes time and memory (the whole image is decoded at once, one thread): not on the UI
+  thread. It is about 1.7 times slower than OpenJPEG (decision 0029), so the viewer's library may be the better choice for large scans.
+
 ### JBIG2 (0.9.0)
 
 pdf-zig now decodes most JBIG2 itself. **`image.decode` returns pixels for it**, where
@@ -343,7 +358,7 @@ work; the viewer will need an interface for each. Details follow here as they ar
    **Which certificates to trust is the application's decision.** Never show "valid" for
    anything less than a full check.
 4. **Scans:** pdf-zig decodes most JBIG2 (0.9.0, section 3) and JPEG (section 3, not
-   yet released). JPX stays with the viewer's codec.
+   yet released) and JPX (section 3, not yet released).
 
 Later: Chinese, Japanese and Korean character data will be an **optional module** that
 the viewer has to add to its build to get that text.

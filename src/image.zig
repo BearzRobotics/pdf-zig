@@ -3,13 +3,13 @@
 //!
 //! `decode` turns an image from a display list into pixels when its filters
 //! are the ones this library decodes (Flate, LZW, ASCII85, ASCIIHex, RunLength,
-//! CCITT fax, JBIG2, DCT (JPEG, decision 0028) and no filter). For JPX
-//! streams, for JPEG or JBIG2 data that uses what our decoders lack, and for data
+//! CCITT fax, JBIG2, DCT (JPEG, decision 0028), JPX (JPEG 2000, decision 0029)
+//! and no filter). For JPEG, JPX or JBIG2 data that uses what our decoders lack, and for data
 //! that reaches one of their limits (decision 0009), it returns the undecoded data
 //! with the codec's name; the caller decodes it with its own codec and passes the
 //! samples to `fromSamples`, which applies the colour space, `/Decode` array,
 //! stencil masks, colour-key masks and soft masks. A caller can also ask to
-//! decode JPEG itself (`decodeWith`).
+//! decode JPEG or JPX itself (`decodeWith`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -19,6 +19,8 @@ const display = @import("display.zig");
 const pages = @import("pages.zig");
 const ccitt = @import("ccitt.zig");
 const jpeg = @import("jpeg.zig");
+const jpx = @import("jpx.zig");
+const jpx_colour = @import("jpx_colour.zig");
 const jbig2 = @import("jbig2.zig");
 const doc_mod = @import("document.zig");
 const Document = doc_mod.Document;
@@ -76,6 +78,9 @@ pub const DecodeOptions = struct {
     /// data is given back as `.codec`, for a caller with its own library. Soft
     /// masks are not affected.
     jpeg: bool = true,
+    /// Decode JPEG 2000 here (decision 0029). When false, an image's
+    /// `JPXDecode` data is given back as `.codec`. Soft masks are not affected.
+    jpx: bool = true,
 };
 
 /// `decode` with choices.
@@ -99,6 +104,9 @@ pub fn decodeWith(doc: *Document, a: Allocator, img: display.Image, options: Dec
                 return .{ .pixels = try fromSamples(doc, a, img, got.samples, got.width, got.height, got.ncomp) };
             }
         }
+    }
+    if (options.jpx and !img.is_mask and dec.rest.len == 1 and std.mem.eql(u8, dec.rest[0].name, "JPXDecode")) {
+        if (try jpxPixels(doc, a, img, dec.data)) |px| return .{ .pixels = px };
     }
     if (dec.rest.len > 0) return .{ .codec = .{ .name = dec.rest[0].name, .data = dec.data, .parms = dec.rest[0].parms } };
     // Fax and JBIG2 give one bit for each pixel, whatever the dictionary says.
@@ -134,6 +142,62 @@ fn jpegSamples(doc: *Document, a: Allocator, data: []const u8, parms: Dict) Erro
         error.OutOfMemory => error.OutOfMemory,
         error.BadData, error.Unsupported, error.TooLarge => null,
     };
+}
+
+/// A decoded JPEG 2000 image and its 8-bit channels, or null if our decoder
+/// cannot read it or the file does not have what `want` asks for, so that the
+/// caller may try another. **Such data is not screened.**
+fn jpxSamples(a: Allocator, data: []const u8, want: jpx_colour.Want) Error!?jpx_colour.Samples {
+    const file = jpx.parseFile(a, data) catch |err| return jpxFailed(err);
+    const cs = jpx.parseCodestream(a, file.codestream, .{ .max_pixels = max_pixels }) catch |err| return jpxFailed(err);
+    const decoded = jpx.decode(a, a, cs) catch |err| return jpxFailed(err);
+    return jpx_colour.samples(a, file, decoded, want) catch |err| jpxFailed(err);
+}
+
+fn jpxFailed(err: jpx.Error) Error!?jpx_colour.Samples {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.BadData, error.Unsupported, error.TooLarge => null,
+    };
+}
+
+/// Pixels from JPXDecode data (7.4.9): the image dictionary's `/ColorSpace`
+/// if it has one, else the file's own colour specification, else the number
+/// of channels. `/Decode` does not count (table 89). `/SMaskInData` takes the
+/// opacity channel of the file as alpha, unless the dictionary has an `/SMask`.
+fn jpxPixels(doc: *Document, a: Allocator, img: display.Image, data: []const u8) Error!?Pixels {
+    const d = img.stream.dict;
+    const given = d.has("ColorSpace") or d.has("CS");
+    const want: jpx_colour.Want = if (given) .{ .colours = @intCast(img.space.components()), .indexed = img.space == .indexed } else .{};
+    const got = (try jpxSamples(a, data, want)) orelse return null;
+    var im = img;
+    if (!given) im.space = switch (got.colours) {
+        1 => .gray,
+        3 => .rgb,
+        4 => .cmyk,
+        else => return null,
+    };
+    // The file's samples are used as they are, whatever `/Decode` says.
+    var entries: std.ArrayList(object.Entry) = .empty;
+    for (d.entries) |e| {
+        if (!std.mem.eql(u8, e.key, "Decode") and !std.mem.eql(u8, e.key, "D")) try entries.append(a, e);
+    }
+    im.stream.dict = .{ .entries = entries.items };
+    var px = try fromSamples(doc, a, im, got.data, got.width, got.height, got.colours);
+    const in_data = doc.getInt(d, "SMaskInData") orelse 0;
+    if (in_data > 0 and !d.has("SMask") and px.width == got.width and px.height == got.height) {
+        if (got.alpha) |alpha| {
+            const premultiplied = got.premultiplied or in_data == 2;
+            for (alpha, 0..) |av, i| {
+                const o = i * 4;
+                if (premultiplied and av > 0 and av < 255) {
+                    for (px.rgba[o..][0..3]) |*c| c.* = @intCast(@min(255, (@as(u32, c.*) * 255 + av / 2) / av));
+                }
+                px.rgba[o + 3] = @min(px.rgba[o + 3], av);
+            }
+        }
+    }
+    return px;
 }
 
 /// 1-bit samples from CCITTFaxDecode data and its `/DecodeParms` (7.4.6).
@@ -426,6 +490,11 @@ fn applyMasks(doc: *Document, a: Allocator, d: Dict, px: Pixels) Error!Pixels {
     if (dec.rest.len == 1 and isJpeg(dec.rest[0].name)) {
         if (try jpegSamples(doc, a, dec.data, dec.rest[0].parms)) |got| {
             if (got.ncomp == 1 and got.width == mw and got.height == mh) dec = .{ .data = got.samples, .rest = &.{} };
+        }
+    }
+    if (dec.rest.len == 1 and std.mem.eql(u8, dec.rest[0].name, "JPXDecode")) {
+        if (try jpxSamples(a, dec.data, .{ .colours = 1 })) |got| {
+            if (got.width == mw and got.height == mh) dec = .{ .data = got.data, .rest = &.{} };
         }
     }
     if (dec.rest.len > 0) {

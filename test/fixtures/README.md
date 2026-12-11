@@ -65,3 +65,10 @@ page of the example in annex H of ITU-T T.88.
 `jpx/` holds 37 by 29 pictures of our own, encoded with OpenJPEG through Pillow in the shapes the
 decoder must read (progression orders, tiles, layers, precincts, offsets, 16 bits, a bare
 codestream), each beside the `.raw` samples OpenJPEG decodes it to. `make.py` makes them again.
+
+The code-block styles (bypass, reset, termination on each pass, causal, predictable termination,
+segmentation symbols, and combinations), a region of interest, dense pictures, a 9/7 picture with
+its quantization derived from one step, and images of one to a few pixels at odd offsets
+are made by `make_styles.py`, which drives libopenjp2 through ctypes (Pillow has no way to set the
+style), and are decoded again by Pillow for the `.raw` reference. The derived-step file is
+`lossy_noise.j2k` with its `QCD` rewritten.
