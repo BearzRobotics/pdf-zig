@@ -311,7 +311,7 @@ compare with `pdftotext` and `pdfinfo`.
 ## Example programs
 
 `zig build` installs `pdfinfo` (structure, `-r` renders every page and decodes its images),
-`pdftext` (`-raw` for stream order, `-p` for a password), `pdfdump` (the display list of a page),
+`pdftext` (`-raw` for stream order, `-tagged` for the order of the tags, `-p` for a password), `pdfdump` (the display list of a page),
 `pdfsvg` (a page as SVG, to look at), `pdfimg` (decode the images of a page), `pdfmark`
 (highlight a word and add a note), `pdffill` (list or fill form fields) and `pdfpages` (a new
 PDF from chosen pages of others, as in `pdfpages out.pdf a.pdf:3,1,5-9 b.pdf`). `pdfdraw`

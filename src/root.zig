@@ -49,6 +49,7 @@ pub const attachments = @import("attachments.zig");
 pub const media = @import("media.zig");
 pub const jpeg = @import("jpeg.zig");
 pub const jpx = @import("jpx.zig");
+pub const structure = @import("structure.zig");
 pub const thread = @import("thread.zig");
 pub const portfolio = @import("portfolio.zig");
 pub const signature = @import("signature.zig");

@@ -25,6 +25,7 @@
 | `interp.zig` | `Renderer`: graphics state, operators, forms, patterns, shadings, layers, annotations |
 | `mesh.zig` | Shadings of type 1 and 4 to 7 as triangles, within a budget for each page |
 | `text.zig` | Text from a display list |
+| `structure.zig` | The logical structure of a tagged file (decision 0030): the tree, and the text of a page in the order of the tags |
 | `appearance.zig` | Appearances made while rendering, for annotations and fields that need one (decision 0004) |
 | `draw.zig` | The canvas (paths, text in the built-in fonts, images) and stamps on existing pages (decision 0005) |
 | `truetype.zig`, `font_embed.zig` | Reading and subsetting TrueType fonts, and the PDF objects of an embedded font |

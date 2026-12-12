@@ -266,6 +266,16 @@ returned `.codec` before (decision 0028).
   `image.decodeWith(doc, allocator, img, .{ .jpeg = false })`.
 - Decoding takes time: not on the UI thread.
 
+### Tagged structure (not yet released)
+
+`pdf.structure` reads the tags (decision 0030), for text-to-speech, selection in reading order and
+an accessibility tree. `structure.read(arena, doc, page_list)` gives the tree or null; `order(arena,
+tree, page_index, &display_list)` gives one page's text runs (display list command indices) in tag
+order, with `uncovered` (runs no tag reaches). Each `display.Text` has `mcid`, `owner` (the form
+XObject that opened the sequence, 0 for the page) and `artifact`. Use the tagged order only when
+`isTagged` and `uncovered == 0`; `text(...)` turns it into text. Read-only: dkde needs nothing to
+keep working.
+
 ### JPX (not yet released)
 
 **`image.decode` returns pixels for JPEG 2000** (`JPXDecode`), images and soft masks, where it

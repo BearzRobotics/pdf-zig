@@ -68,7 +68,7 @@ plain objects being reachable through the library.
 |---|---|---|
 | Metadata and document information (14.3) | Yes | |
 | Marked content (14.6) | Partly | what layers and `ActualText` need |
-| Logical structure and tagged PDF (14.7, 14.8) | No | no reading order, no alternate text |
+| Logical structure and tagged PDF (14.7, 14.8) | Reading | the tree, role maps, attributes, reading order and alternate text (decision 0030); nothing is written, and `/IDTree`, `/ParentTree` and structure destinations are not used |
 | Embedded files (7.11) | Yes | |
 | Associated files, portfolios, document parts (PDF 2.0 and extensions) | Partly | portfolios' view, columns, sort order and values (`portfolio`); not folders or navigators, associated files or document parts |
 | Thumbnails, article threads | Yes | `image.thumbnail`, `thread.list` |

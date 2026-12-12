@@ -22,7 +22,7 @@ colour spaces, output intents, and overprint and transfer settings passed on.
 |---|---|---|
 | `ActualText` (14.9.4) | S to M | done, released in 0.13.0 |
 | Right-to-left text: first test real files, then decide | S, then unknown | measured (0023): 0.13% of 3000 files, no reversed order seen; nothing to do now |
-| Reading order from the tagged structure (14.8) | L | later, only if wanted |
+| Reading order from the tagged structure (14.8) | L | done (decision 0030), not yet released |
 
 ### 3. Around the page: done, released in 0.13.0
 

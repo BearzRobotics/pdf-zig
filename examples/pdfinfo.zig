@@ -75,8 +75,8 @@ pub fn main(init: std.process.Init) !u8 {
         }
         std.debug.print("rendered: commands={d} page-errors={d}\n", .{ commands, render_errors });
     }
-    std.debug.print("{s}: pages={d} objects={d} streams={d} undecodable={d} image-codec-streams={d} repaired={}\n", .{
-        args[1], list.entries.len, doc.xref.count(), streams, failed, image_codecs, doc.repaired,
+    std.debug.print("{s}: pages={d} objects={d} streams={d} undecodable={d} image-codec-streams={d} repaired={} tagged={}\n", .{
+        args[1], list.entries.len, doc.xref.count(), streams, failed, image_codecs, doc.repaired, pdf.structure.isTagged(&doc),
     });
     return @intFromBool(render_errors > 0);
 }

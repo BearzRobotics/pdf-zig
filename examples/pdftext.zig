@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
-//! Prints the text of a PDF:  zig build && zig-out/bin/pdftext [-raw] FILE.pdf [PAGE]
+//! Prints the text of a PDF:  zig build && zig-out/bin/pdftext [-raw | -tagged] FILE.pdf [PAGE]
+//!
+//! `-tagged` reads in the order of the file's logical structure (decision 0030),
+//! for the pages whose tags reach all their text; the others are read as usual.
 //!
 //! Built with `-Dopenssl=true`, `-cert FILE.p12` opens a file encrypted for
 //! that certificate; the password of the PKCS #12 file is given with `-p`.
@@ -12,6 +15,7 @@ pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var raw = false;
+    var tagged = false;
     var path: ?[]const u8 = null;
     var only: ?usize = null;
     var password: []const u8 = "";
@@ -21,6 +25,8 @@ pub fn main(init: std.process.Init) !u8 {
         const a = args[i];
         if (std.mem.eql(u8, a, "-raw")) {
             raw = true;
+        } else if (std.mem.eql(u8, a, "-tagged")) {
+            tagged = true;
         } else if (std.mem.eql(u8, a, "-p") and i + 1 < args.len) {
             i += 1;
             password = args[i];
@@ -38,7 +44,7 @@ pub fn main(init: std.process.Init) !u8 {
         }
     }
     const file_path = path orelse {
-        std.debug.print("usage: pdftext [-raw] [-p PASSWORD] [-cert FILE.p12] FILE [PAGE]\n", .{});
+        std.debug.print("usage: pdftext [-raw | -tagged] [-p PASSWORD] [-cert FILE.p12] FILE [PAGE]\n", .{});
         return 2;
     };
     var key: Recipient = .{};
@@ -60,6 +66,10 @@ pub fn main(init: std.process.Init) !u8 {
     var rend = pdf.Renderer.init(&doc, .{ .graphics = false });
     defer rend.deinit();
 
+    var tree_arena = std.heap.ArenaAllocator.init(gpa);
+    defer tree_arena.deinit();
+    const tree = if (tagged) try pdf.structure.read(tree_arena.allocator(), &doc, list) else null;
+
     var out_buf: [65536]u8 = undefined;
     var stdout = std.Io.File.stdout().writer(io, &out_buf);
     const w = &stdout.interface;
@@ -74,13 +84,27 @@ pub fn main(init: std.process.Init) !u8 {
             continue;
         };
         defer dl.deinit();
-        const text = try pdf.text.extract(gpa, &dl, if (raw) .content else .reading);
+        const text = try pageText(gpa, tree, n, &dl, raw);
         defer gpa.free(text);
         try w.writeAll(text);
         try w.writeAll("\x0c");
     }
     try w.flush();
     return @intFromBool(failed_pages);
+}
+
+/// The text of page `n`: in the order of the tags if there are some that reach
+/// all of it, else as `text.extract` reads it.
+fn pageText(gpa: std.mem.Allocator, tree: ?pdf.structure.Tree, n: usize, dl: *const pdf.display.DisplayList, raw: bool) ![]u8 {
+    if (tree) |t| {
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const reading = try pdf.structure.order(arena.allocator(), t, n, dl);
+        if (reading.pieces.len > 0 and reading.uncovered == 0) {
+            return gpa.dupe(u8, try pdf.structure.text(arena.allocator(), reading, dl));
+        }
+    }
+    return pdf.text.extract(gpa, dl, if (raw) .content else .reading);
 }
 
 /// The key of `-cert`, which takes `pdf_openssl`.

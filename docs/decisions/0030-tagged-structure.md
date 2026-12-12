@@ -46,8 +46,9 @@ tagged text: that is what a tagged file says about them. `Tree.covers(page, list
 every text run of the page is reached, so a caller can fall back to `text.extract` when the tags
 are partial, or when `/MarkInfo` does not say `/Marked true`.
 
-**Examples.** `pdftext --tagged` prints the tagged text of each page (falling back to the guess
-when a page has no tags), and `pdfinfo` says whether the file is tagged and lists the language.
+**Examples.** `pdftext -tagged` prints the tagged text of each page, falling back to the guess
+for a page whose tags do not reach all of its text, and `pdfinfo` says whether the file is tagged
+and its language.
 
 ## Not in this item
 

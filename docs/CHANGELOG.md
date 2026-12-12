@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Tagged structure and reading order** (`structure.zig`, decision 0030): `structure.read` gives the
+  structure tree (types after `/RoleMap`, `/Alt`, `/ActualText`, `/Lang`, attributes, marked content
+  and object references), `structure.order` and `structure.text` the text of a page in the order of the
+  tags, and `Reading.uncovered` how much of the page the tags miss. `display.Text` has `mcid`, `owner`
+  and `artifact`. `pdftext -tagged` and `pdfinfo`'s `tagged=` use them. Read-only; writing tags comes with PDF/UA.
 - **JPEG is decoded**, sequential and progressive (`jpeg.zig`, decision 0028): `image.decode` now gives pixels
   for such images and soft masks. `image.decodeWith(.{ .jpeg = false })` hands the data to the
   caller as before. Arithmetic, lossless and 12-bit data is still handed on.
